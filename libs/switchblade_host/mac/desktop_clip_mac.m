@@ -4,17 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool pasteboard_type_is_lazy_promise(NSPasteboardType type) {
-    if (!type || type.length == 0) return true;
-    if ([type hasPrefix:@"com.apple.pasteboard.promised-"] ||
-        [type isEqualToString:@"com.apple.NSFilePromiseItemMetaData"] ||
-        [type isEqualToString:@"Apple files promise pasteboard type"]) {
-        return true;
-    }
-    return [type rangeOfString:@"promised" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [type rangeOfString:@"filepromise" options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
-
 bool pasteboard_has_lazy_promises(NSPasteboard *pb) {
     for (NSPasteboardItem *item in pb.pasteboardItems) {
         for (NSPasteboardType type in item.types) {
@@ -142,6 +131,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSInteger cc = pb.changeCount;
         if (cc == d->pb_last_change_count) return 0;
+        (void)ax_edit_paste_busy(); // Release a superseded edit snapshot on a new copy.
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         if (pb_is_blocked(pb, front)) {
             d->pb_last_change_count = cc;

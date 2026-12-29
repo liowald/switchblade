@@ -41,6 +41,7 @@ pub layer Input.EditFlow: Input {
     }
     fn ai_replace_status(host: HostHandle, seq: u64) -> u64 {
         if host.raw == 4 { return 3 }
+        if host.raw == 6 { return 5 }
         if seq == 41 { 2 } else { 0 }
     }
     fn ai_cancel_selection(_host: HostHandle, _seq: u64) -> bool { true }
@@ -224,7 +225,7 @@ test "compiled guest edits from search, AI Text Tools or direct shortcut on both
 
 test "compiled guest never pastes a refused edit and preserves a private review only until the next summon" {
     provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
-        for h: u64 in 1..6 {
+        for h: u64 in 1..7 {
             HttpSimControl.reset()
             let st = flow_state(.MacOS)
             let vs = LauncherViewState.new()
@@ -248,7 +249,7 @@ test "compiled guest never pastes a refused edit and preserves a private review 
             } else if h == 5 {
                 assert !st.visible && st.live.plugin_edit.stage is .Idle && st.live.plugin.inst is .None
             } else {
-                if h == 4 { assert app_plugin_edit_wake(mut st, mut vs, host, 5) }
+                if h == 4 || h == 6 { assert app_plugin_edit_wake(mut st, mut vs, host, 5) }
                 assert !st.visible && st.live.plugin_edit.stage is .Review && st.live.plugin_edit.seq == 0
                 app_summon(mut st, mut vs, host, 6)
                 assert st.visible && st.mode is .Plugin && st.live.plugin.view is .Detail(d) && d.markdown == "The cat."

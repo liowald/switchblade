@@ -17,7 +17,7 @@ Run **Ask Local AI**, **Translate to English**, **Translate to German**, or a wr
 
 Escape returns to the input and cancels a pending request. In **Ask Local AI**, choose **Ask Follow-Up** in Actions to include the previous conversation, or **New Conversation** to start fresh.
 
-The plugin never reads the clipboard, logs text, saves conversations or retries with a cloud provider. Only an explicit copy action writes the clipboard. The host disables redirects. Opening the picker, typing and refreshing send nothing.
+The plugin never reads the clipboard, logs text, saves conversations or retries with a cloud provider. Only an explicit copy action lets the plugin write the clipboard. The host disables redirects. Opening the picker, typing and refreshing send nothing.
 
 ## Enable direct edits
 
@@ -37,7 +37,19 @@ done
 
 Remove a line to revoke a command. After updating either file, review the new build and replace its old rows. A changed build cannot inherit approval or read a selection through the picker.
 
-On macOS grant Accessibility to the installed app. A writable, focused text field or text area must expose its exact range and support the selected-text setter. On Linux the host uses AT-SPI and only writes a completely selected, plain GTK single-line field. GTK 3 entries can expose this information. GTK 4 entries that omit the required states open a manual draft because the host cannot reliably distinguish masked input. No direct edit simulates keystrokes or pastes from the clipboard.
+On macOS grant Accessibility to the installed app. A writable, focused text field or text area must expose its exact range and support the selected-text setter. On Linux the host uses AT-SPI and only writes a completely selected, plain GTK single-line field. GTK 3 entries can expose this information. GTK 4 entries that omit the required states open a manual draft because the host cannot reliably distinguish masked input. Direct edits leave the clipboard alone by default.
+
+### Electron editors on macOS
+
+Some Electron editors report a writable selection but ignore a write. For an editor where ⇧⌘V means **Paste as Text**, you can opt into one targeted paste instead of the selected-text setter. Set the host app’s `SelectionEditPasteAsTextBundleIDs` preference to an array of exact bundle identifiers. This example allows only T3 Code in a development install. Substitute the bundle ID of your launcher if it differs.
+
+```sh
+defaults write com.anomaly.switchblade.dev SelectionEditPasteAsTextBundleIDs -array com.t3tools.t3code
+```
+
+The host saves the clipboard in memory before the final selection check. It skips protected, promised or unreadable items and snapshots larger than 32 MiB. The replacement is briefly on the Mac clipboard, marked concealed and transient. Other local apps may still be able to read it. Only the host reads the saved snapshot. The plugin and model receive the selected text.
+
+After the editor confirms the replacement, the host restores all saved items unless you copied something else. If the paste is unconfirmed, reopen Switchblade after checking the editor to recover the previous clipboard. Wait if the editor is stuck. A delayed paste could otherwise insert the old clipboard. A new copy supersedes the saved snapshot. To turn the option off, run `defaults delete com.anomaly.switchblade.dev SelectionEditPasteAsTextBundleIDs` with the same launcher ID.
 
 Reopening the launcher cancels a pending request. Unchanged results require no write. If the editor declines a change, or an edit needs review, reopen Switchblade within one minute to inspect it. If the write could not be verified, check the editor before using the result. The host never retries a write.
 

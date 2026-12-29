@@ -1,4 +1,4 @@
-/// Complete the capture, HTTP and replacement phases without polling or paste.
+/// Complete capture, HTTP and a single host-controlled replacement.
 namespace switchblade
 
 priv fn plugin_edit_source_ok(ctx: ContextAttachment, seq: u64) -> bool {
@@ -129,8 +129,10 @@ priv fn app_plugin_edit_status(mut st: LauncherState, host: HostHandle, status: 
         app_plugin_edit_stop(mut st, host, "Selection updated")
     } else if status == 0 {
         app_plugin_edit_review(mut st, host, "Selection unavailable.", now_ns)
+    } else if status == 5 {
+        app_plugin_edit_review(mut st, host, "Clipboard pending.", now_ns)
     } else {
-        app_plugin_edit_review(mut st, host, "Check the editor before applying again.", now_ns)
+        app_plugin_edit_review(mut st, host, "Check the text.", now_ns)
     }
 }
 
@@ -189,7 +191,7 @@ priv fn app_plugin_edit_tick(mut st: LauncherState, mut vs: LauncherViewState, h
     } else if st.live.plugin_edit.stage is .Replacing {
         let status = Input.ai_replace_status(host, st.live.plugin_edit.seq)
         if status == 1 {
-            app_plugin_edit_review(mut st, host, "Check the editor before applying again.", now_ns)
+            app_plugin_edit_review(mut st, host, "Check the text.", now_ns)
         } else {
             app_plugin_edit_status(mut st, host, status, now_ns)
         }

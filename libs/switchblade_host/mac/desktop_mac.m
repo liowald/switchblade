@@ -264,6 +264,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
         if (vis) {
+            if (!was_vis) ax_edit_paste_recover(false);
             (void)atomic_fetch_add_explicit(&g_hide_trim_gen, 1uLL, memory_order_release);
             atomic_store(&g_ax_perm_prompt_active, false);
             atomic_store(&d->last_show_ns, desktop_now_ns(d));
@@ -410,6 +411,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     }
     (void)switchblade_mac_watch_stop(host);
     dispatch_sync(ax_serial_queue(), ^{});
+    ax_edit_paste_recover(true);
     ax_open_dialog_shutdown(d);
     pthread_mutex_lock(&d->ax_mu);
     if (d->ax.selection) {
@@ -750,6 +752,7 @@ static void desktop_schedule_paste_cmd_v(
 }
 
 bool desktop_paste_tx_write(SwitchbladeDesktop *d, bool restore_on_fail, NSInteger *out_written_cc, bool (^write_pb)(NSPasteboard *pb)) {
+    if (ax_edit_paste_busy()) return false;
     pthread_mutex_lock(&g_paste_tx_mu);
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     bool reuse_saved = (g_paste_saved_valid && pb.changeCount == g_paste_written_cc);

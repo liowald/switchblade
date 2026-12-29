@@ -1,6 +1,6 @@
 // Replace only a pinned selection. The host calls this once after the model has
 // finished. AX has no compare-and-swap, so keep the last check and the one write
-// together on the AX queue. Never fall back to a paste or to setting AXValue.
+// together. Choose a single transport before committing. Never retry a write.
 #pragma once
 #include "ax_selection.h"
 #include <string.h>
@@ -8,6 +8,7 @@
 typedef NS_ENUM(uint8_t, AxReplaceResult) {
     AxReplaceRefused = 0, AxReplacePending = 1, AxReplaceVerified = 2, AxReplaceUncertain = 3,
     AxReplaceCommitting = 4, // private: cancellation can no longer promise no write
+    AxReplaceClipboardPending = 5,
 };
 
 // Only identifiers and the outcome survive the worker. All transitions under ax_mu.
@@ -82,10 +83,39 @@ static inline bool ax_replace_editor(AxRead read, SBAXSelection *pin) {
            !read(pin.editor, kAXFocusedAttribute, nil, &focused) && [focused isEqual:@YES];
 }
 
+// The main queue can run after a different field in the same process took focus.
+// Revalidate the pinned element and bytes again immediately before posting.
+static inline bool ax_replace_still_selected(AxRead read, SBAXSelection *pin) {
+    if (!ax_replace_editor(read, pin) || !pin.field || pin.documentFocus || pin.selectionOwner) return false;
+    SBAXSelection *sample = [SBAXSelection new];
+    sample.field = true;
+    sample.window = pin.window;
+    sample.editor = pin.editor;
+    return ax_read_node_selection(read, nil, sample, pin.bytes.length) == AxReady && ax_same_selection(pin, sample);
+}
+
+// If one string is a prefix of the other, just moving the caret can make an
+// unchanged field look correct. Check the length delta without reading AXValue.
+static inline CFIndex ax_replace_field_length(AxRead read, SBAXSelection *pin) {
+    id count = nil;
+    if (read(pin.editor, kAXNumberOfCharactersAttribute, nil, &count) ||
+        ![count isKindOfClass:NSNumber.class]) return -1;
+    return [count integerValue];
+}
+
+static inline CFIndex ax_replace_expected_length(AxRead read, SBAXSelection *pin, NSString *answer) {
+    if (pin.range.length == (CFIndex)answer.length) return 0;
+    NSData *dest = [answer dataUsingEncoding:NSUTF8StringEncoding];
+    if (memcmp(pin.bytes.bytes, dest.bytes, MIN(pin.bytes.length, dest.length))) return 0;
+    CFIndex before = ax_replace_field_length(read, pin);
+    if (before < pin.range.length || before - pin.range.length < pin.range.location ||
+        before - pin.range.length > LONG_MAX - (CFIndex)answer.length) return -1;
+    return before - pin.range.length + (CFIndex)answer.length;
+}
+
 // A successful setter alone is insufficient: some editors silently ignore it.
 // Only inspect the inserted span and only if its caret/selection agrees.
 static inline bool ax_replace_readback(AxRead read, SBAXSelection *pin, NSString *answer) {
-    if (!ax_replace_editor(read, pin)) return false;
     id position = nil, actual = nil;
     CFRange caret, inserted = CFRangeMake(pin.range.location, (CFIndex)answer.length);
     if (read(pin.editor, kAXSelectedTextRangeAttribute, nil, &position) || !position ||
@@ -94,24 +124,51 @@ static inline bool ax_replace_readback(AxRead read, SBAXSelection *pin, NSString
     if (!(caret.location == inserted.location + inserted.length && !caret.length) &&
         !(caret.location == inserted.location && caret.length == inserted.length)) return false;
     id range = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &inserted));
-    if (!range || read(pin.editor, kAXStringForRangeParameterizedAttribute, range, &actual)) return false;
+    if (!range) return false;
+    AXError result = read(pin.editor, kAXStringForRangeParameterizedAttribute, range, &actual);
+    if (ax_missing(result)) {
+        result = read(pin.editor, kAXAttributedStringForRangeParameterizedAttribute, range, &actual);
+        if ([actual isKindOfClass:NSAttributedString.class]) actual = [actual string];
+    }
+    if (result) return false;
     return [actual isKindOfClass:NSString.class] && [actual isEqualToString:answer];
 }
 
 // The injected boundary lets the fixtures move focus or revoke the grant
 // between any two operations without touching another process.
+static inline bool ax_replace_ready(
+    SBAXSelection *pin, NSString *answer, AxRead read, bool (^valid)(void),
+    bool (^settable)(id), SBAXSelection *(^sample)(void)) {
+    if (!ax_can_replace_selection(pin) || !answer.length || pin.range.location < 0 || pin.range.location > LONG_MAX - (CFIndex)answer.length ||
+        !valid() || !ax_replace_editor(read, pin) || !settable(pin.editor)) return false;
+    SBAXSelection *current = sample();
+    return ax_can_replace_selection(current) && current.field && ax_same_selection(pin, current) && valid();
+}
+
+// Renderer-backed editors may expose the previous selection for several frames.
+// Only reads may repeat. Stop as soon as the original target is no longer valid.
+static inline AxReplaceResult ax_replace_confirm(
+    SBAXSelection *pin, NSString *answer, CFIndex expectedLength, AxRead read,
+    bool (^valid)(void), bool (^pause)(unsigned)) {
+    const unsigned delays[] = {12, 24, 48, 80, 120, 160};
+    for (unsigned i = 0; valid() && ax_replace_editor(read, pin); ++i) {
+        if (ax_replace_readback(read, pin, answer) &&
+            (!expectedLength || ax_replace_field_length(read, pin) == expectedLength) && valid()) return AxReplaceVerified;
+        if (!pause || i == sizeof(delays) / sizeof(*delays) || !valid() || !pause(delays[i])) break;
+    }
+    return AxReplaceUncertain;
+}
+
 static inline AxReplaceResult ax_replace_once(
     SBAXSelection *pin, NSString *answer, AxRead read, bool (^valid)(void),
     bool (^settable)(id), SBAXSelection *(^sample)(void), bool (^claim)(void),
     AXError (^write)(id, CFStringRef, NSString *)) {
-    if (!ax_can_replace_selection(pin) || !answer.length || pin.range.location < 0 || pin.range.location > LONG_MAX - (CFIndex)answer.length ||
-        !valid() || !ax_replace_editor(read, pin) || !settable(pin.editor)) return AxReplaceRefused;
-    SBAXSelection *current = sample();
-    if (!ax_can_replace_selection(current) || !current.field || !ax_same_selection(pin, current) || !valid() || !claim()) return AxReplaceRefused;
+    if (!ax_replace_ready(pin, answer, read, valid, settable, sample)) return AxReplaceRefused;
+    CFIndex expectedLength = ax_replace_expected_length(read, pin, answer);
+    if (expectedLength < 0 || !valid() || !claim()) return AxReplaceRefused;
     AXError error = write(pin.editor, kAXSelectedTextAttribute, answer);
     if (error == kAXErrorAttributeUnsupported || error == kAXErrorAPIDisabled ||
         error == kAXErrorInvalidUIElement) return AxReplaceRefused;
-    if (error != kAXErrorSuccess || !valid() || !ax_replace_readback(read, pin, answer) || !valid())
-        return AxReplaceUncertain;
-    return AxReplaceVerified;
+    if (error != kAXErrorSuccess) return AxReplaceUncertain;
+    return ax_replace_confirm(pin, answer, expectedLength, read, valid, nil);
 }
