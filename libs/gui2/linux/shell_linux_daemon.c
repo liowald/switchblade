@@ -124,10 +124,6 @@ static bool argv_bypasses_daemon(const char *a) {
         "--settings-tab", "--settings-page", "--onboarding", "--onboarding-step",
         "--reduced-motion", "--lab-gif", "--ocr-worker",
         "--dev", "--pin-dev", "--dev-session", "--shader-dir", "--synthetic-catalog",
-        "ctl", "mcp", "ext", "extensions", "gif", "ai-model", "opencode-url", "opencode-password",
-        "status", "state", "inspect", "screenshot",
-        "mode", "search", "run", "toast", "active-tab", "quicklinks", "snippets",
-        "logs", "pin", "reload", "reload-shaders",
         NULL
     };
     for (int i = 0; kBypass[i]; i++) {
@@ -162,8 +158,14 @@ static void switchblade_linux_early_daemon_client(void) {
         else if (strcmp(arg, "--show") == 0 || strcmp(arg, "show") == 0) want_show = true;
         else if (strcmp(arg, "--hide") == 0 || strcmp(arg, "hide") == 0) want_hide = true;
         else if (strcmp(arg, "--hidden") == 0 || strcmp(arg, "--background") == 0) start_hidden = true;
+        // Blood owns every other positional argument, including deep links and
+        // subcommand aliases. Never interpret their arguments as daemon verbs.
+        else if (arg[0] != '-') return;
         else if (argv_bypasses_daemon(arg)) bypass = true;
-        if (cli_arg_takes_value(arg) && a + 1 < argc) a++;
+        if (cli_arg_takes_value(arg)) {
+            if (a + 1 == argc) return; // Let parse_cli report the missing value.
+            a++;
+        }
     }
     if (want_doctor && !bypass) {
         gui2_linux_run_doctor();
