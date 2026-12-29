@@ -1,0 +1,100 @@
+schema = 2
+abi = 1
+slug = "text-tools"
+title = "Text Tools"
+version = "0.1.0"
+icon = "textformat"
+tint = "purple"
+wasm = "plugin.wasm"
+
+[capabilities]
+http = ["http://127.0.0.1:1234"]
+selection = true
+selection_field = "source"
+sensitive = true
+clipboard = "write"
+notify = true
+
+[[commands]]
+name = "tools"
+title = "AI Text Tools"
+mode = "view"
+keywords = ["writing", "ai commands", "rewrite", "summarize", "optimize", "translate"]
+
+[[commands]]
+name = "fix-spelling-and-grammar"
+title = "Fix Spelling and Grammar"
+mode = "view"
+keywords = ["local ai", "grammar", "proofread", "spelling"]
+
+[[commands]]
+name = "rewrite-concisely"
+title = "Make Concise"
+mode = "view"
+keywords = ["local ai", "concise", "shorten"]
+
+[[commands]]
+name = "improve-clarity"
+title = "Polish Writing"
+mode = "view"
+keywords = ["local ai", "clarity", "rewrite", "polish"]
+
+[[commands]]
+name = "friendly-but-direct"
+title = "Friendly and Direct"
+mode = "view"
+keywords = ["local ai", "tone", "friendly", "direct"]
+
+[[commands]]
+name = "summarize-to-bullets"
+title = "Summarize to Bullets"
+mode = "view"
+keywords = ["local ai", "summary", "bullets", "summarize"]
+
+[[commands]]
+name = "extract-action-items"
+title = "Extract Next Actions"
+mode = "view"
+keywords = ["local ai", "tasks", "actions", "todo"]
+
+[[commands]]
+name = "clean-up-notes"
+title = "Structure Notes"
+mode = "view"
+keywords = ["local ai", "notes", "organize", "structure"]
+
+[[commands]]
+name = "optimize-prompt"
+title = "Optimize Prompt for GPT-6.3 Astra"
+mode = "view"
+keywords = ["local ai", "prompt", "gpt", "astra"]
+
+[[commands]]
+name = "optimize-opus-5-5-prompt"
+title = "Optimize Prompt for Opus 5.5"
+mode = "view"
+keywords = ["local ai", "prompt", "opus", "claude"]
+
+[[commands]]
+name = "optimize-fable-5-2-prompt"
+title = "Optimize Prompt for Fable 5.2"
+mode = "view"
+keywords = ["local ai", "prompt", "fable", "claude"]
+
+[[commands]]
+name = "ask"
+title = "Ask Local AI"
+mode = "view"
+keywords = ["local ai", "ask", "chat", "qwen"]
+
+[[commands]]
+name = "translate-en"
+title = "Translate to English"
+mode = "view"
+keywords = ["local ai", "translate", "english", "en"]
+
+[[commands]]
+name = "translate-de"
+title = "Translate to German"
+mode = "view"
+keywords = ["local ai", "translate", "german", "deutsch", "de"]
