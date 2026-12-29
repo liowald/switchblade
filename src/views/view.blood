@@ -181,7 +181,7 @@ priv fn view_emit_root_footer(
     } else if tab_target is RootTabTarget.DictionaryEnter { tab } {
         let fh = FooterHint { label: dict_tab_root_label(tab), keys: ["⇥"], primary: true }
         if has_sel { [fh, footer_actions_hint()] } else { [fh] }
-    } else if tab_target is RootTabTarget.PluginComplete && has_sel {
+    } else if (tab_target is RootTabTarget.PluginComplete || tab_target is RootTabTarget.PathComplete) && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Complete", keys: ["⇥"] }, footer_actions_hint()]
     } else if is_dev_inspect_tab && has_sel {
         [FooterHint { label: row_primary_label(rows[selected]), keys: ["↵"], primary: true }, FooterHint { label: "Inspect", keys: ["⇥"] }, footer_actions_hint()]
@@ -435,8 +435,13 @@ priv fn view_emit_root_body(
                 EmptyState { symbol: "network", headline: "Nothing listening on $q_trim", message: "Try another port or open Processes to inspect live sockets" }
             } else if q_trim.len() > 0 {
                 let q_disp = if q_trim.len() <= 36 { q_trim } else { "${q_trim[0..utf8_floor(q_trim, 35)]}…" }
-                let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
-                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: "Check your spelling or press $tab_k to ask OpenCode" }
+                let msg = if tab_target == RootTabTarget.AskSubmit || tab_target == RootTabTarget.AskStage {
+                    let tab_k = if opts.platform.is_windows() { "Tab" } else { "⇥" }
+                    "Check your spelling or press $tab_k to ask OpenCode"
+                } else {
+                    "Check your spelling or try a different path"
+                }
+                EmptyState { symbol: "magnifyingglass", headline: "No results for “$q_disp”", message: msg }
             } else {
                 EmptyState { symbol: "magnifyingglass", headline: "No matching results", message: "Search for an app, file, or command above" }
             }
@@ -496,6 +501,7 @@ priv fn render_launcher(
     vs.text.clear()
     vs.hover_rects.clear()
     vs.footer_hits.clear()
+    vs.scrollbar_hits.clear()
     vs.settings_tabs.clear()
     vs.alias_rows.clear()
     vs.actions_open = st.overlay.actions.open
@@ -507,7 +513,9 @@ priv fn render_launcher(
     vs.query_caret_x = st.input.query_caret_x
     vs.query_sel_x0 = st.input.query_sel_x0
     vs.query_sel_x1 = st.input.query_sel_x1
-    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, headless: options.headless }, t_ns)
+    let sb_dragging = app_scrollbar_drag_valid(st, vs)
+    if !sb_dragging && vs.sb_drag is .Some { vs.sb_drag = .None }
+    vs.sb_alpha = scrollbar_alpha(ScrollbarState { scroll_last_ns: st.input.scroll_last_ns, hover: vs.hover_scrollbar, dragging: sb_dragging, headless: options.headless }, t_ns)
     let backed = options.headless || (st.platform.is_windows() && (st.panel.glass.backdrop is GlassBackdrop.Auto | GlassBackdrop.None))
     view_emit_glass_card(mut vs, st.panel.glass, backed, panel_corner_radius(st.platform, st.panel.glass.backdrop), full_clip)
     let (mode_a, _, mode_moving) = view_drive_mode_fade(mut vs, vs.frame_snap, t_s)
@@ -678,6 +686,8 @@ priv fn render_launcher(
     } else if st.overlay.actions.open || vs.pop_p > 0.01 {
         view_emit_actions_popover(mut vs, st.overlay.actions, full_clip)
     }
-    let sb_fading = !options.headless && !vs.hover_scrollbar && scrollbar_animating(st.input.scroll_last_ns, t_ns)
+    if vs.text_drag is .Some && !app_text_drag_valid(st, vs) { vs.text_drag = .None }
+    if vs.text_click is .Some(c) && !app_text_target_matches(st, c.target, c.mode, c.settings_tab) { vs.text_click = .None }
+    let sb_fading = !options.headless && !vs.hover_scrollbar && (vs.sb_drag is .None) && scrollbar_animating(st.input.scroll_last_ns, t_ns)
     vs.any_active = vs.any_active || body_moving || pop_moving || sb_fading || panel_moving || mode_moving
 }

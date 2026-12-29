@@ -8,9 +8,11 @@ priv fn clip_selected_item_idx(st: LauncherState) -> Option<u64> {
     if st.selected < st.input.clip_indices.len() { .Some(st.input.clip_indices[st.selected]) } else { .None }
 }
 
+priv const CLIP_SAVE_FAILED_TOAST: str = "Could not save clipboard history"
+
 priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_ns: u64) needs { Store, std.sys.Clock } {
     let _ = ClipboardHistory.promote(mut st.clipboard, cid, now_epoch_s())
-    app_save_clipboard(st)
+    let _ = app_save_clipboard(st)
     app_refresh_clip_keep(mut st, .Some(cid))
     if toast.len() > 0 { app_set_toast(mut st, toast, now_ns) }
 }
@@ -19,6 +21,7 @@ priv fn app_after_clip_used(mut st: LauncherState, cid: ClipId, toast: str, now_
 priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let ci = clip_selected_item_idx(st) ?? return ()
     let cid = st.clipboard.items[ci].id
+    let was_pin = st.clipboard.items[ci].pinned
     let animate = !st.panel.reduced_motion
     let snap = if animate {
         capture_clip_flip(clip_list_viewport(st.input.clip_indices.len()), st.clipboard, st.input.clip_indices, st.scroll_y, vs.row_flip, now_ns)
@@ -26,6 +29,7 @@ priv fn app_toggle_clip_pin(mut st: LauncherState, mut vs: LauncherViewState, ho
         FlipSnapshot {}
     }
     app_exec_clip_action(mut st, host, RowActionKind.PinClip, now_ns)
+    if ClipboardHistory.is_pinned(st.clipboard, cid) == was_pin { return () }
     if animate {
         let hero = clip_flip_hero(st.clipboard, st.input.clip_indices, cid)
         vs.row_flip = start_clip_flip(snap, clip_list_viewport(st.input.clip_indices.len()), st.clipboard, st.input.clip_indices, st.scroll_y, hero, now_ns)
@@ -38,9 +42,14 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
     let live_io = st.is_live()
     match action {
         RowActionKind.ClearClips => {
+            let prev = st.clipboard.clone()
             ClipboardHistory.clear_unpinned(mut st.clipboard)
+            if !app_save_clipboard(st) {
+                st.clipboard = prev
+                app_set_toast(mut st, CLIP_SAVE_FAILED_TOAST, now_ns)
+                return ()
+            }
             app_unlink_evicted_clip_files(mut st)
-            app_save_clipboard(st)
             app_refresh_clip_keep(mut st, .None)
             st.selected = 0
             st.scroll_y = 0.0
@@ -123,17 +132,26 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
             }
         }
         RowActionKind.PinClip => {
-            let _ = ClipboardHistory.toggle_pin(mut st.clipboard, cid)
+            if !ClipboardHistory.toggle_pin(mut st.clipboard, cid) { return () }
+            if !app_save_clipboard(st) {
+                let _ = ClipboardHistory.toggle_pin(mut st.clipboard, cid)
+                app_set_toast(mut st, CLIP_SAVE_FAILED_TOAST, now_ns)
+                return ()
+            }
             let now_pin = ClipboardHistory.is_pinned(st.clipboard, cid)
-            app_save_clipboard(st)
             host_haptic(host, HapticKind.Alignment)
             app_refresh_clip_keep(mut st, .Some(cid))
             app_set_toast(mut st, if now_pin { "Pinned" } else { "Unpinned" }, now_ns)
         }
         RowActionKind.DeleteClip => {
-            let _ = ClipboardHistory.delete(mut st.clipboard, cid)
+            let prev = st.clipboard.clone()
+            if !ClipboardHistory.delete(mut st.clipboard, cid) { return () }
+            if !app_save_clipboard(st) {
+                st.clipboard = prev
+                app_set_toast(mut st, CLIP_SAVE_FAILED_TOAST, now_ns)
+                return ()
+            }
             app_unlink_evicted_clip_files(mut st)
-            app_save_clipboard(st)
             app_refresh_clip_keep(mut st, .None)
             let n = st.input.clip_indices.len()
             if n == 0 {

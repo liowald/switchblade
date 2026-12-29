@@ -681,7 +681,7 @@ priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) 
         }
     }
     if any_updated {
-        app_save_clipboard(st)
+        let _ = app_save_clipboard(st)
         if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, app_selected_clip_id(st), now_s) }
         if widget_tick_visible(st) && st.live.widgets_cfg.is_enabled(WidgetKind.Clipboard) {
             app_sync_live_widgets(mut st, now_s)

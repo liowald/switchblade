@@ -142,9 +142,15 @@ priv fn app_running_announcement(mut st: LauncherState) -> str {
     ""
 }
 
-/// Keep the Windows IMM32 and Linux Wayland text-input-v3 context active and anchored at the search caret in text-accepting modes.
-priv fn app_win_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
-    let no_text = !st.overlay.actions.open && (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+/// Keep the native IME context (macOS NSTextInputClient, Windows IMM32, Linux Wayland text-input-v3)
+/// active and anchored at the search caret in text-accepting modes.
+priv fn app_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
+    let no_text = !st.overlay.actions.open && (
+        (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
+        || (st.mode is ViewMode.Onboarding && !(st.onb_step() is OnbStep.TryIt))
+        || (st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open)
+        || (st.mode is ViewMode.Settings && (st.panel.settings.page is SettingsPage.Hyperkey { .. } | SettingsPage.Aliases { .. } | SettingsPage.Fallbacks { .. }))
+    )
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
         host_tr_ime_cursor(host, ui.ImeCursor.inactive())
         return ()
@@ -167,7 +173,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     }
     if !st.headless {
         if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
-        else if st.platform.is_windows() || st.platform.is_linux() { app_win_ime_cursor(st, host) }
+        else { app_ime_cursor(st, host) }
     }
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
@@ -175,6 +181,9 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     if want_h != vs.host_panel_h {
         host_set_panel_height(host, want_h, true)
         vs.host_panel_h = want_h
+    }
+    if !st.headless && st.platform.is_macos() {
+        app_sync_text_fields(st, mut vs, host)
     }
     let r_us = (std.sys.Clock.now() - r0) / 1000
     let pflags = pack_present_flags(vs.any_active && st.visible, r_us)
@@ -252,7 +261,6 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 }
 
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let was_visible = st.visible
     let was_translate = st.mode is ViewMode.Translate
     let was_onboarding = st.mode is ViewMode.Onboarding
     let was_actions = st.overlay.actions.open
@@ -260,8 +268,13 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     let kind = host_event_kind(ev)
     if st.rt.stale_actions_in_batch && (kind is HostEventKind.Key | HostEventKind.Text |
         HostEventKind.Down | HostEventKind.Scroll | HostEventKind.Move) { return () }
-    if kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text {
+    if !st.rt.stale_actions_in_batch && (kind is HostEventKind.Down | HostEventKind.Blur | HostEventKind.Key | HostEventKind.Text | HostEventKind.Commit) {
         vs.audio_scrub = .None
+        let sb_cancelled = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        let td_cancelled = app_text_drag_end(mut vs)
+        if (sb_cancelled || td_cancelled) && (kind is HostEventKind.Key) && ev.a == KEY_ESCAPE.to_i32() {
+            return ()
+        }
     }
     match kind {
         HostEventKind.Tick => {
@@ -314,6 +327,10 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     app_run_custom_hotkey(mut st, mut vs, host, slot, latest_t)
                 }
                 app_clear_root_back(mut st)
+            } else if st.visible && st.mode is ViewMode.Onboarding && !host_panel_has_key_focus(host) {
+                st.onboarding.raise_pending = false
+                app_show_panel(mut st, host)
+                st.dirty = true
             } else if st.visible {
                 app_hide(mut st, host)
             } else {
@@ -329,7 +346,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 let px = ev.a.to_f32() / 16.0
                 let py = ev.b.to_f32() / 16.0
                 let inside = px >= 0.0 && px <= PANEL_W && py >= 0.0 && py <= PANEL_H
-                if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
+                if app_scrollbar_drag_move(mut st, mut vs, py, latest_t) {
+                    if st.mode is ViewMode.Schedule { app_maybe_extend_schedule(mut st, host) }
+                } else if app_text_drag_move(mut st, mut vs, host, px) {
+                    ()
+                } else if st.mode is ViewMode.Weather && !(st.scenery.drag is WeatherDrag.None) {
                     weather_scene_move(mut st, px, py, false)
                 } else if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
                     app_audio_scrub(mut st, mut vs, host, px, py, false, latest_t)
@@ -354,7 +375,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                     vs.ptr_y = py
                     vs.ptr_in = true
                     let modal_open = st.overlay.actions.open || !(st.overlay.card is PanelCard.None)
-                    let hb = !modal_open && app_hit_scrollbar(st, px, py)
+                    let hb = !modal_open && (app_hit_scrollbar(st, px, py) || scrollbar_hits_hover(vs, px, py))
                     if hb != vs.hover_scrollbar {
                         vs.hover_scrollbar = hb
                         st.dirty = true
@@ -408,8 +429,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         }
         HostEventKind.Preedit | HostEventKind.Commit => {
             let commit = kind is HostEventKind.Commit
+            // Always read so the host's commit FIFO stays in sync even when dropping stale input.
             let text = host_tr_ime_text(host, commit, ev.mods)
-            if app_tr_editing(st) {
+            if st.rt.stale_actions_in_batch {
+                ()
+            } else if app_tr_editing(st) {
                 app_tr_ime(mut st, mut vs, host, commit, text)
             } else if commit && st.visible && text.len() > 0 && st.overlay.card is PanelCard.None && !st.overlay.actions.recording() {
                 for ch: u32 in text.chars() {
@@ -466,6 +490,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
                 app_sync_window_level(st, host)
                 app_onboarding_tick(mut st, host, latest_t)
+                st.dirty = true
             }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())
@@ -481,13 +506,17 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             if st.overlay.actions.recording() { app_recorder_mods(mut st, ev.mods) }
         }
         HostEventKind.Up => if st.visible {
-            if st.mode is ViewMode.Weather { weather_scene_move(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true) }
-            st.live.translator.dragging = false
-            app_pin_drag_up(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, latest_t)
-            if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
-                app_audio_scrub(mut st, mut vs, host, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, true, latest_t)
-            } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
-                app_handle_paste_deck_up(mut st, host, latest_t)
+            let px = ev.a.to_f32() / 16.0
+            let py = ev.b.to_f32() / 16.0
+            if !app_scrollbar_drag_up(mut st, mut vs, px, py, latest_t) && !app_text_drag_end(mut vs) {
+                if st.mode is ViewMode.Weather { weather_scene_move(mut st, px, py, true) }
+                st.live.translator.dragging = false
+                app_pin_drag_up(mut st, mut vs, host, px, py, latest_t)
+                if st.mode is ViewMode.Audio && vs.audio_scrub is .Some {
+                    app_audio_scrub(mut st, mut vs, host, px, py, true, latest_t)
+                } else if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open && st.overlay.paste_deck.dragging {
+                    app_handle_paste_deck_up(mut st, host, latest_t)
+                }
             }
         }
         HostEventKind.Unknown => ()
@@ -497,13 +526,17 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
         vs.pop_scroll_acc = 0.0
         st.live.translator.dragging = false
         LauncherViewState.clear_pointer(mut vs)
+    } else {
+        if vs.sb_drag is .Some && !app_scrollbar_drag_valid(st, vs) {
+            let _ = app_scrollbar_drag_cancel(mut st, mut vs, latest_t)
+        }
+        if vs.text_drag is .Some && !app_text_drag_valid(st, vs) {
+            vs.text_drag = .None
+        }
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
     if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
-    if was_visible && !st.visible && (st.platform.is_windows() || st.platform.is_linux()) && !st.headless {
-        host_tr_ime_cursor(host, ui.ImeCursor.inactive())
-    }
     app_resume_hotkeys_after_recorder(mut st, host)
 }
 

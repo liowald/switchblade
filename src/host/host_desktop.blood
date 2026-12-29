@@ -434,6 +434,10 @@ priv fn host_clipboard_sync(host: HostHandle) needs { Clipboard } {
     Clipboard.sync(host)
 }
 
+priv fn host_clipboard_watch(host: HostHandle, enabled: bool) needs { Clipboard } {
+    Clipboard.set_watch(host, enabled)
+}
+
 priv fn host_read_paste_line(host: HostHandle) -> str needs { Clipboard } {
     Clipboard.read_paste_line(host)
 }

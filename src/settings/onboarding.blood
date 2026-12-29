@@ -45,6 +45,10 @@ pub struct OnboardingState {
     pub eval_ns: u64 = 0
     /// Set when Accessibility arrived on the Permissions step; the next tick plays the haptic.
     pub haptic_pending: bool = false
+    /// Set when Accessibility arrived on the Permissions step while visible; raises a buried panel once.
+    pub raise_pending: bool = false
+    /// Set once the user opens Accessibility Settings or asks to re-check on the Permissions step.
+    pub ax_requested: bool = false
 }
 
 priv fn onb_steps(linux: bool) -> Vec<OnbStep> {
@@ -278,13 +282,16 @@ priv fn app_onboarding_set_compact(mut st: LauncherState, host: HostHandle, comp
 priv fn onb_on_ax_granted(mut st: LauncherState, now_ns: u64) {
     if st.mode is ViewMode.Onboarding && st.onb_step() is OnbStep.Permissions {
         st.onboarding.haptic_pending = true
+        st.onboarding.raise_pending = st.visible && !st.headless
+        st.onboarding.ax_requested = false
         st.onboarding.ix = st.onboarding.ix + 1
         app_set_toast(mut st, "Accessibility enabled", now_ns)
     }
 }
 
-/// Per-tick upkeep: re-read cached Accessibility trust on the Permissions step and play a pending haptic.
-priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+/// Per-tick upkeep: re-read cached Accessibility trust on the Permissions step, play a pending
+/// haptic, and raise a buried onboarding panel once after a grant arrives.
+priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if st.mode is ViewMode.Onboarding && st.onb_step() is OnbStep.Permissions && st.is_live() && st.platform.is_macos() {
         app_check_ax_primer(mut st, host, now_ns)
     }
@@ -293,6 +300,23 @@ priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64
         host_haptic(host, HapticKind.LevelChange)
         st.dirty = true
     }
+    if st.onboarding.raise_pending {
+        st.onboarding.raise_pending = false
+        if st.mode is ViewMode.Onboarding && st.visible && !st.headless && !host_panel_has_key_focus(host) {
+            app_show_panel(mut st, host)
+            st.dirty = true
+        }
+    }
+}
+
+/// Trigger a non-blocking Accessibility re-check from the Permissions step.
+priv fn app_onboarding_recheck_ax(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.onboarding.ax_requested = true
+    app_onboarding_tick(mut st, host, now_ns)
+    if !st.panel.ax_trusted {
+        app_set_toast(mut st, "Checking Accessibility…", now_ns)
+    }
+    st.dirty = true
 }
 
 /// Keys while the walkthrough shows; returns false for the few it leaves alone (⌘Q).
@@ -319,6 +343,8 @@ priv fn app_onboarding_key(mut st: LauncherState, mut vs: LauncherViewState, hos
         st.dirty = true
     } else if (key == KEY_UP || key == KEY_DOWN) && step is OnbStep.Deploy {
         app_onboarding_pick_hotkey(mut st, host, key == KEY_UP, now_ns)
+    } else if m.only_cmd() && key == 'r' && step is OnbStep.Permissions && !st.panel.ax_trusted {
+        app_onboarding_recheck_ax(mut st, host, now_ns)
     }
     true
 }
@@ -376,7 +402,12 @@ priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, h
             hit_test_rect(onb_field_rect(), 0.0, px, py)
         }
         OnbStep.Permissions => if !st.panel.ax_trusted && hit_test_onb_ax_btn(px, py) {
+            st.onboarding.ax_requested = true
+            st.dirty = true
             host_request_permission(host, PermissionKind.Accessibility)
+            true
+        } else if !st.panel.ax_trusted && hit_test_onb_ax_check(px, py) {
+            app_onboarding_recheck_ax(mut st, host, now_ns)
             true
         } else {
             false

@@ -319,3 +319,65 @@ priv fn pop_last_utf8_char(s: str) -> str {
     while i > 0 && (s.byte(i) & 0xc0) == 0x80 { i = i - 1 }
     s[0..i].clone()
 }
+
+/// True when `query` (trimmed) starts like an explicit filesystem path with no interior whitespace:
+/// `~/...`, `~\...`, `/...`, Windows `C:\...` / `C:/...`, or UNC `\\...`.
+@budget(max_heap_allocs: 0)
+priv fn is_explicit_path_query(query: str) -> bool {
+    let lo: u64 = 0
+    while lo < query.len() && std.text.is_ascii_space(query.byte(lo)) { lo = lo + 1 }
+    let hi: u64 = query.len()
+    while hi > lo && std.text.is_ascii_space(query.byte(hi - 1)) { hi = hi - 1 }
+    let n = hi - lo
+    if n == 0 { return false }
+    for i: u64 in lo..hi {
+        if std.text.is_ascii_space(query.byte(i)) { return false }
+    }
+    let s = query[lo..hi]
+    let b0 = s.byte(0)
+    if b0 == '/' { return true }
+    if b0 == '~' { return n >= 2 && is_path_sep(s.byte(1)) }
+    if n >= 3 && is_win_drive_prefix(s) && is_path_sep(s.byte(2)) { return true }
+    is_win_unc_path(s)
+}
+
+/// Compute the Tab-completed query for a selected indexed `FileEntry`, or `.None` when the query
+/// is empty or already equals the completed path. Preserves `~` (and uses it for bare queries when
+/// the entry is indexed under `~`) so refreshing results keeps matching the entry or folder children.
+priv fn file_path_completion(query: str, entry: FileEntry, home: str) -> Option<str> {
+    let q = std.text.trim(query)
+    if q.len() == 0 || entry.path.len() == 0 { return .None }
+    let b0 = q.byte(0)
+    let wants_tilde = b0 == '~' && (q.len() == 1 || is_path_sep(q.byte(1)))
+    let wants_abs = b0 == '/' || is_win_unc_path(q) || (q.len() >= 3 && is_win_drive_prefix(q) && is_path_sep(q.byte(2)))
+    let use_tilde = wants_tilde || (!wants_abs && entry.path_lower.starts_with("~"))
+    let base = if use_tilde {
+        let disp = format_dir_display(entry.path, home)
+        if disp.starts_with("~") {
+            disp
+        } else if entry.dir_display.starts_with("~") {
+            path_join_child(entry.dir_display, entry.name)
+        } else {
+            entry.path.clone()
+        }
+    } else {
+        entry.path.clone()
+    }
+    let win_like = is_win_path_like(entry.path) || is_win_path_like(q)
+    let has_bs = q.contains("\\")
+    let has_fs = q.contains("/")
+    let use_bs = win_like && has_bs && !has_fs
+    let use_fs = win_like && has_fs && !has_bs
+    let out = if use_bs && base.contains("/") {
+        base.replace("/", "\\")
+    } else if use_fs && base.contains("\\") {
+        base.replace("\\", "/")
+    } else {
+        base
+    }
+    if entry.kind is EntryKind.Dir && out.len() > 0 && !is_path_sep(out.byte(out.len() - 1)) {
+        out.push(if use_bs { "\\" } else { "/" })
+    }
+    if out == query || out == q { return .None }
+    .Some(out)
+}

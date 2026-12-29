@@ -125,8 +125,9 @@ priv fn app_paste_back_image(mut st: LauncherState, host: HostHandle, path: str,
     }
 }
 
-priv fn app_save_clipboard(st: LauncherState) needs { Store } {
-    save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
+/// Persist clipboard history in live runs; demo and headless runs stay in memory.
+priv fn app_save_clipboard(st: LauncherState) -> bool needs { Store } {
+    !st.is_live() || save_clipboard_tsv_raw(st.home, ClipboardHistory.encode_tsv(st.clipboard))
 }
 
 /// Rebuild the active mode's filtered rows while preserving and clamping `selected` / `scroll_y`.
@@ -369,6 +370,7 @@ priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, s
     app_template_form_reset(mut st)
     app_win_layout_editor_reset(mut st)
     if st.mode is ViewMode.Translate { app_tr_leave(mut st, host) }
+    else if st.visible && !st.headless { host_tr_ime_cursor(host, ui.ImeCursor.inactive()) }
     if st.live.plugin.inst is .Some || st.live.plugin.form_secrets.len() > 0 {
         app_plugin_suspend(mut st, host, std.sys.Clock.now())
     }

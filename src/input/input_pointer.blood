@@ -125,6 +125,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Section" => (KEY_TAB, 0)
             "Done" | "Cancel" => (KEY_ESCAPE, 0)
             "Remove Last" | "Delete Alias" => (KEY_BACKSPACE, 0)
+            "Undo" => ('z', MOD_CMD)
             "Retry" | "Reset" => ('r', MOD_CMD)
             "Clear" | "Delete Hotkey" => (KEY_BACKSPACE, MOD_CMD)
             "Alias" => ('e', MOD_CMD)
@@ -191,7 +192,7 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
             return true
         }
         ViewMode.Root => match label {
-            "Arguments" | "Dictionary" | "Thesaurus" | "Etymology" | "Inspect" => {
+            "Arguments" | "Dictionary" | "Thesaurus" | "Etymology" | "Inspect" | "Complete" => {
                 app_handle_tab(mut st, mut vs, host, false, now_ns)
                 return true
             }
@@ -260,6 +261,8 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
 priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     // A press whose release never arrived.
     app_pin_drag_cancel(mut st, mut vs, now_ns)
+    vs.sb_drag = .None
+    vs.text_drag = .None
     if !(st.overlay.card is PanelCard.None) {
         app_handle_card_click(mut st, host, px, py, now_ns)
     } else if alias_editor_open(st) {
@@ -305,19 +308,21 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             if st.query.len() == 0 {
                 let _ = host_start_drag(host)
             } else if !drag_band_hit_control(st, vs, px, py) {
-                let _ = app_try_query_click(mut st, vs, host, px, py, mods)
+                let _ = app_try_query_click(mut st, mut vs, host, px, py, mods, now_ns)
             }
         } else {
             weather_scene_down(mut st, px, py)
         }
     } else if !(st.mode is ViewMode.Root) && hit_test_mode_back(px, py) {
         app_back_step(mut st, mut vs, host)
-    } else if !drag_band_hit_control(st, vs, px, py) && app_try_query_click(mut st, vs, host, px, py, mods) {
+    } else if !drag_band_hit_control(st, vs, px, py) && (app_try_query_click(mut st, mut vs, host, px, py, mods, now_ns) || app_try_settings_page_search_click(mut st, mut vs, px, py, mods, now_ns)) {
         ()
     } else if in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
     } else if hit_test_footer_hint(vs, px, py) is .Some(hint_lbl) {
         let _ = app_handle_footer_hint_click(mut st, mut vs, host, hint_lbl, now_ns)
+    } else if app_scrollbar_drag_down(mut st, mut vs, px, py, now_ns) {
+        ()
     } else {
         match st.mode {
             ViewMode.Root => {
@@ -496,7 +501,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
                     app_activate_widget_row(mut st, mut vs, host, now_ns)
                 }
             }
-            ViewMode.Settings => app_settings_click(mut st, mut vs, host, px, py, now_ns)
+            ViewMode.Settings => app_settings_click(mut st, mut vs, host, px, py, mods, now_ns)
             ViewMode.Uninstall => if uninstall_hit(st.live.uninstall, px, py, st.scroll_y) is .Some(row) {
                 st.selected = row
                 app_uninstall_toggle(mut st)
@@ -509,6 +514,7 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
             }
         }
     }
+    if vs.text_drag is .None { vs.text_click = .None }
 }
 
 priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {

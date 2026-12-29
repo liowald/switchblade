@@ -26,6 +26,7 @@ priv layer ExtClipSpy: Clipboard needs { ExtClipCount } {
     fn write_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
     fn write_file(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
     fn sync(host: HostHandle) { let _ = host }
+    fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; ExtClipCount.record_read() }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; (ExtClipCount.record_read(), false) }

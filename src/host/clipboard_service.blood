@@ -9,6 +9,7 @@ pub service Clipboard {
     fn write_image(host: HostHandle, path: str) -> bool
     fn write_file(host: HostHandle, path: str) -> bool
     fn sync(host: HostHandle)
+    fn set_watch(host: HostHandle, enabled: bool)
     fn read_paste_line(host: HostHandle) -> str
     fn read_context(host: HostHandle) -> str
     /// Read clipboard context up to `CLIP_MAX_BYTES`, returning `(text, truncated)`.
@@ -81,6 +82,11 @@ pub layer Clipboard.Live: Clipboard needs { switchblade_host.DesktopHost } {
 
     fn sync(host: HostHandle) {
         let _ = switchblade_host.DesktopHost.clipboard_sync(host.raw)
+    }
+
+    fn set_watch(host: HostHandle, enabled: bool) {
+        if host.raw == 0 { return () }
+        let _ = switchblade_host.DesktopHost.clipboard_watch(host.raw, if enabled { 1 } else { 0 })
     }
 
     fn read_paste_line(host: HostHandle) -> str {
@@ -168,6 +174,7 @@ pub layer Clipboard.Demo: Clipboard {
     fn write_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
     fn write_file(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
     fn sync(host: HostHandle) { let _ = host }
+    fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; "" }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }

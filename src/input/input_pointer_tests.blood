@@ -1,20 +1,51 @@
 /// Regression tests for search-field click-to-place-caret and Settings footer-hint click dispatch.
 namespace switchblade
 
-@derive(Copy)
 priv struct CaretPanelState {
     drags: u64 = 0
+    a11y_calls: u64 = 0
+    a11y_nodes: Vec<ui.slab.A11yNode> = []
+    a11y_removed: Vec<u64> = []
+    a11y_text: str = ""
 }
 
 pub shareable service CaretPanelControl {
     fn record_drag()
     fn drags() -> u64
+    fn record_a11y(nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8])
+    fn a11y_last() -> (u64, Vec<ui.slab.A11yNode>, Vec<u64>, str)
 }
 
 pub layer CaretPanelStore(): CaretPanelControl {
     let state: std.sync.Shared<std.sync.Mutex<CaretPanelState>> = std.sync.Shared.new_mutex<CaretPanelState>(CaretPanelState {})
     fn record_drag() { std.sync.Shared.with_mutex<CaretPanelState, ()>(state, { mut s: CaretPanelState => s.drags = s.drags + 1 }) }
     fn drags() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<CaretPanelState, ()>(state, { mut s: CaretPanelState => n = s.drags }); n }
+    fn record_a11y(nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) {
+        let ns: Vec<ui.slab.A11yNode> = []
+        for i: u64 in 0..nodes.len() { ns.push(nodes[i]) }
+        let rs: Vec<u64> = []
+        for i: u64 in 0..removed.len() { rs.push(removed[i]) }
+        let txt = host_bytes_to_str(text_bytes, text_bytes.len(), false)
+        std.sync.Shared.with_mutex<CaretPanelState, ()>(state, { mut s: CaretPanelState =>
+            s.a11y_calls = s.a11y_calls + 1
+            s.a11y_nodes = ns.clone()
+            s.a11y_removed = rs.clone()
+            s.a11y_text = txt.clone()
+        })
+    }
+    fn a11y_last() -> (u64, Vec<ui.slab.A11yNode>, Vec<u64>, str) {
+        let calls: u64 = 0
+        let ns: Vec<ui.slab.A11yNode> = []
+        let rs: Vec<u64> = []
+        let txt: str = ""
+        std.sync.Shared.with_mutex<CaretPanelState, ()>(state, { mut s: CaretPanelState =>
+            calls = s.a11y_calls
+            ns = s.a11y_nodes.clone()
+            rs = s.a11y_removed.clone()
+            txt = s.a11y_text.clone()
+        })
+        (calls, ns, rs, txt)
+    }
 }
 
 /// Deterministic variable-width measurement per UTF-8 scalar: 10 pt ASCII, 16 pt non-ASCII.
@@ -57,6 +88,11 @@ pub layer CaretPanelSpy: Panel needs { CaretPanelControl } {
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32 {
         let _ = host; let _ = size_milli; let _ = weight
         caret_test_width(text)
+    }
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool {
+        let _ = host
+        CaretPanelControl.record_a11y(nodes, removed, text_bytes)
+        true
     }
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) { let _ = host; let _ = cursor }
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str { let _ = host; let _ = commit; let _ = marked_len; "" }
@@ -134,13 +170,14 @@ test "search-field click respects UTF-8 boundaries, horizontal scroll, scope pil
                 // "café ☕": c(0..10) a(10..20) f(20..30) é(30..46, bytes 3..5) ' '(46..56, 5..6) ☕(56..72, 6..9).
                 app_set_query_plain(mut st, "café ☕")
                 app_sync_query_metrics(mut st, host)
+                // Space unrelated single clicks past the 500 ms multi-click window.
                 app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 37.0, 28.0, 0, 100)
                 assert st.input.query_cursor == 3
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 39.0, 28.0, 0, 110)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 39.0, 28.0, 0, 1_000_000_100)
                 assert st.input.query_cursor == 5
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 63.0, 28.0, 0, 120)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 63.0, 28.0, 0, 2_000_000_100)
                 assert st.input.query_cursor == 6
-                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 65.0, 28.0, 0, 130)
+                app_handle_mouse_down(mut st, mut vs, host, SPINE_X + 65.0, 28.0, 0, 3_000_000_100)
                 assert st.input.query_cursor == 9
 
                 // Long scrolled query (100 ASCII chars = 1000 pt > input_w).
@@ -239,5 +276,166 @@ test "Settings footer clicks honor Return hints (Summon Hotkey Change, Hyperkey 
         assert hk_cancel.w > 0.0
         tabs_click(mut st, mut vs, host, hk_cancel, 1_300_000_000)
         assert !st.overrides.hyperkey.enabled && settings_has_page(st)
+    }
+}
+
+test "app_text_fields exposes Root and Settings text fields and suppresses them under overlays" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        st.overrides.labs_focused_search = false
+
+        // Empty Root search field still registers an I-beam rect right after summon.
+        app_encode_frame(mut st, mut vs, 1_000_000)
+        let root_r = query_search_rect(st, vs) ?? ui.Rect.zero()
+        assert root_r.w > 0.0
+        let root_fields = app_text_fields(st, vs)
+        assert root_fields.len() == 1 && root_fields[0].rect == root_r && root_fields[0].label == "Search"
+
+        // Hidden panel clears all text fields.
+        st.visible = false
+        assert app_text_fields(st, vs).len() == 0
+        st.visible = true
+
+        // Scope pill shifts the Root search rect right of the pill.
+        st.scope = SearchScope.Files
+        app_encode_frame(mut st, mut vs, 2_000_000)
+        let scoped = app_text_fields(st, vs)
+        assert scoped.len() == 1 && scoped[0].rect.x > root_r.x
+        st.scope = SearchScope.Root
+        app_encode_frame(mut st, mut vs, 3_000_000)
+
+        // Overlays suppress the underlying search field and expose only their own input, if any.
+        st.overlay.actions.open = true
+        let act_fields = app_text_fields(st, vs)
+        assert act_fields.len() == 1 && act_fields[0].rect == actions_search_rect(st.overlay.actions)
+
+        st.overlay.actions.rec.active = true
+        assert app_text_fields(st, vs).len() == 0
+        st.overlay.actions.rec.active = false
+
+        st.overlay.actions.alias_ed.active = true
+        let alias_fields = app_text_fields(st, vs)
+        let want_alias = alias_input_rect(PopLayout.of(actions_popover_rect(st.overlay.actions)))
+        assert alias_fields.len() == 1 && alias_fields[0].rect == want_alias
+        ActionsMenuState.close(mut st.overlay.actions)
+
+        st.overlay.card = PanelCard.AxPrimer { copied: "", emoji: false, window_mgmt: false }
+        assert app_text_fields(st, vs).len() == 0
+
+        st.overlay.card = PanelCard.OpenWith { shown: 3 }
+        let ow_fields = app_text_fields(st, vs)
+        assert ow_fields.len() == 1 && ow_fields[0].rect == open_with_input_rect(3)
+        st.overlay.card = PanelCard.None
+
+        // Settings main filter and every Settings sub-page.
+        let sst = tabs_state(Platform.MacOS)
+        sst.visible = true
+        let svs = LauncherViewState.new()
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_main = app_text_fields(sst, svs)
+        assert s_main.len() == 1 && s_main[0].rect == (svs.mode_search ?? ui.Rect.zero()) && s_main[0].rect.w > 0.0
+
+        app_open_ignored_apps_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_ia = app_text_fields(sst, svs)
+        assert s_ia.len() == 1 && s_ia[0].rect == settings_page_input_rect()
+
+        app_open_ignored_patterns_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_ip = app_text_fields(sst, svs)
+        assert s_ip.len() == 1 && s_ip[0].rect == settings_page_input_rect()
+
+        app_open_oc_url_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_url = app_text_fields(sst, svs)
+        assert s_url.len() == 1 && s_url[0].rect == settings_page_input_rect()
+
+        app_open_ai_model_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_ai = app_text_fields(sst, svs)
+        assert s_ai.len() == 1 && s_ai[0].rect == settings_page_input_rect()
+
+        sst.panel.oc_password_set = false
+        app_open_oc_password_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_pw0 = app_text_fields(sst, svs)
+        assert s_pw0.len() == 1 && s_pw0[0].rect == settings_pw_input_rect(false)
+
+        sst.panel.oc_password_set = true
+        app_open_oc_password_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_pw1 = app_text_fields(sst, svs)
+        assert s_pw1.len() == 1 && s_pw1[0].rect == settings_pw_input_rect(true) && s_pw1[0].rect.w < s_pw0[0].rect.w
+
+        app_open_apps_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_apps = app_text_fields(sst, svs)
+        assert s_apps.len() == 1 && s_apps[0].rect == (svs.mode_search ?? ui.Rect.zero()) && s_apps[0].rect.w > 0.0
+
+        app_open_currency_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        let s_cur = app_text_fields(sst, svs)
+        assert s_cur.len() == 1 && s_cur[0].rect == (svs.mode_search ?? ui.Rect.zero()) && s_cur[0].rect.w > 0.0
+
+        sst.panel.settings.page = SettingsPage.Aliases { items: [], sel: 0, scroll: 0.0 }
+        let _ = tabs_snapshot(mut svs, sst)
+        assert app_text_fields(sst, svs).len() == 0
+
+        sst.panel.settings.page = SettingsPage.Fallbacks { items: [], sel: 0, scroll: 0.0 }
+        let _ = tabs_snapshot(mut svs, sst)
+        assert app_text_fields(sst, svs).len() == 0
+
+        app_open_hyperkey_page(mut sst)
+        let _ = tabs_snapshot(mut svs, sst)
+        assert app_text_fields(sst, svs).len() == 0
+
+        let _ = host
+    }
+}
+
+test "app_present syncs macOS text-field a11y nodes incrementally without leaking field values" {
+    provide { std.sys.Host, AppTest } {
+        provide { CaretPanelStore() } {
+            provide { CaretPanelSpy } {
+                let host = HostHandle { raw: 1 }
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = Platform.MacOS
+                st.visible = true
+                st.overrides.labs_focused_search = false
+
+                app_present(host, mut st, mut vs, 1_000_000)
+                let (calls1, nodes1, rem1, text1) = CaretPanelControl.a11y_last()
+                assert calls1 == 1 && nodes1.len() == 1 && rem1.len() == 0
+                assert nodes1[0].role == ui.slab.Role.TextField.raw() && nodes1[0].value_len == 0
+                assert nodes1[0].id == TEXT_FIELD_A11Y_BASE && text1 == "Search"
+
+                // Re-presenting an unchanged frame does not send a redundant a11y_update.
+                app_present(host, mut st, mut vs, 2_000_000)
+                let (calls2, _, _, _) = CaretPanelControl.a11y_last()
+                assert calls2 == 1
+
+                // Switching to Settings password page updates the rect and never sends the draft.
+                st.mode = ViewMode.Settings
+                st.panel.settings.page = SettingsPage.OpenCodePassword { draft: "s3cr3t-pw", has_existing: false, note: "" }
+                app_present(host, mut st, mut vs, 3_000_000)
+                let (calls3, nodes3, rem3, text3) = CaretPanelControl.a11y_last()
+                let pw_r = settings_pw_input_rect(false)
+                assert calls3 == 2 && nodes3.len() == 1 && rem3.len() == 0
+                assert nodes3[0].x == pw_r.x && nodes3[0].y == pw_r.y && nodes3[0].w == pw_r.w && nodes3[0].h == pw_r.h
+                assert nodes3[0].value_len == 0 && text3 == "Password" && !text3.contains("s3cr3t")
+
+                // Opening the hotkey recorder removes the underlying text-field node.
+                st.overlay.actions.open = true
+                st.overlay.actions.rec.active = true
+                app_present(host, mut st, mut vs, 4_000_000)
+                let (calls4, nodes4, rem4, _) = CaretPanelControl.a11y_last()
+                assert calls4 == 3 && nodes4.len() == 0 && rem4.len() == 1 && rem4[0] == TEXT_FIELD_A11Y_BASE
+            }
+        }
     }
 }

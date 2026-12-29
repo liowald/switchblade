@@ -428,12 +428,15 @@ priv fn app_clip_apply_limits(mut st: LauncherState, host: HostHandle, now_s: i6
     let pruned = ClipboardHistory.prune_expired(mut st.clipboard, now_s)
     let evicted = ClipboardHistory.enforce_limits(mut st.clipboard)
     paste_deck_sync_total(mut st.overlay.paste_deck, st.clipboard.paste_stack.len())
-    if pruned > 0 || evicted > 0 || refreshed > 0 {
-        app_unlink_evicted_clip_files(mut st)
-        app_save_clipboard(st)
+    let saved = if pruned > 0 || evicted > 0 || refreshed > 0 {
+        let ok = app_save_clipboard(st)
+        if ok { app_unlink_evicted_clip_files(mut st) }
+        ok
+    } else {
+        true
     }
     if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, Option<ClipId>.None, now_s) }
-    app_clip_cache_sweep(st)
+    if saved { app_clip_cache_sweep(st) }
     st.dirty = true
 }
 

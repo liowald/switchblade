@@ -167,6 +167,7 @@ pub extern service DesktopHost {
     fn write_clipboard(host: u64, text: [u8]) -> u64 = "switchblade_mac_write_clipboard"
     fn clipboard_set_secret(text: [u8]) -> u64 = "switchblade_mac_clipboard_set_secret"
     fn clipboard_sync(host: u64) -> u64 = "switchblade_mac_clipboard_sync"
+    fn clipboard_watch(host: u64, enabled: u64) -> u64 = "switchblade_mac_clipboard_watch"
     fn clipboard_poll(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll"
     fn clipboard_poll_image(host: u64, dir: [u8], mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll_image"
     fn clipboard_source(host: u64, mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_source"

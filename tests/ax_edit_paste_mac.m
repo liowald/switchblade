@@ -57,7 +57,12 @@ static void paste_case(NSPasteboard *pb, NSString *scenario) {
     assert(posts == (sent || [scenario isEqual:@"failed"]));
     if (sent) {
         assert(own == pb.changeCount);
-        if ([scenario isEqual:@"after"]) put(pb, @"new");
+        if ([scenario isEqual:@"after"]) {
+            put(pb, @"new");
+            NSInteger copied = pb.changeCount;
+            assert(restore(AxPasteInspect) == AxPasteDone);
+            assert(pb.changeCount == copied);
+        }
         assert(restore(AxPasteVerified) == AxPasteDone);
         NSInteger end = pb.changeCount;
         assert(restore(AxPasteCheck) == AxPasteDone);

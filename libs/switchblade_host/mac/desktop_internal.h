@@ -78,6 +78,11 @@ typedef struct SwitchbladeDesktop {
     SwitchbladeThumbCache   *thumbs;
 
     NSInteger          pb_last_change_count;
+    NSInteger          pb_watch_notified_cc;
+    bool               pb_watch_notified_valid;
+    bool               pb_watch_enabled;
+    dispatch_source_t  pb_watch_timer;
+    id                 pb_watch_activity;
     char               pb_src_bundle[128];
     char               pb_src_name[128];
 
@@ -210,6 +215,7 @@ DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src,
 
 // desktop_clip_mac.m
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
+DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 
 // desktop_chrome_mac.m
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);

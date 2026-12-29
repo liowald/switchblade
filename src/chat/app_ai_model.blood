@@ -250,19 +250,7 @@ priv fn settings_model_row_rect(vi: u64) -> ui.Rect {
 }
 
 priv fn settings_field_caret_at(draft: str, cursor: u64, r: ui.Rect, px: f32) -> u64 needs { TextMeasure } {
-    let full = view_text_w(draft, TYPE_LABEL, 0)
-    let caret = view_text_w(draft[0..cursor].clone(), TYPE_LABEL, 0)
-    let x = px - r.x - SETTINGS_FIELD_PAD_X + ti_scroll_x(full, caret, r.w - SETTINGS_FIELD_PAD_X * 2.0)
-    let lo: u64 = 0
-    let hi = draft.len()
-    while lo < hi {
-        let mid = utf8_floor(draft, (lo + hi) / 2)
-        let next = ti_next_char(draft, mid)
-        let a = view_text_w(draft[0..mid].clone(), TYPE_LABEL, 0)
-        let b = view_text_w(draft[0..next].clone(), TYPE_LABEL, 0)
-        if x < (a + b) * 0.5 { hi = mid } else { lo = next }
-    }
-    lo
+    ti_field_caret_at(draft, cursor, r.x + SETTINGS_FIELD_PAD_X, r.w - SETTINGS_FIELD_PAD_X * 2.0, px, TYPE_LABEL)
 }
 
 priv fn app_ai_model_click(mut st: LauncherState, move ed: AiModelEditor, px: f32, py: f32, now_ns: u64) needs { AppServices } {

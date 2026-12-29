@@ -64,7 +64,7 @@ test "every conversion spelling the converter accepts also triggers the backgrou
         assert rates_query_wants_crypto(low)
         assert rates_query_wants_fiat(low)
     }
-    for q in ["100 euros to usd", "250usd in gbp", "$100", "100 dollars=yen", "12eur->chf"] {
+    for q in ["100 euros to usd", "250usd in gbp", "$100", "R$100", "R$ 100 to usd", "100 brl", "100 reais", "100 dollars=yen", "12eur->chf"] {
         let low = std.text.lower(q)
         assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_fiat(low)
@@ -508,7 +508,7 @@ test "fiat feed keeps all valid 3-letter uppercase codes, core first, extras sor
     let tsv = rates_parse_erapi_json(mixed) ?? { assert false; "" }
     assert tsv == "FIAT\t2026-12-11\tEUR=0.8\tPLN=4.2\tTHB=35.0\tZAR=18.0\n"
 
-    // 166-style feed (16 core + 150 extra) parses completely, applies, and round-trips through the disk cache.
+    // 167-style feed (17 core + 150 extra) parses completely, applies, and round-trips through the disk cache.
     let j166 = std.bytes.Bytes.with_capacity(4096)
     j166.push_str("{\"result\":\"success\",\"time_last_update_unix\":$dec11,\"rates\":{\"USD\":1")
     for i: u64 in 1..RATES_FIAT_CODES.len() {
@@ -546,7 +546,7 @@ test "fiat feed keeps all valid 3-letter uppercase codes, core first, extras sor
     assert rconv("100 usd to thb", rs2.table).copy_text == "3200"
     assert rs2.table.fiat_usd_per[1] == 1.08
 
-    // Malformed feed with 320 extra codes is capped so total fiat (16 core + extra) <= RATES_FIAT_MAX (256).
+    // Malformed feed with 320 extra codes is capped so total fiat (17 core + extra) <= RATES_FIAT_MAX (256).
     let jbig = std.bytes.Bytes.with_capacity(8192)
     jbig.push_str("{\"result\":\"success\",\"time_last_update_unix\":$dec11,\"rates\":{\"USD\":1,\"EUR\":0.9")
     let big_n: u64 = 0

@@ -380,6 +380,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     if (atomic_load(&g_active_host) == d->host) atomic_store(&g_active_host, 0uLL);
 
     if (!d->headless) {
+        switchblade_clip_watch_shutdown(d);
         ax_access_unwatch(d);
         switchblade_url_detach(host);
         @autoreleasepool {

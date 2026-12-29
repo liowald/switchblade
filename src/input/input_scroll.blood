@@ -53,23 +53,29 @@ priv fn app_handle_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: 
         } else if app_pin_drag_scroll(mut st, mut vs, dy, now_ns) {
             st.input.scroll_last_ns = now_ns
         } else if app_list_viewport(st) is .Some(lv) {
-            st.scroll_y = lv.clamp(st.scroll_y - dy)
-            if st.mode is ViewMode.Root && (st.live.strip_sel is .Some) && root_widget_y(st.scroll_y) + ROOT_BANNER_H <= LIST_TOP {
-                // Return must not trigger a widget that has scrolled behind the search field.
-                st.live.strip_sel = .None
-                if lv.count > 0 { st.selected = std.num.min(lv.first_full_row(st.scroll_y), lv.count - 1) }
-            }
-            if vs.row_flip.active { vs.row_flip = RootRowFlip {} }
-            if lv.overflows() {
-                st.input.scroll_last_ns = now_ns
-                st.dirty = true
-            }
+            app_set_mode_list_scroll(mut st, mut vs, lv, st.scroll_y - dy, now_ns)
             if vs.ptr_in {
                 if st.mode is ViewMode.Root { vs.hover_widget = app_hit_root_widget(st, vs.ptr_x, vs.ptr_y) }
                 let hr = if st.mode is ViewMode.Root && (vs.hover_widget is .Some) { Option<u64>.None } else { app_hit_mode_row(st, vs.ptr_x, vs.ptr_y) }
                 app_set_hover(mut st, mut vs, hr)
             }
         }
+    }
+}
+
+/// Set the active mode list's scroll offset directly, clamping to `lv` and keeping Root's widget
+/// selection and row-flip glide consistent (shared by wheel scrolling and scrollbar dragging).
+priv fn app_set_mode_list_scroll(mut st: LauncherState, mut vs: LauncherViewState, lv: ListViewport, y: f32, now_ns: u64) {
+    st.scroll_y = lv.clamp(y)
+    if st.mode is ViewMode.Root && (st.live.strip_sel is .Some) && root_widget_y(st.scroll_y) + ROOT_BANNER_H <= LIST_TOP {
+        // Return must not trigger a widget that has scrolled behind the search field.
+        st.live.strip_sel = .None
+        if lv.count > 0 { st.selected = std.num.min(lv.first_full_row(st.scroll_y), lv.count - 1) }
+    }
+    if vs.row_flip.active { vs.row_flip = RootRowFlip {} }
+    if lv.overflows() {
+        st.input.scroll_last_ns = now_ns
+        st.dirty = true
     }
 }
 

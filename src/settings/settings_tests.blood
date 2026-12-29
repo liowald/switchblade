@@ -528,12 +528,12 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             let _ = tabs_snapshot(mut vs, st)
             let clip_tab = vs.settings_tabs[4].hit
             st.selected = 1
-            app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 180)
+            app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 0, 180)
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 0
             let lv = settings_state_viewport(st)
             assert lv.count == 9
             ClipboardHistory.set_recording(mut st.clipboard, true)
-            app_settings_click(mut st, mut vs, host, PANEL_W * 0.5, lv.row_y(0.0, 0) + ROW_H * 0.5, 200)
+            app_settings_click(mut st, mut vs, host, PANEL_W * 0.5, lv.row_y(0.0, 0) + ROW_H * 0.5, 0, 200)
             assert st.selected == 0
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipboardHistory)
             assert !st.clipboard.recording

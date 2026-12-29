@@ -12,6 +12,7 @@ pub layer Clipboard.None: Clipboard {
     fn write_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
     fn write_file(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
     fn sync(host: HostHandle) { let _ = host }
+    fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; "" }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }
@@ -79,6 +80,8 @@ priv struct ClipboardSimState {
     poll_image_idx: u64 = 0
     writes: Vec<ClipboardSimWrite> = []
     sync_count: u64 = 0
+    watch_enabled: bool = false
+    watch_calls: u64 = 0
     next_ticket: u64 = 1
     reject_writes: bool = false
     reject_pastes: bool = false
@@ -89,6 +92,7 @@ pub shareable service ClipboardSimControl {
     fn record_write(tag: str, value: str, secret: bool, rtf: str, html: str) -> bool
     fn record_paste(tag: str, value: str) -> u64
     fn record_sync()
+    fn record_watch(enabled: bool)
     fn read_text() -> str
     fn read_rich(fmt: ClipRichFormat) -> str
     fn push_poll_text(text: str)
@@ -101,6 +105,8 @@ pub shareable service ClipboardSimControl {
     fn set_reject_pastes(reject: bool)
     fn writes() -> Vec<ClipboardSimWrite>
     fn sync_count() -> u64
+    fn watch_enabled() -> bool
+    fn watch_calls() -> u64
 }
 
 /// Fresh per-`provide` mutex-backed store for `ClipboardSimControl`.
@@ -129,6 +135,7 @@ pub layer ClipboardSimStore(): ClipboardSimControl {
         ticket
     }
     fn record_sync() { std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => st.sync_count = st.sync_count + 1 }) }
+    fn record_watch(enabled: bool) { std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => st.watch_enabled = enabled; st.watch_calls = st.watch_calls + 1 }) }
     fn read_text() -> str { let out = ""; std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => out = st.text.clone() }); out }
     fn read_rich(fmt: ClipRichFormat) -> str {
         let out = ""
@@ -163,6 +170,8 @@ pub layer ClipboardSimStore(): ClipboardSimControl {
         out
     }
     fn sync_count() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => n = st.sync_count }); n }
+    fn watch_enabled() -> bool { let on = false; std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => on = st.watch_enabled }); on }
+    fn watch_calls() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState => n = st.watch_calls }); n }
 }
 
 /// Deterministic `Clipboard` layer backed by `ClipboardSimControl`; accepts `HostHandle { raw: 0 }`.
@@ -172,6 +181,7 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
     fn write_image(host: HostHandle, path: str) -> bool { let _ = host; if path.len() == 0 { false } else { ClipboardSimControl.record_write("image", path, false, "", "") } }
     fn write_file(host: HostHandle, path: str) -> bool { let _ = host; if path.len() == 0 { false } else { ClipboardSimControl.record_write("file", path, false, "", "") } }
     fn sync(host: HostHandle) { let _ = host; ClipboardSimControl.record_sync() }
+    fn set_watch(host: HostHandle, enabled: bool) { let _ = host; ClipboardSimControl.record_watch(enabled) }
     fn read_paste_line(host: HostHandle) -> str {
         let _ = host
         let bytes = std.bytes.of_str(ClipboardSimControl.read_text())

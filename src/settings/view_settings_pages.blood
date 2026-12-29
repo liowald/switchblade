@@ -125,16 +125,18 @@ priv fn view_emit_settings_edit(mut vs: LauncherViewState, r: ui.Rect, shown: st
         view_text(mut vs, line, text_clip, placeholder, size: TYPE_LABEL, ink: Ink.Faint)
         view_fill(mut vs, caret.offset(-2.0, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret))
     } else {
+        let cur = ti_clamp(shown, cursor)
+        let anc = ti_clamp(shown, anchor)
         let full_w = view_text_w(shown, TYPE_LABEL, 0)
-        let x = if cursor == shown.len() { full_w } else { view_text_w(shown[0..cursor].clone(), TYPE_LABEL, 0) }
+        let x = if cur == 0 { 0.0 } else if cur == shown.len() { full_w } else { view_text_w(shown[0..cur], TYPE_LABEL, 0) }
         let sx = ti_scroll_x(full_w, x, line.w)
-        if anchor != cursor {
-            let ax = view_text_w(shown[0..anchor].clone(), TYPE_LABEL, 0)
+        if anc != cur {
+            let ax = if anc == 0 { 0.0 } else if anc == shown.len() { full_w } else { view_text_w(shown[0..anc], TYPE_LABEL, 0) }
             let left = std.num.min(x, ax)
             view_fill(mut vs, line.offset(left - sx - 1.0, 0.0).with_w(std.num.max(x, ax) - left + 2.0), text_clip, 3.0, view_glass_themed(vs.th, GlassTone.AccentFill))
         }
         view_text(mut vs, line.offset(-sx, 0.0).with_w(full_w + 16.0), text_clip, shown, size: TYPE_LABEL, ink: Ink.Title)
-        if anchor == cursor { view_fill(mut vs, caret.offset(x - sx, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret)) }
+        if anc == cur { view_fill(mut vs, caret.offset(x - sx, 0.0), text_clip, 0.75, view_glass_themed(vs.th, GlassTone.Caret)) }
     }
 }
 
@@ -162,7 +164,7 @@ priv struct IgnoredPageCopy {
 }
 
 /// The shared ignore-list editor: the draft well on top, then the entries with a remove mark each.
-priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, scroll: f32, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
+priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, caret: u64, anchor: u64, note: str, items: Vec<str>, scroll: f32, can_undo: bool, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let total = items.len()
     let lv = ignored_list_viewport(total)
     let (start, shown) = slot_list_window(lv, scroll)
@@ -174,7 +176,7 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
         "$total ${c.many_noun} skipped while recording"
     }
     view_emit_settings_page_header(mut vs, c.title, status, clip)
-    view_emit_settings_field(mut vs, settings_page_input_rect(), draft, c.placeholder, clip)
+    view_emit_settings_edit(mut vs, settings_page_input_rect(), draft, c.placeholder, caret, anchor, clip)
     view_emit_settings_note(mut vs, note, c.tip, clip)
     if shown == 0 {
         view_emit_empty_state(mut vs, EmptyState { symbol: c.symbol.clone(), headline: c.empty_headline.clone(), message: c.empty_hint.clone(), top_y: SETTINGS_IGNORED_EMPTY_Y }, clip)
@@ -190,6 +192,7 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
     }
     view_emit_slot_scrollbar(mut vs, lv, scroll, clip)
     let hints: Vec<FooterHint> = []
+    if can_undo { hints.push(FooterHint { label: "Undo", keys: ["⌘", "Z"] }) }
     if draft.len() == 0 && total > 0 { hints.push(FooterHint { label: "Remove Last", keys: ["⌫"] }) }
     hints.push(FooterHint { label: "Done", keys: ["⎋"] })
     hints.push(FooterHint { label: "Add", keys: ["↵"], primary: true })
@@ -285,8 +288,8 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
 priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage, toast: str, full_clip: ui.Rect, glass: GlassConfig) needs { TextMeasure } {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items, scroll } => render_settings_ignored_page(
-            mut vs, draft, note, items, scroll,
+        SettingsPage.IgnoredApps { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Apps",
                 symbol: "hand.raised.slash",
@@ -300,8 +303,8 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
-        SettingsPage.IgnoredPatterns { draft, note, items, scroll } => render_settings_ignored_page(
-            mut vs, draft, note, items, scroll,
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
             IgnoredPageCopy {
                 title: "Ignored Patterns",
                 symbol: "text.badge.xmark",
@@ -321,7 +324,7 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => render_settings_hyperkey_page(mut vs, glass, cfg, sel, note, toast, full_clip, platform, status)
         SettingsPage.Aliases { items, sel, scroll } => render_settings_aliases_page(mut vs, glass, items, sel, scroll, toast, full_clip)
         SettingsPage.Fallbacks { items, sel, scroll } => render_settings_fallbacks_page(mut vs, glass, items, sel, scroll, toast, full_clip)
-        SettingsPage.Applications { query, items, sel, scroll, hidden_n } => render_settings_apps_page(mut vs, glass, query, items, sel, scroll, hidden_n, toast, full_clip)
-        SettingsPage.Currency { query, sel, scroll, saved } => render_settings_currency_page(mut vs, glass, query, sel, scroll, saved, toast, full_clip)
+        SettingsPage.Applications { query, items, sel, scroll, hidden_n, caret, anchor } => render_settings_apps_page(mut vs, glass, query, caret, anchor, items, sel, scroll, hidden_n, toast, full_clip)
+        SettingsPage.Currency { query, sel, scroll, saved, extra, caret, anchor } => render_settings_currency_page(mut vs, glass, query, caret, anchor, sel, scroll, saved, extra, toast, full_clip)
     }
 }

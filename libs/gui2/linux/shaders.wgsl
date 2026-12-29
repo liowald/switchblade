@@ -932,69 +932,133 @@ struct FrostedVOut {
 
 @vertex
 fn vs_frosted(@builtin(vertex_index) vid: u32) -> FrostedVOut {
-    var offs = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    let lo = frost_u.rect.xy - vec2<f32>(1.0);
+    let hi = frost_u.rect.xy + frost_u.rect.zw + vec2<f32>(1.0);
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(lo.x, lo.y), vec2<f32>(hi.x, lo.y), vec2<f32>(lo.x, hi.y),
+        vec2<f32>(hi.x, lo.y), vec2<f32>(hi.x, hi.y), vec2<f32>(lo.x, hi.y),
     );
-    let pt = frost_u.rect.xy + offs[vid] * frost_u.rect.zw;
+    let pt = corners[vid];
     var out: FrostedVOut;
     out.pos = vec4<f32>(g2_ndc(pt, frost_u.viewport), 0.0, 1.0);
     out.pt = pt;
     return out;
 }
 
+fn scroll_depth(y: f32) -> f32 {
+    let t = clamp((y - frost_u.rect.y) / max(frost_u.rect.w, 1e-4), 0.0, 1.0);
+    return select(t, 1.0 - t, ((frost_u.squircle >> 1u) & 3u) == 2u);
+}
+
+fn scroll_filter(pt: vec2<f32>, vertical: bool) -> vec4<f32> {
+    let vp = max(frost_u.viewport, vec2<f32>(1.0));
+    let t = scroll_depth(pt.y);
+    let chrome = frost_u.rect.w > 28.0;
+    let radius_pt = select(8.0 * smoothstep(0.0, 0.78, t), 14.0 * smoothstep(0.0, 0.74, t), chrome);
+    let size = max(vec2<f32>(textureDimensions(frost_src)), vec2<f32>(1.0));
+    let axis = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vertical);
+    let radius = min(radius_pt * frost_u.alpha * dot(axis, size / vp), 128.0);
+    let uv = pt / vp;
+    var sum = textureSampleLevel(frost_src, frost_samp, uv, 0.0);
+    if (radius <= 1.0) { return sum; }
+
+    // Read across the list boundary, but never past a split or into the panel rim.
+    var lo = frost_u.rect.xy / vp + 0.5 / size;
+    var hi = (frost_u.rect.xy + frost_u.rect.zw) / vp - 0.5 / size;
+    if (chrome && vertical) {
+        lo.y = 8.0 / vp.y;
+        hi.y = 1.0 - lo.y;
+    }
+    hi = max(hi, lo);
+    // Compact bell: (1 - x^2)^4 has zero slope as each new tap enters.
+    // Combine adjacent texels with one bilinear fetch on each side.
+    var weight = 1.0;
+    var i = 1.0;
+    loop {
+        if (i >= radius) { break; }
+        let x = vec2<f32>(i, i + 1.0) / radius;
+        var w = clamp(vec2<f32>(1.0) - x * x, vec2<f32>(0.0), vec2<f32>(1.0));
+        w = w * w;
+        w = w * w;
+        let pair = w.x + w.y;
+        let offset = axis * (i + w.y / max(pair, 1e-8)) / size;
+        sum = sum + pair * (textureSampleLevel(frost_src, frost_samp, clamp(uv + offset, lo, hi), 0.0)
+                          + textureSampleLevel(frost_src, frost_samp, clamp(uv - offset, lo, hi), 0.0));
+        weight = weight + 2.0 * pair;
+        i = i + 2.0;
+    }
+    return sum / weight;
+}
+
+@fragment
+fn fs_scroll_vertical(in: FrostedVOut) -> @location(0) vec4<f32> {
+    return scroll_filter(in.pt, true);
+}
+
+// Group 1 (blur_src) holds a snapshot of the destination rect so fs_frosted computes
+// mix(dst, b, k) for both RGB and alpha without requiring dual-source blending,
+// matching Metal's FrostedFOut and avoiding alpha saturation on translucent panels.
 @fragment
 fn fs_frosted(in: FrostedVOut) -> @location(0) vec4<f32> {
-    let center = frost_u.rect.xy + frost_u.rect.zw * 0.5;
     let half_sz = frost_u.rect.zw * 0.5;
-    let p = in.pt - center;
+    let p = in.pt - (frost_u.rect.xy + half_sz);
     let aa = 0.75 / max(frost_u.scale, 1.0);
     let grad_mode = (frost_u.squircle >> 1u) & 3u;
-    let d = sdf_rrect(p, half_sz, frost_u.radius, (frost_u.squircle & 1u) != 0u);
+    let d = select(
+        sdf_rrect(p, half_sz, frost_u.radius, (frost_u.squircle & 1u) != 0u),
+        sdf_continuous(p, half_sz, frost_u.radius),
+        (frost_u.squircle & 8u) != 0u,
+    );
     let base_cov = g2_rrect_cov(d, p, half_sz, frost_u.radius, aa);
     let vp = max(frost_u.viewport, vec2<f32>(1.0));
-    let uv = clamp(in.pt / vp, vec2<f32>(0.0), vec2<f32>(1.0));
+    let dst_size = max(vec2<f32>(textureDimensions(blur_src)), vec2<f32>(1.0));
+    let dst_uv = in.pos.xy / dst_size;
     if (grad_mode != 0u) {
         // Progressive directional scroll-edge blur + fade (1 = down/footer, 2 = up/header),
-        // matching Metal's fs_frosted grad_mode so list edges never show a hard-clipped rectangle.
-        let t_raw = clamp((in.pt.y - frost_u.rect.y) / max(frost_u.rect.w, 1.0), 0.0, 1.0);
-        let t = select(t_raw, 1.0 - t_raw, grad_mode == 2u);
+        // matching Metal's fs_frosted and D3D12's frosted_fs.
+        let t = scroll_depth(in.pt.y);
         let chrome = frost_u.rect.w > 28.0;
         let side = vec2<f32>(in.pt.x - frost_u.rect.x, frost_u.rect.x + frost_u.rect.z - in.pt.x);
-        var mask = base_cov * smoothstep(0.0, 8.0, min(side.x, side.y))
-                            * smoothstep(1.0, 6.0, (1.0 - t) * frost_u.rect.w);
+        let outer = select(1.0, smoothstep(1.0, 6.0, (1.0 - t) * frost_u.rect.w), chrome);
+        var gk = base_cov * smoothstep(0.0, 8.0, min(side.x, side.y)) * outer;
         if (chrome) {
-            let vp_c = frost_u.viewport * 0.5;
-            let panel_d = sdf_rrect(in.pt - vp_c, max(vp_c - vec2<f32>(2.0), vec2<f32>(1.0)), 20.0, true);
-            mask = mask * clamp(0.5 - panel_d / (2.0 * aa), 0.0, 1.0);
+            let vp_c = vp * 0.5;
+            let panel_d = sdf_continuous(in.pt - vp_c, max(vp_c - vec2<f32>(2.0), vec2<f32>(1.0)), 20.0);
+            gk = gk * clamp(0.5 - panel_d / (2.0 * aa), 0.0, 1.0);
         }
-        let ramp = select(t * t, smoothstep(0.0, 0.74, t), chrome);
+        if (gk <= 0.0005) { discard; }
+        var b = scroll_filter(in.pt, false);
+        // Sample the clear left gutter (vertically filtered only, past the 22 pt rounded corners
+        // and outside the 12 pt row margin) so transparent corners and icons never tint the veil.
+        let gy_lo = frost_u.rect.y + 0.5;
+        let gy_hi = max(frost_u.rect.y + frost_u.rect.w - 0.5, gy_lo);
+        let gutter_y = select(clamp(in.pt.y, gy_lo, gy_hi), frost_u.rect.y + half_sz.y, chrome);
+        let gutter = vec2<f32>(frost_u.rect.x + min(5.0, half_sz.x), gutter_y);
+        let glass = textureSampleLevel(frost_src, frost_samp, gutter / vp, 0.0);
         let fa = clamp(frost_u.alpha, 0.0, 1.0);
-        var veil = 0.0;
         if (chrome) {
-            let transmission = pow(1.0 - smoothstep(0.0, 0.76, t), 2.85);
-            veil = (1.0 - transmission) * fa;
+            let rem = max(1.0 - smoothstep(0.0, 0.76, t), 0.0);
+            let transmission = select(0.0, pow(rem, 2.85), rem > 0.0);
+            var veil = (1.0 - transmission) * fa;
             if (grad_mode == 2u) {
                 veil = mix(veil, 1.0, smoothstep(0.20, 0.39, t));
             }
-        }
-        let gk = mask * max(ramp * fa, veil);
-        if (gk <= 0.0005) { discard; }
-        var b = textureSampleLevel(frost_src, frost_samp, uv, 0.0);
-        if (chrome) {
-            // Sample the clear outer edge of the band (away from left-column app icons) as the glass veil.
-            let outer_y = select(frost_u.rect.y + frost_u.rect.w - 1.5, frost_u.rect.y + 1.5, grad_mode == 2u);
-            let g0 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + frost_u.rect.z * 0.5, outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-            let g1 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + frost_u.rect.z - min(6.0, half_sz.x), outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-            let g2 = textureSampleLevel(frost_src, frost_samp, clamp(vec2<f32>(frost_u.rect.x + min(6.0, half_sz.x), outer_y) / vp, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-            // Component-wise median rejects a bright icon bleeding into one edge sample.
-            let glass = max(min(g0, g1), min(max(g0, g1), g2));
+            b = mix(b, glass, veil);
+        } else {
+            let rem = max(1.0 - smoothstep(0.0, 0.88, t), 0.0);
+            var veil = (1.0 - rem * rem) * fa;
+            if (grad_mode == 2u) {
+                veil = mix(veil, 1.0, smoothstep(0.58, 0.90, t));
+            }
             b = mix(b, glass, veil);
         }
-        return vec4<f32>(b.rgb * gk, gk);
+        let dst = textureSampleLevel(blur_src, blur_samp, dst_uv, 0.0);
+        return mix(dst, b, gk);
     }
     let cov = base_cov * clamp(frost_u.alpha, 0.0, 1.0);
     if (cov <= 0.002) { discard; }
+    let uv = clamp(in.pt / vp, vec2<f32>(0.0), vec2<f32>(1.0));
     let b = textureSampleLevel(frost_src, frost_samp, uv, 0.0);
-    return vec4<f32>(b.rgb * cov, cov);
+    let dst = textureSampleLevel(blur_src, blur_samp, dst_uv, 0.0);
+    return mix(dst, b, cov);
 }

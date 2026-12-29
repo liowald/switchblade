@@ -292,16 +292,30 @@ priv struct OnbPanelSpyState {
     levels: Vec<ui.WindowLevel> = []
     drags: u64 = 0
     ime_active: Vec<bool> = []
+    last_ime_y: f32 = 0.0
+    ime_preedit: str = ""
+    ime_commits: Vec<str> = []
+    ime_commit_ix: u64 = 0
+    visible_calls: Vec<bool> = []
+    key_focus: bool = true
 }
 
 /// Stateful control handle paired with `OnbPanelSpy`.
 pub shareable service OnbPanelSpyControl {
     fn record_level(level: ui.WindowLevel)
     fn record_drag()
-    fn record_ime(active: bool)
+    fn record_ime(active: bool, y: f32)
+    fn set_ime_preedit(text: str)
+    fn push_ime_commit(text: str)
+    fn take_ime_text(commit: bool, marked_len: u32) -> str
+    fn record_visible(visible: bool)
+    fn set_key_focus(focused: bool)
     fn levels() -> Vec<ui.WindowLevel>
     fn drags() -> u64
     fn ime_active() -> Vec<bool>
+    fn last_ime_y() -> f32
+    fn visible_calls() -> Vec<bool>
+    fn key_focus() -> bool
 }
 
 /// Fresh per-`provide` mutex-backed store for `OnbPanelSpyControl`.
@@ -309,20 +323,42 @@ pub layer OnbPanelSpyStore(): OnbPanelSpyControl {
     let state: std.sync.Shared<std.sync.Mutex<OnbPanelSpyState>> = std.sync.Shared.new_mutex<OnbPanelSpyState>(OnbPanelSpyState {})
     fn record_level(level: ui.WindowLevel) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.levels.push(level) }) }
     fn record_drag() { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.drags = s.drags + 1 }) }
-    fn record_ime(active: bool) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_active.push(active) }) }
+    fn record_ime(active: bool, y: f32) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_active.push(active); s.last_ime_y = y }) }
+    fn set_ime_preedit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_preedit = t.clone() }) }
+    fn push_ime_commit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_commits.push(t.clone()) }) }
+    fn take_ime_text(commit: bool, marked_len: u32) -> str {
+        if !commit && marked_len == 0 { return "" }
+        let out: str = ""
+        std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState =>
+            if commit {
+                if s.ime_commit_ix < s.ime_commits.len() {
+                    out = s.ime_commits[s.ime_commit_ix].clone()
+                    s.ime_commit_ix = s.ime_commit_ix + 1
+                }
+            } else {
+                out = s.ime_preedit.clone()
+            }
+        })
+        out
+    }
+    fn record_visible(visible: bool) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.visible_calls.push(visible) }) }
+    fn set_key_focus(focused: bool) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.key_focus = focused }) }
     fn levels() -> Vec<ui.WindowLevel> { let out: Vec<ui.WindowLevel> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.levels.clone() }); out }
     fn drags() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => n = s.drags }); n }
     fn ime_active() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.ime_active.clone() }); out }
+    fn last_ime_y() -> f32 { let y: f32 = 0.0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => y = s.last_ime_y }); y }
+    fn visible_calls() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.visible_calls.clone() }); out }
+    fn key_focus() -> bool { let v = true; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => v = s.key_focus }); v }
 }
 
 /// Recording `Panel` layer for window-level, drag, and IME cursor tests.
 pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
-    fn set_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_visible(host: HostHandle, visible: bool) { let _ = host; OnbPanelSpyControl.record_visible(visible) }
     fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool { let _ = host; OnbPanelSpyControl.record_level(level); true }
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { let _ = host; let _ = wait_ms; let _ = ev_buf.len(); 0 }
     fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }
-    fn has_key_focus(host: HostHandle) -> bool { let _ = host; true }
+    fn has_key_focus(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.key_focus() }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.record_drag(); true }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
@@ -340,8 +376,9 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     fn reload_ui_shaders(host: HostHandle, msl_src: str) -> bool { let _ = host; let _ = msl_src; false }
     fn ui_shader_reload_status(host: HostHandle) -> ShaderReloadStatus { let _ = host; ShaderReloadStatus {} }
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32 { let _ = host; let _ = text; let _ = size_milli; let _ = weight; 0.0 }
-    fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) { let _ = host; OnbPanelSpyControl.record_ime(cursor.active != 0) }
-    fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str { let _ = host; let _ = commit; let _ = marked_len; "" }
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool { let _ = host; let _ = nodes.len(); let _ = removed.len(); let _ = text_bytes.len(); false }
+    fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) { let _ = host; OnbPanelSpyControl.record_ime(cursor.active != 0, cursor.y) }
+    fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str { let _ = host; OnbPanelSpyControl.take_ime_text(commit, marked_len) }
     fn confetti_viewport(host: HostHandle) -> (f32, f32) { let _ = host; (PANEL_W, PANEL_H) }
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool {
         let _ = host; let _ = particles.len(); let _ = uniforms.len(); false
@@ -445,6 +482,88 @@ test "onboarding drags on empty background and keeps controls interactive" {
             let (sx, sy) = onb_test_center(onb_skip_rect())
             app_handle_mouse_down(mut st, mut vs, host, sx, sy, 0, 1000)
             assert st.mode is ViewMode.Root && OnbPanelSpyControl.drags() == 4
+        }
+    }
+}
+
+test "buried onboarding raises on summon hotkey and once on Accessibility grant, and supports Check Again" {
+    // Check Again sits cleanly below Open Accessibility Settings with disjoint padded hit rects.
+    let (ax, ay) = onb_test_center(onb_ax_btn_rect())
+    let (rx, ry) = onb_test_center(onb_ax_check_rect())
+    assert hit_test_onb_ax_check(rx, ry) && !hit_test_onb_ax_btn(rx, ry)
+    assert hit_test_onb_ax_btn(ax, ay) && !hit_test_onb_ax_check(ax, ay)
+    assert onb_ax_check_rect().bottom() < FOOTER_CAP_Y
+
+    provide { std.sys.Host, OnbPanelSpyStore, AxInputSimStore, AppTest } {
+        provide { OnbPanelSpy, AxInputSim } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Onboarding, false)
+            st.platform = Platform.MacOS
+            st.headless = false
+            st.visible = true
+            st.onboarding.ix = 2
+            st.dirty = false
+
+            // Semantic elements expose Check Again with ⌘R while untrusted.
+            let els: Vec<UiElement> = []
+            ui_onboarding_elements(st, mut els)
+            assert els.any(|el: UiElement| -> bool { el.ref_id == "onboarding:ax_check" && el.label == "Check Again" && el.shortcut == "⌘R" })
+
+            // Clicking Open Accessibility Settings marks ax_requested without dragging.
+            app_handle_mouse_down(mut st, mut vs, host, ax, ay, 0, 100)
+            assert st.onboarding.ax_requested && AxInputSimControl.perm_requests() == 1 && OnbPanelSpyControl.drags() == 0
+
+            // Buried (unfocused) onboarding raises on summon hotkey / menu bar click instead of hiding.
+            OnbPanelSpyControl.set_key_focus(false)
+            st.dirty = false
+            let toggle = ui.HostEvent { kind: 11u32, a: 1, ..host_event_zero() }
+            app_dispatch_event(mut st, mut vs, host, toggle, 200)
+            assert st.visible && st.dirty
+            assert OnbPanelSpyControl.visible_calls() == [true]
+            assert OnbPanelSpyControl.levels() == [ui.WindowLevel.Normal]
+
+            // Focus while in onboarding marks dirty so a frame dropped while occluded repaints.
+            st.dirty = false
+            app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 13u32, ..host_event_zero() }, 250)
+            assert st.dirty
+
+            // Clicking Check Again while still untrusted does not drag, reads AX, and shows feedback.
+            let reads_before = AxInputSimControl.ax_reads()
+            app_handle_mouse_down(mut st, mut vs, host, rx, ry, 0, 300)
+            assert OnbPanelSpyControl.drags() == 0
+            assert AxInputSimControl.ax_reads() == reads_before + 1
+            assert st.onb_step() is OnbStep.Permissions && st.overlay.toast == "Checking Accessibility…"
+
+            // Grant arriving via TICK_AX_CHANGED while buried advances and raises the panel once at normal level.
+            AxInputSimControl.set_trusted(true)
+            let tick = ui.HostEvent { kind: 1u32, a: TICK_AX_CHANGED, ..host_event_zero() }
+            app_dispatch_event(mut st, mut vs, host, tick, 400)
+            assert st.panel.ax_trusted && st.onb_step() is OnbStep.Personalize
+            assert !st.onboarding.raise_pending && !st.onboarding.ax_requested
+            assert st.overlay.toast == "Accessibility enabled"
+            assert OnbPanelSpyControl.visible_calls() == [true, true]
+            let lv = OnbPanelSpyControl.levels()
+            assert lv[lv.len() - 1] == ui.WindowLevel.Normal
+
+            // Subsequent ticks while still unfocused must not fight the user by raising again.
+            app_onboarding_tick(mut st, host, 500)
+            assert OnbPanelSpyControl.visible_calls() == [true, true]
+
+            // Focused onboarding still hides on summon hotkey.
+            OnbPanelSpyControl.set_key_focus(true)
+            app_dispatch_event(mut st, mut vs, host, toggle, 600)
+            assert !st.visible
+            assert OnbPanelSpyControl.visible_calls() == [true, true, false]
+
+            // ⌘R on Step 3 while already focused advances immediately without calling set_visible again.
+            st.visible = true
+            st.onboarding.ix = 2
+            st.panel.ax_trusted = false
+            assert app_onboarding_key(mut st, mut vs, host, 'r', MOD_CMD, 700)
+            assert st.panel.ax_trusted && st.onb_step() is OnbStep.Personalize
+            assert st.overlay.toast == "Accessibility enabled"
+            assert OnbPanelSpyControl.visible_calls() == [true, true, false]
         }
     }
 }

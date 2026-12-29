@@ -88,13 +88,95 @@ uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf,
     }
 }
 
+// NSPasteboard has no push notification API; poll only its integer changeCount while
+// recording is enabled and the session is on-console, waking Blood via
+// SWITCHBLADE_TICK_CLIPBOARD only when it changes so the 10 s hidden-panel sleep stays idle.
+#define CLIP_WATCH_INTERVAL_NS (500uLL * NSEC_PER_MSEC)
+#define CLIP_WATCH_LEEWAY_NS   (100uLL * NSEC_PER_MSEC)
+
+static void clip_watch_stop_timer(SwitchbladeDesktop *d) {
+    if (d->pb_watch_timer) {
+        dispatch_source_cancel(d->pb_watch_timer);
+        d->pb_watch_timer = nil;
+    }
+    if (d->pb_watch_activity) {
+        [[NSProcessInfo processInfo] endActivity:d->pb_watch_activity];
+        d->pb_watch_activity = nil;
+    }
+}
+
+static void clip_watch_tick(uint64_t host) {
+    SwitchbladeDesktop *d = desktop_for(host);
+    if (!d || d->headless || !d->pb_watch_enabled || !switchblade_session_on_console()) return;
+    @autoreleasepool {
+        NSInteger cc = [NSPasteboard generalPasteboard].changeCount;
+        if (cc == d->pb_last_change_count) {
+            d->pb_watch_notified_valid = false;
+            return;
+        }
+        if (d->pb_watch_notified_valid && cc == d->pb_watch_notified_cc) return;
+        if (blood_ui_post_event(d->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_CLIPBOARD, 0) != 0u) {
+            d->pb_watch_notified_cc = cc;
+            d->pb_watch_notified_valid = true;
+        }
+    }
+}
+
+static void clip_watch_sync_timer(SwitchbladeDesktop *d) {
+    if (!d || d->headless) return;
+    bool want = d->pb_watch_enabled && switchblade_session_on_console();
+    if (!want) {
+        clip_watch_stop_timer(d);
+        return;
+    }
+    if (d->pb_watch_timer) return;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!timer) return;
+    uint64_t host = d->host;
+    dispatch_source_set_timer(timer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)CLIP_WATCH_INTERVAL_NS),
+                              CLIP_WATCH_INTERVAL_NS,
+                              CLIP_WATCH_LEEWAY_NS);
+    dispatch_source_set_event_handler(timer, ^{ clip_watch_tick(host); });
+    d->pb_watch_timer = timer;
+    // Keep App Nap from throttling the 500 ms changeCount check while hidden; idle system/display sleep stays allowed.
+    d->pb_watch_activity = [[NSProcessInfo processInfo]
+        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                          reason:@"Watch pasteboard changeCount for Clipboard History"];
+    dispatch_resume(timer);
+}
+
+void switchblade_clip_on_console(bool on_console) {
+    (void)on_console;
+    SwitchbladeDesktop *d = desktop_current();
+    if (!d || d->headless) return;
+    clip_watch_sync_timer(d);
+}
+
+void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d) {
+    if (!d) return;
+    d->pb_watch_enabled = false;
+    d->pb_watch_notified_valid = false;
+    clip_watch_stop_timer(d);
+}
+
 uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || d->headless) return 0;
     @autoreleasepool {
         d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount;
+        d->pb_watch_notified_valid = false;
         return 1uLL;
     }
+}
+
+uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) {
+    SwitchbladeDesktop *d = desktop_for(host);
+    if (!d || d->headless) return 0;
+    d->pb_watch_enabled = (enabled != 0uLL);
+    d->pb_watch_notified_valid = false;
+    clip_watch_sync_timer(d);
+    return 1uLL;
 }
 
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *path, uint64_t path_len) {
@@ -128,6 +210,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || !buf || cap == 0 || d->headless) return 0;
     @autoreleasepool {
+        d->pb_watch_notified_valid = false;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSInteger cc = pb.changeCount;
         if (cc == d->pb_last_change_count) return 0;
@@ -160,6 +243,7 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
     SwitchbladeDesktop *d = desktop_for(host);
     if (!d || !dir || dir_len == 0 || !out_buf || out_cap == 0 || d->headless) return 0;
     @autoreleasepool {
+        d->pb_watch_notified_valid = false;
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSInteger cc = pb.changeCount;
         if (cc == d->pb_last_change_count) return 0;

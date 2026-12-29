@@ -78,9 +78,9 @@ priv fn app_apps_page_show(mut st: LauncherState, query: str, sel: u64, key: str
     if key.len() > 0 {
         for i: u64 in 0..n { if items[i].key == key { s = i; break () } }
     }
-    let prev: f32 = if st.panel.settings.page is SettingsPage.Applications { scroll, .. } { scroll } else { 0.0 }
+    let (prev, pc, pa): (f32, u64, u64) = if st.panel.settings.page is SettingsPage.Applications { scroll, caret, anchor, .. } { (scroll, caret, anchor) } else { (0.0, 0, 0) }
     let scroll = apps_page_viewport(n).reveal(prev, s)
-    st.panel.settings.page = SettingsPage.Applications { query: query.clone(), items, sel: s, scroll, hidden_n: settings_hidden_apps(st) }
+    st.panel.settings.page = SettingsPage.Applications { query: query.clone(), items, sel: s, scroll, hidden_n: settings_hidden_apps(st), caret: ti_clamp(query, pc), anchor: ti_clamp(query, pa) }
     st.dirty = true
 }
 
@@ -131,10 +131,10 @@ priv fn app_apps_page_key(mut st: LauncherState, host: HostHandle, key: u32, mod
         app_apps_page_toggle(mut st, host, sel, now_ns)
     } else if mods.only_cmd() && key == 'e' {
         app_apps_page_edit_alias(mut st, sel)
+    } else if app_settings_page_search_key(mut st, host, key, mods, now_ns) {
+        ()
     } else if settings_page_step(st.panel.settings.page, sel, key, mods, st.platform) is .Some(next) {
         app_apps_page_show(mut st, query, next, "")
-    } else {
-        let _ = app_settings_page_search_key(mut st, host, key, mods)
     }
 }
 

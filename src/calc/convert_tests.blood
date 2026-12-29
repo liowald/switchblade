@@ -348,7 +348,11 @@ test "extra fiat currencies convert, format whole-unit codes, and respect offlin
     assert fx_title("100 usd to czk", t, "USD") == "2,400.00 CZK"
     assert fx_title("100 usd to zar", t, "USD") == "1,800.00 ZAR"
     assert fx_title("100 usd to mxn", t, "USD") == "2,000.00 MXN"
-    assert fx_title("100 usd to brl", t, "USD") == "500.00 BRL"
+    assert fx_title("100 usd to brl", t, "USD") == "R$500.00"
+    assert fx_title("R$100", t, "USD") == "$20.00"
+    assert fx_title("R$ 100 to eur", t, "USD") == "€16.00"
+    assert fx_title("100 brl to usd", RateTable.offline(), "USD") == "$18.00"
+    assert eval_convert_crypto_status("R$100 to btc", t, true, "USD") is .Some
     assert fx_title("100 usd to sgd", t, "USD") == "125.00 SGD"
     assert fx_title("100 usd to myr", t, "USD") == "450.00 MYR"
     assert fx_title("100 usd to php", t, "USD") == "5,600.00 PHP"

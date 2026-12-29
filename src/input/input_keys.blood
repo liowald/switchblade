@@ -30,6 +30,7 @@ priv fn app_handle_camera_key(mut st: LauncherState, mut vs: LauncherViewState, 
 priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, shift: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.mode is ViewMode.Root {
         let target = app_root_tab_target(st)
+        if target is RootTabTarget.None { return () }
         st.live.strip_sel = .None
         match target {
             RootTabTarget.QuicklinkSubmit => app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.OpenUrl, now_ns)
@@ -60,6 +61,15 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
                     app_refresh_results(mut st, mut vs, host)
                 }
             }
+            RootTabTarget.PathComplete => {
+                if !shift {
+                    if app_root_path_completion(st) is .Some(comp) {
+                        app_set_query_plain(mut st, comp)
+                        app_refresh_results(mut st, mut vs, host)
+                    }
+                }
+            }
+            RootTabTarget.None => ()
             RootTabTarget.CreateEventEdit => app_calendar_step_field(mut st, host, shift)
             RootTabTarget.CreateEventExit => { let _ = app_pop_root_pill(mut st, mut vs, host) }
             RootTabTarget.CreateEventEnter => app_stage_create_event(mut st, mut vs, host, now_ns)
@@ -397,6 +407,7 @@ priv fn app_handle_backspace(mut st: LauncherState, mut vs: LauncherViewState, h
 }
 
 priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, mods: u32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    vs.text_click = .None
     let m = KeyMods.from_bits(mods)
     // On Windows MOD_CTRL is the physical Windows key; never fire macOS/Emacs ctrl bindings for it.
     if st.platform.is_windows() && m.ctrl && !m.cmd { return () }
@@ -467,6 +478,7 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
 }
 
 priv fn app_handle_text(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ch: i32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    vs.text_click = .None
     if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return }
     if ch >= ' ' {
         let _ = app_pin_drag_key(mut st, mut vs, ch.to_u32(), now_ns)

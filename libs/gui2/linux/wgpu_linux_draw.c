@@ -50,6 +50,28 @@ static void run_blur_pass(Gui2LinuxGpu *g, WGPUBindGroup bg, WGPUTextureView dst
     submit_and_release(g->queue, enc);
 }
 
+static void copy_frost_rect(Gui2LinuxGpu *g, WGPUCommandEncoder enc, const FrostUniforms *f) {
+    float sx = (float)g->px_w / fmaxf((float)g->width_pt, 1.0f);
+    float sy = (float)g->px_h / fmaxf((float)g->height_pt, 1.0f);
+    int32_t x0 = (int32_t)floorf((f->rect[0] - 2.0f) * sx);
+    int32_t y0 = (int32_t)floorf((f->rect[1] - 2.0f) * sy);
+    int32_t x1 = (int32_t)ceilf((f->rect[0] + f->rect[2] + 2.0f) * sx);
+    int32_t y1 = (int32_t)ceilf((f->rect[1] + f->rect[3] + 2.0f) * sy);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int32_t)g->px_w) x1 = (int32_t)g->px_w;
+    if (y1 > (int32_t)g->px_h) y1 = (int32_t)g->px_h;
+    if (x1 <= x0 || y1 <= y0) return;
+    WGPUTexelCopyTextureInfo s = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    s.texture = g->target_tex;
+    s.origin = (WGPUOrigin3D){ (uint32_t)x0, (uint32_t)y0, 0 };
+    WGPUTexelCopyTextureInfo d = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    d.texture = g->frost_base_tex;
+    d.origin = s.origin;
+    WGPUExtent3D ext = { (uint32_t)(x1 - x0), (uint32_t)(y1 - y0), 1 };
+    wgpuCommandEncoderCopyTextureToTexture(enc, &s, &d, &ext);
+}
+
 static void release_image_slot(SbWgpuImageSlot *sl, bool destroy_now) {
     if (sl->bg) { wgpuBindGroupRelease(sl->bg); sl->bg = NULL; }
     if (sl->view) { wgpuTextureViewRelease(sl->view); sl->view = NULL; }
@@ -484,21 +506,55 @@ uint64_t gui2_linux_gpu_render(
         wgpuRenderPassEncoderRelease(rp);
     }
 
-    // Pass 2: If any QUAD_FROST overlay exists, run 6-pass separable Gaussian blur on base layer!
-    if (frost_n > 0 && sb_wgpu_ensure_blur_targets(g)) {
+    // Pass 2: QUAD_FROST overlays — native-res progressive blur for scroll bands, 6-pass Gaussian
+    // blur for frosted panels, matching metal_mac.m and d3d12_win.c.
+    bool has_scroll = false, has_panel = false;
+    for (uint32_t fi = 0; fi < frost_n; fi++) {
+        if ((frost[fi].squircle & 6u) != 0u) has_scroll = true;
+        else has_panel = true;
+    }
+    if (frost_n > 0 && sb_wgpu_ensure_blur_targets(g, has_scroll, has_panel)) {
         submit_and_release(g->queue, enc);
 
-        float tx = 1.0f / (float)g->blur_w;
-        float ty = 1.0f / (float)g->blur_h;
-        static const float spacings[3] = { 1.0f, 2.2f, 3.8f };
-        for (int p = 0; p < 3; p++) {
-            run_blur_pass(g, p == 0 ? g->blur_bg[0] : g->blur_bg[2], g->blur_view[0], tx * spacings[p], 0.0f);
-            run_blur_pass(g, g->blur_bg[1], g->blur_view[1], 0.0f, ty * spacings[p]);
+        if (has_scroll) {
+            bool scroll_cleared = false;
+            for (uint32_t fi = 0; fi < frost_n; fi++) {
+                if ((frost[fi].squircle & 6u) == 0u) continue;
+                wgpuQueueWriteBuffer(g->queue, g->frost_buf, 0, &frost[fi], sizeof(FrostUniforms));
+                WGPUCommandEncoder es = wgpuDeviceCreateCommandEncoder(g->device, NULL);
+                WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                ca.view = g->scroll_view;
+                ca.loadOp = scroll_cleared ? WGPULoadOp_Load : WGPULoadOp_Clear;
+                ca.storeOp = WGPUStoreOp_Store;
+                WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
+                WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(es, &rpd);
+                wgpuRenderPassEncoderSetPipeline(rp, g->scroll_pso);
+                wgpuRenderPassEncoderSetBindGroup(rp, 0, g->main_bg, 0, NULL);
+                wgpuRenderPassEncoderSetBindGroup(rp, 1, g->frost_base_bg, 0, NULL);
+                wgpuRenderPassEncoderSetBindGroup(rp, 2, g->scroll_src_bg, 0, NULL);
+                wgpuRenderPassEncoderDraw(rp, 6, 1, 0, 0);
+                wgpuRenderPassEncoderEnd(rp); wgpuRenderPassEncoderRelease(rp);
+                submit_and_release(g->queue, es);
+                scroll_cleared = true;
+            }
+        }
+
+        if (has_panel) {
+            float tx = 1.0f / (float)g->blur_w;
+            float ty = 1.0f / (float)g->blur_h;
+            static const float spacings[3] = { 1.0f, 2.2f, 3.8f };
+            for (int p = 0; p < 3; p++) {
+                run_blur_pass(g, p == 0 ? g->blur_bg[0] : g->blur_bg[2], g->blur_view[0], tx * spacings[p], 0.0f);
+                run_blur_pass(g, g->blur_bg[1], g->blur_view[1], 0.0f, ty * spacings[p]);
+            }
         }
 
         for (uint32_t fi = 0; fi < frost_n; fi++) {
+            bool is_scroll = (frost[fi].squircle & 6u) != 0u;
             wgpuQueueWriteBuffer(g->queue, g->frost_buf, 0, &frost[fi], sizeof(FrostUniforms));
             WGPUCommandEncoder ef = wgpuDeviceCreateCommandEncoder(g->device, NULL);
+            copy_frost_rect(g, ef, &frost[fi]);
             WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             ca.view = g->target_view; ca.loadOp = WGPULoadOp_Load; ca.storeOp = WGPUStoreOp_Store;
             WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
@@ -506,8 +562,8 @@ uint64_t gui2_linux_gpu_render(
             WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(ef, &rpd);
             wgpuRenderPassEncoderSetPipeline(rp, g->frost_pso);
             wgpuRenderPassEncoderSetBindGroup(rp, 0, g->main_bg, 0, NULL);
-            wgpuRenderPassEncoderSetBindGroup(rp, 1, g->blur_bg[2], 0, NULL);
-            wgpuRenderPassEncoderSetBindGroup(rp, 2, g->frost_bg, 0, NULL);
+            wgpuRenderPassEncoderSetBindGroup(rp, 1, g->frost_base_bg, 0, NULL);
+            wgpuRenderPassEncoderSetBindGroup(rp, 2, is_scroll ? g->scroll_frost_bg : g->frost_bg, 0, NULL);
             wgpuRenderPassEncoderDraw(rp, 6, 1, 0, 0);
             wgpuRenderPassEncoderEnd(rp); wgpuRenderPassEncoderRelease(rp);
             submit_and_release(g->queue, ef);

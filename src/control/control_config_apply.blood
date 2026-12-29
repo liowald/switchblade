@@ -108,11 +108,7 @@ priv fn ctl_config_apply_live_effect(mut st: LauncherState, host: HostHandle, id
             if st.panel.settings.page is SettingsPage.Hyperkey { sel, .. } { app_hyperkey_page_show(mut st, sel) }
         }
         ConfigKey.SnippetsAutoExpand => app_sync_snippet_expander(st, host)
-        ConfigKey.ClipEnabled => {
-            let on = st.overrides.clip_enabled
-            if on { host_clipboard_sync(host) }
-            ClipboardHistory.set_recording(mut st.clipboard, on)
-        }
+        ConfigKey.ClipEnabled => app_set_clip_recording(mut st, host, st.overrides.clip_enabled)
         ConfigKey.ClipLinkPreviews => if !st.overrides.link_previews { st.live.link_in_flight_url = "" }
         ConfigKey.ClipRetention | ConfigKey.ClipMaxItems | ConfigKey.ClipMaxBytes | ConfigKey.ClipEnterAction => {
             app_clip_apply_limits(mut st, host, now_epoch_s())

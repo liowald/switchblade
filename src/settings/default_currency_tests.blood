@@ -84,7 +84,7 @@ test "the currency picker opens on the saved currency, filters by code or name, 
 
         let typed: Vec<i32> = ['r', 'u', 'p']
         for ch in typed { app_handle_text(mut st, mut vs, host, ch, 130) }
-        assert currency_matches("rup") == [9, 14] && currency_matches("dollar").len() == 5
+        assert currency_matches("rup", []) == [9, 14] && currency_matches("dollar", []).len() == 5
         app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 135)
         let idr: Vec<i32> = ['i', 'd', 'r']
         for ch in idr { app_handle_text(mut st, mut vs, host, ch, 140) }
@@ -108,8 +108,63 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
         app_handle_key(mut st, mut vs, host, KEY_UP, MOD_CMD, 210)
         let lv = currency_page_viewport(RATES_FIAT_CODES.len())
-        app_settings_page_click(mut st, host, PANEL_W * 0.5, lv.row_y(0.0, 1) + ROW_H * 0.5, 220)
+        app_settings_page_click(mut st, host, PANEL_W * 0.5, lv.row_y(0.0, 1) + ROW_H * 0.5, 0, 220)
         assert !settings_has_page(st) && st.overrides.default_currency == "EUR"
+    }
+}
+
+test "Brazilian Real converts by code, reais and R$ prefix and shows in the currency picker" {
+    assert RATES_FIAT_CODES.len() == 17 && RATES_FIAT_CODES[16] == "BRL" && RATES_FIAT_NAMES[16] == "Brazilian Real"
+    assert dc_title("100 brl", "USD") == "$18.00"
+    assert dc_title("100 reais to usd", "USD") == "$18.00"
+    assert dc_title("R$100", "USD") == "$18.00"
+    assert dc_title("R$ 100 to usd", "USD") == "$18.00"
+    assert dc_title("r$50", "USD") == "$9.00"
+    assert dc_title("1 usd to brl", "USD") == "R$5.56"
+    assert dc_title("1 usd to reais", "USD") == "R$5.56"
+    assert dc_title("1 usd", "BRL") == "R$5.56"
+    assert dc_title("R$100", "BRL") == "$18.00"
+    assert dc_title("R$", "USD") == "none" && dc_title("R$ ", "USD") == "none" && dc_title("R$$abc", "USD") == "none"
+    assert dc_title("100 real", "USD") == "none"
+    assert currency_matches("brl", []) == [16] && currency_matches("brazil", []) == [16]
+}
+
+test "the currency picker lists loaded extra FX currencies sorted, deduplicated and searchable" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        // Intentionally unsorted, with a duplicate extra code, a core code (BRL), and a reserved code (XXX).
+        st.live.rates.table.extra_fiat = [
+            ExtraFiatRate { code: "ZAR", usd_per: 0.055 },
+            ExtraFiatRate { code: "PLN", usd_per: 0.25 },
+            ExtraFiatRate { code: "BRL", usd_per: 0.2 },
+            ExtraFiatRate { code: "PLN", usd_per: 0.26 },
+            ExtraFiatRate { code: "THB", usd_per: 0.03 },
+            ExtraFiatRate { code: "XXX", usd_per: 1.0 },
+        ]
+        let extra = currency_extra_codes(st.live.rates.table)
+        assert extra == ["PLN", "THB", "ZAR"]
+        let all = currency_matches("", extra)
+        assert all.len() == 20 && all[16] == 16 && all[17] == 17 && all[18] == 18 && all[19] == 19
+
+        app_open_currency_page(mut st)
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 100)
+        assert dc_picker(st).1 == 19
+        let tail = tabs_snapshot(mut vs, st)
+        assert tail.audit_warnings.len() == 0
+        assert tail.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:brl" && e.label == "Brazilian Real" })
+        assert tail.elements.any(|e: UiElement| -> bool { e.ref_id == "settings:currency:zar" && e.label == "ZAR" && e.value == "ZAR" && e.selected })
+
+        let pln: Vec<i32> = ['p', 'l', 'n']
+        for ch in pln { app_handle_text(mut st, mut vs, host, ch, 110) }
+        assert dc_picker(st) == ("pln", 0, 0.0)
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 120)
+        assert !settings_has_page(st) && st.overrides.default_currency == "PLN" && st.overlay.toast == "Default currency: PLN"
+
+        // Reopening lands directly on the saved extra currency.
+        app_open_currency_page(mut st)
+        assert dc_picker(st) == ("", 17, currency_page_viewport(20).reveal(0.0, 17))
     }
 }
 

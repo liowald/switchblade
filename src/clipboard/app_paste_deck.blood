@@ -2,7 +2,7 @@
 namespace switchblade
 
 priv fn deck_commit_stack(mut st: LauncherState, msg: str, now_ns: u64) needs { Store } {
-    app_save_clipboard(st)
+    let _ = app_save_clipboard(st)
     app_set_toast(mut st, msg, now_ns)
     st.dirty = true
 }
@@ -91,7 +91,7 @@ priv fn app_paste_deck_paste_apply(
                 paste_deck_trigger_reflow(mut st.overlay.paste_deck, st.panel.reduced_motion, now_ns)
             }
             let _ = ClipboardHistory.promote(mut st.clipboard, cid, now_epoch_s())
-            app_save_clipboard(st)
+            let _ = app_save_clipboard(st)
             app_refresh_clip_keep(mut st, Option<ClipId>.Some(cid))
             if st.is_live() {
                 app_hide(mut st, host)
@@ -263,7 +263,7 @@ priv fn app_handle_paste_deck_down(mut st: LauncherState, mut vs: LauncherViewSt
                 paste_deck_rotate(mut st.clipboard, bi)
                 host_haptic(host, HapticKind.Alignment)
                 paste_deck_trigger_reflow(mut st.overlay.paste_deck, st.panel.reduced_motion, now_ns)
-                app_save_clipboard(st)
+                let _ = app_save_clipboard(st)
                 st.dirty = true
             }
         }

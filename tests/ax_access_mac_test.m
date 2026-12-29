@@ -8,6 +8,8 @@ static _Atomic bool on_console = true;
 static _Atomic bool session_dict_present = true;
 static _Atomic unsigned hk_console_calls;
 static _Atomic bool hk_last_console;
+static _Atomic unsigned clip_console_calls;
+static _Atomic bool clip_last_console;
 static _Atomic bool hk_consuming;
 static unsigned wakes;
 static unsigned hotkey_toggles;
@@ -88,6 +90,7 @@ void switchblade_desktop_expand_snippet_for_pid(pid_t pid, NSUInteger count, NSS
 
 _Atomic(SwitchbladeDesktop *) g_desktop;
 _Atomic uint64_t g_active_host = 1;
+_Atomic bool g_ax_perm_prompt_active = false;
 
 bool switchblade_desktop_is_headless(void) { return false; }
 uint64_t switchblade_desktop_live_host(uint64_t host) { return host; }
@@ -110,6 +113,10 @@ void switchblade_hyperkey_on_tap(bool live) { (void)live; }
 void switchblade_hyperkey_on_console(bool active) {
     atomic_store(&hk_last_console, active);
     atomic_fetch_add(&hk_console_calls, 1);
+}
+void switchblade_clip_on_console(bool active) {
+    atomic_store(&clip_last_console, active);
+    atomic_fetch_add(&clip_console_calls, 1);
 }
 bool switchblade_hyperkey_consuming(void) { return atomic_load(&hk_consuming); }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
@@ -198,6 +205,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
 
     // Becoming active on-console installs both taps and notifies Hyperkey.
     unsigned hk_before = atomic_load(&hk_console_calls);
+    unsigned clip_before = atomic_load(&clip_console_calls);
     unsigned installs_before = installs;
     unsigned passive_before = atomic_load(&passive_installs);
     atomic_store(&on_console, true);
@@ -207,6 +215,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
     assert(switchblade_session_on_console() && g_snip_tap && atomic_load(&g_sk_live));
     assert(installs == installs_before + 1 && atomic_load(&passive_installs) == passive_before + 1);
     assert(atomic_load(&hk_console_calls) == hk_before + 1 && atomic_load(&hk_last_console));
+    assert(atomic_load(&clip_console_calls) == clip_before + 1 && atomic_load(&clip_last_console));
 
     // Seed a held key and a held Hyperkey; resigning must drop both without posting (CGEventPost aborts).
     CGEventRef held = CGEventCreateKeyboardEvent(NULL, 0, true);
@@ -229,6 +238,7 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
     assert(!atomic_load(&g_sk_running) && !atomic_load(&g_sk_live));
     assert(!g_snip_tap && !g_snip_installing);
     assert(!atomic_load(&hk_last_console));
+    assert(atomic_load(&clip_console_calls) == clip_before + 2 && !atomic_load(&clip_last_console));
     uintptr_t leftover = 0;
     pthread_mutex_lock(&g_sk_mu);
     assert(!g_sk.capturing && !g_sk.hyper_held && !sk_take(&g_sk, &leftover));
@@ -391,7 +401,31 @@ int main(void) {
         assert(mask_seen & CGEventMaskBit(kCGEventFlagsChanged));
         assert(mask_seen & CGEventMaskBit(kCGEventLeftMouseDown));
         assert(!(mask_seen & CGEventMaskBit(kCGEventMouseMoved)));
+        // Grant via the immediate-delivery observer bypasses cooldown, clears the prompt guard,
+        // and ends the bounded App Nap wait activity.
+        refresh(false);
+        assert([desktop.ax_change_obs isKindOfClass:[SwitchbladeAxObserver class]]);
+        atomic_store(&g_ax_perm_prompt_active, true);
+        ax_begin_wait_activity();
+        assert(ax_wait_activity != nil);
+        // Still-untrusted probe keeps the prompt guard active.
+        refresh(false);
+        assert(atomic_load(&g_ax_perm_prompt_active) && ax_wait_activity != nil);
+        // Force probe triggered by the distributed-notification observer ignores a far-future cooldown.
+        unsigned wakes_before = wakes;
+        atomic_store(&ax_next_probe, UINT64_MAX);
+        atomic_store(&granted, true);
+        [(SwitchbladeAxObserver *)desktop.ax_change_obs onAccessibilityChanged:nil];
+        dispatch_sync(ax_access_queue(), ^{});
+        drain_main();
+        assert(switchblade_mac_ax_is_trusted() == 1);
+        assert(wakes == wakes_before + 1);
+        assert(!atomic_load(&g_ax_perm_prompt_active) && ax_wait_activity == nil);
+        // Unwatch also releases any still-active wait activity.
+        ax_begin_wait_activity();
+        assert(ax_wait_activity != nil);
         ax_access_unwatch(&desktop);
+        assert(ax_wait_activity == nil);
         puts("Accessibility: posting guard, grant, revoke, console switching, listener reinstall and tap teardown passed");
     }
 }

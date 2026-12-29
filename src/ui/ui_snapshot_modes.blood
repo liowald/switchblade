@@ -66,7 +66,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
 priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool, hover: Option<u64>, mut els: Vec<UiElement>) {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items, scroll } | SettingsPage.IgnoredPatterns { draft, note, items, scroll } => {
+        SettingsPage.IgnoredApps { draft, note, items, scroll, .. } | SettingsPage.IgnoredPatterns { draft, note, items, scroll, .. } => {
             let (start, shown) = slot_list_window(ignored_list_viewport(items.len()), scroll)
             els.push(UiElement { ref_id: "settings:ignored:input", role: UiRole.SearchBox, label: if page is SettingsPage.IgnoredApps { .. } { "Bundle ID" } else { "Pattern" }, subtitle: note.clone(), value: draft.clone(), rect: settings_page_input_rect() })
             for ii: u64 in 0..shown {
@@ -108,7 +108,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
             }
         }
         SettingsPage.Applications { items, sel, scroll, .. } => ui_emit_apps_page(items, sel, scroll, hover, mut els)
-        SettingsPage.Currency { query, sel, scroll, saved } => ui_emit_currency_page(query, sel, scroll, saved, hover, mut els)
+        SettingsPage.Currency { query, sel, scroll, saved, extra, .. } => ui_emit_currency_page(query, sel, scroll, saved, extra, hover, mut els)
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => {
             for i: u64 in 0..HYPERKEY_ROW_COUNT {
                 let row = HyperkeyRow.from_ix(i)

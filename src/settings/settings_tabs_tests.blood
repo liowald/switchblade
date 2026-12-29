@@ -295,7 +295,7 @@ test "Clipboard search switch drops cached Root previews, persists, and leaves h
             let hit = app_hit_mode_row(st, x, y)
             app_set_hover(mut st, mut vs, hit)
             assert tabs_snapshot(mut vs, st).elements.any(|e: UiElement| -> bool { e.ref_id == "setting:clip_in_search" && e.hovered })
-            app_settings_click(mut st, mut vs, host, x, y, 100)
+            app_settings_click(mut st, mut vs, host, x, y, 0, 100)
         }
         assert !st.overrides.clip_in_search && st.clipboard.recording
         assert !st.rows.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Clipboard })
@@ -624,5 +624,57 @@ test "Ignored Apps and Patterns accept non-ASCII scalars, cap on UTF-8 boundarie
         assert app_settings_page_text(mut st, 'a')
         assert app_settings_page_text(mut st, 0xe9)
         assert st.panel.settings.page is SettingsPage.OpenCodePassword { draft: "a", .. }
+    }
+}
+
+test "Settings clamps Up on the first row and Down on the last row across every tab and platform" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let t: u64 = 100
+        for p in [Platform.MacOS, Platform.Windows, Platform.Linux] {
+            let st = tabs_state(p)
+            let vs = LauncherViewState.new()
+            for sec in settings_sections_for(p) {
+                app_settings_set_tab(mut st, mut vs, host, sec)
+                let count = settings_state_viewport(st).count
+                assert st.selected == 0
+                app_handle_key(mut st, mut vs, host, KEY_UP, 0, t)
+                t = t + 10
+                assert st.selected == 0
+                if count == 0 {
+                    app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, t)
+                    t = t + 10
+                    assert st.selected == 0
+                    continue
+                }
+                for i: u64 in 0..(count - 1) {
+                    app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, t)
+                    t = t + 10
+                    assert st.selected == i + 1
+                }
+                assert st.selected == count - 1
+                app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, t)
+                t = t + 10
+                assert st.selected == count - 1
+                app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, t)
+                t = t + 10
+                assert st.selected == count - 1
+                app_handle_key(mut st, mut vs, host, KEY_UP, 0, t)
+                t = t + 10
+                assert st.selected == (if count > 1 { count - 2 } else { 0 })
+            }
+        }
+        // Also verify overflowing Settings lists (10 and 12 rows) clamp at the last row.
+        let counts: Vec<u64> = [10, 12]
+        for n in counts {
+            let st = tabs_state(Platform.MacOS)
+            let vs = LauncherViewState.new()
+            let lv = settings_list_viewport(n)
+            for _ in 0..(n + 2) {
+                app_step_list(mut st, mut vs, lv, KEY_DOWN, KeyMods {}, t)
+                t = t + 10
+            }
+            assert st.selected == n - 1
+        }
     }
 }

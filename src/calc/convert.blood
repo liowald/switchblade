@@ -286,12 +286,12 @@ priv const CONV_PFX_SPEED: [(str, str); 6] = [
     ("mps", "mps"), ("knots", "kt"), ("kt", "kt"),
 ]
 priv const CONV_PFX_CSS: [(str, str); 4] = [("pixels", "px"), ("px", "px"), ("rem", "rem"), ("em", "em")]
-priv const CONV_PFX_MONEY: [(str, str); 23] = [
+priv const CONV_PFX_MONEY: [(str, str); 25] = [
     ("usd", "usd"), ("dollars", "usd"), ("eur", "eur"), ("euros", "eur"),
     ("gbp", "gbp"), ("sterling", "gbp"), ("jpy", "jpy"), ("yen", "jpy"),
     ("cad", "cad"), ("aud", "aud"), ("chf", "chf"), ("cny", "cny"), ("rmb", "rmb"),
     ("krw", "krw"), ("inr", "inr"), ("mxn", "mxn"), ("sek", "sek"), ("sgd", "sgd"), ("hkd", "hkd"),
-    ("idr", "idr"), ("rupiah", "idr"), ("huf", "huf"), ("forints", "huf"),
+    ("idr", "idr"), ("rupiah", "idr"), ("huf", "huf"), ("forints", "huf"), ("brl", "brl"), ("reais", "brl"),
 ]
 priv const CONV_PFX_CRYPTO: [(str, str); 18] = [
     ("bitcoin", "btc"), ("btc", "btc"), ("ethereum", "eth"), ("eth", "eth"),
@@ -448,10 +448,13 @@ priv fn conv_counterpart(u: ConvUnit, value: f64, rates: RateTable, default_curr
     }
 }
 
-/// Currency symbol prefix ($, €, £, ¥) at the start of `lower`, returning (currency_code, after_prefix).
+/// Currency symbol prefix ($, R$, €, £, ¥) at the start of `lower`, returning (currency_code, after_prefix).
 priv fn conv_currency_prefix(lower: str) -> Option<(str, u64)> {
     if lower.len() >= 2 && lower.byte(0) == '$' {
         return Option<(str, u64)>.Some(("usd", 1))
+    }
+    if lower.len() >= 3 && lower.byte(0) == 'r' && lower.byte(1) == '$' {
+        return .Some(("brl", 2))
     }
     if lower.len() >= 4 && lower.byte(0) == 226 && lower.byte(1) == 130 && lower.byte(2) == 172 {
         return Option<(str, u64)>.Some(("eur", 3))
@@ -582,6 +585,7 @@ priv fn conv_money_symbol(code: str) -> str {
         "GBP" => "£"
         "JPY" => "¥"
         "IDR" => "Rp"
+        "BRL" => "R$"
         _ => ""
     }
 }
@@ -610,10 +614,13 @@ priv fn conv_money_precise(v: f64) -> str {
     if sub == "0" { fmt_sci(v, 3) } else { sub }
 }
 
-/// The byte a query can start with: a digit, a sign, a decimal point, `$`, or the UTF-8 lead
-/// byte of `°`, `£`, `¥` (194) or `€` (226).
-priv fn conv_number_start(b: u8) -> bool {
+/// Whether `query` at `lead` can start a conversion: a digit, sign, decimal point, `$`, `R$`, or
+/// the UTF-8 lead byte of `°`, `£`, `¥` (194) or `€` (226).
+@budget(max_heap_allocs: 0)
+priv fn conv_number_start(query: str, lead: u64) -> bool {
+    let b = query.byte(lead)
     std.text.is_ascii_digit(b) || b == '-' || b == '+' || b == '.' || b == '$' || b == 194 || b == 226
+        || ((b == 'r' || b == 'R') && lead + 1 < query.len() && query.byte(lead + 1) == '$')
 }
 
 /// A crypto coin count: 4 trimmed decimals at or above 100, 6 at or above 1, 8 below 1, falling
@@ -677,7 +684,7 @@ priv fn conv_temp(value: f64, from: str, to: str) -> f64 {
 /// money and crypto answers carry a "Rate · date" note.
 priv fn eval_convert_with(query: str, rates: RateTable, default_currency: str) -> Option<ConvertAnswer> {
     let lead = skip_spaces(query, 0)
-    if lead >= query.len() || !conv_number_start(query.byte(lead)) { return .None }
+    if lead >= query.len() || !conv_number_start(query, lead) { return .None }
     let text: str = std.text.trim(query)
     let lower: str = std.text.lower(text)
     if conv_parse_feet_inches(lower) is .Some(fi) {
@@ -747,7 +754,7 @@ priv fn conv_missing_crypto_index(unit: ConvUnit, rates: RateTable) -> Option<u6
 /// paired with the missing coin's ticker code for its `crypto:<code>` row key.
 priv fn eval_convert_crypto_status(query: str, rates: RateTable, loading: bool, default_currency: str) -> Option<(ConvertAnswer, str)> {
     let lead = skip_spaces(query, 0)
-    if lead >= query.len() || !conv_number_start(query.byte(lead)) { return .None }
+    if lead >= query.len() || !conv_number_start(query, lead) { return .None }
     let text: str = std.text.trim(query)
     let lower: str = std.text.lower(text)
     let probe = RateTable { fiat_usd_per: rates.fiat_usd_per, extra_fiat: rates.extra_fiat.clone(), crypto_usd_per: [1.0; 14] }

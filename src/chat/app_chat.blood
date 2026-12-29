@@ -87,6 +87,7 @@ pub enum RootTabTarget {
     ExtExit,
     ExtEnterArg { id: u64 },
     PluginComplete,
+    PathComplete,
     CreateEventEdit,
     CreateEventExit,
     CreateEventEnter,
@@ -94,10 +95,14 @@ pub enum RootTabTarget {
     DevInspect,
     AskStage,
     AskSubmit,
+    None,
 }
 
 @derive(Copy)
 pub struct RootTabOptions {
+    pub in_files_scope: bool = false
+    pub is_path_query: bool = false
+    pub sel_has_path_completion: bool = false
     pub has_active_ql: bool = false
     pub has_active_script: bool = false
     pub has_active_ext: bool = false
@@ -132,7 +137,9 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         .Some(tab) => Option<DictTab>.Some(tab)
         .None => if options.sel_is_dict_cmd { Option<DictTab>.Some(DictTab.Definitions) } else { Option<DictTab>.None }
     }
-    if options.has_active_create_event {
+    if options.in_files_scope {
+        if options.sel_has_path_completion { RootTabTarget.PathComplete } else { RootTabTarget.None }
+    } else if options.has_active_create_event {
         if query.len() > 0 { RootTabTarget.CreateEventEdit } else { RootTabTarget.CreateEventExit }
     } else if chat_has_ask_prefix(query) {
         if chat_strip_ask_prefix(query).len() > 0 { RootTabTarget.AskSubmit } else { RootTabTarget.AskStage }
@@ -158,6 +165,10 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
         RootTabTarget.ExtEnterArg { id: options.sel_ext_id }
     } else if options.sel_plugin_has_completion {
         RootTabTarget.PluginComplete
+    } else if options.sel_has_path_completion {
+        RootTabTarget.PathComplete
+    } else if options.is_path_query {
+        RootTabTarget.None
     } else if trimmed_len > 0 {
         RootTabTarget.AskSubmit
     } else {
@@ -165,11 +176,29 @@ priv fn chat_root_tab_target(query: str, options: RootTabOptions) -> RootTabTarg
     }
 }
 
+/// Path completion for the currently selected indexed file row, if any.
+priv fn app_root_path_completion(st: LauncherState) -> Option<str> {
+    if st.screenshots.active || !(st.live.strip_sel is .None) { return .None }
+    if st.selected >= root_visible_count(st) { return .None }
+    let row = st.rows[st.selected]
+    if !(row.kind is DisplayRowKind.Entry) { return .None }
+    let slot = row.entry_id.raw.to_u64()
+    if slot >= st.idx.entries.len() { return .None }
+    file_path_completion(st.query, st.idx.entries[slot], st_user_home(st))
+}
+
 /// Single shared Tab-target decision for both Root footer hint and app_handle_tab.
 priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
-    let kw_id: Option<u64> = match match_quicklink_keyword(st.catalog.quicklinks, st.query) {
-        .Some(ql) => Option<u64>.Some(ql.id.raw.to_u64())
-        .None => Option<u64>.None
+    let in_files_scope: bool = st.scope is SearchScope.Files
+    let is_path_query: bool = !in_files_scope && is_explicit_path_query(st.query)
+    let sel_has_path_completion: bool = (in_files_scope || is_path_query) && (app_root_path_completion(st) is .Some)
+    let kw_id: Option<u64> = if in_files_scope {
+        Option<u64>.None
+    } else {
+        match match_quicklink_keyword(st.catalog.quicklinks, st.query) {
+            .Some(ql) => Option<u64>.Some(ql.id.raw.to_u64())
+            .None => Option<u64>.None
+        }
     }
     let has_sel: bool = st.live.strip_sel is .None && st.selected < root_visible_count(st)
     let sel_takes: bool = has_sel && st.rows[st.selected].quicklink_takes_arg
@@ -186,6 +215,9 @@ priv fn app_root_tab_target(st: LauncherState) -> RootTabTarget {
     chat_root_tab_target(
         st.query,
         RootTabOptions {
+            in_files_scope,
+            is_path_query,
+            sel_has_path_completion,
             has_active_ql: root_has_staged_ql(st),
             has_active_script: root_has_staged_script(st),
             has_active_ext: root_has_staged_ext(st),

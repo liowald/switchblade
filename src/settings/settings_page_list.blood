@@ -42,7 +42,7 @@ priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
         SettingsPage.Aliases { items, scroll, .. } => .Some((aliases_page_viewport(items.len()), scroll))
         SettingsPage.Fallbacks { items, scroll, .. } => .Some((fallbacks_page_viewport(items.len()), scroll))
         SettingsPage.Applications { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
-        SettingsPage.Currency { query, scroll, .. } => .Some((currency_page_viewport(currency_matches(query).len()), scroll))
+        SettingsPage.Currency { query, scroll, extra, .. } => .Some((currency_page_viewport(currency_matches(query, extra).len()), scroll))
         SettingsPage.None | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
     }
 }
@@ -57,8 +57,8 @@ priv fn settings_page_hit_row(page: SettingsPage, px: f32, py: f32) -> Option<u6
 /// `page` with its list scrolled to `y`.
 priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage {
     match move page {
-        SettingsPage.IgnoredApps { draft, note, items, scroll: _ } => SettingsPage.IgnoredApps { draft, note, items, scroll: y }
-        SettingsPage.IgnoredPatterns { draft, note, items, scroll: _ } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y }
+        SettingsPage.IgnoredApps { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.IgnoredApps { draft, note, items, scroll: y, undo, caret, anchor }
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y, undo, caret, anchor }
         SettingsPage.AiModel { editor } => {
             let ed = editor
             ed.scroll = y
@@ -66,8 +66,8 @@ priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage 
         }
         SettingsPage.Aliases { items, sel, scroll: _ } => SettingsPage.Aliases { items, sel, scroll: y }
         SettingsPage.Fallbacks { items, sel, scroll: _ } => SettingsPage.Fallbacks { items, sel, scroll: y }
-        SettingsPage.Applications { query, items, sel, scroll: _, hidden_n } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n }
-        SettingsPage.Currency { query, sel, scroll: _, saved } => SettingsPage.Currency { query, sel, scroll: y, saved }
+        SettingsPage.Applications { query, items, sel, scroll: _, hidden_n, caret, anchor } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n, caret, anchor }
+        SettingsPage.Currency { query, sel, scroll: _, saved, extra, caret, anchor } => SettingsPage.Currency { query, sel, scroll: y, saved, extra, caret, anchor }
         other => other
     }
 }
@@ -106,39 +106,95 @@ priv fn settings_page_query(page: SettingsPage) -> Option<str> {
     }
 }
 
-/// Search the open sub-view for `query`, its first match selected.
-priv fn app_settings_page_search(mut st: LauncherState, query: str) {
+/// The open sub-view's search `(query, caret, anchor)`, or None when it has no header search field.
+priv fn settings_page_query_edit(page: SettingsPage) -> Option<(str, u64, u64)> {
+    match page {
+        SettingsPage.Currency { query, caret, anchor, .. } | SettingsPage.Applications { query, caret, anchor, .. } => .Some((query.clone(), caret, anchor))
+        _ => .None
+    }
+}
+
+/// Update only the caret and selection anchor of the open searchable sub-view without re-filtering
+/// or changing its selected row or scroll offset.
+priv fn app_settings_page_set_caret(mut st: LauncherState, caret: u64, anchor: u64) {
+    let page = std.mem.replace(mut st.panel.settings.page, SettingsPage.None)
+    st.panel.settings.page = match move page {
+        SettingsPage.Applications { query, items, sel, scroll, hidden_n, .. } => {
+            let c = ti_clamp(query, caret)
+            let a = ti_clamp(query, anchor)
+            SettingsPage.Applications { query, items, sel, scroll, hidden_n, caret: c, anchor: a }
+        }
+        SettingsPage.Currency { query, sel, scroll, saved, extra, .. } => {
+            let c = ti_clamp(query, caret)
+            let a = ti_clamp(query, anchor)
+            SettingsPage.Currency { query, sel, scroll, saved, extra, caret: c, anchor: a }
+        }
+        other => other
+    }
+    st.dirty = true
+}
+
+/// Search the open sub-view for `query`, its first match selected, with the given caret and anchor.
+priv fn app_settings_page_search_edit(mut st: LauncherState, query: str, caret: u64, anchor: u64) {
     if st.panel.settings.page is SettingsPage.Currency { .. } {
         app_currency_page_show(mut st, query, 0)
     } else if st.panel.settings.page is SettingsPage.Applications { .. } {
         app_apps_page_show(mut st, query, 0, "")
-    }
-}
-
-priv fn app_settings_page_search_insert(mut st: LauncherState, query: str, text: str) {
-    let next = draft_append_capped(query, text, SETTINGS_PAGE_QUERY_MAX)
-    if next.len() > query.len() { app_settings_page_search(mut st, next) }
-}
-
-/// Editing keys in a sub-view's search field: ⌫ and ⌘⌫ delete, ⌘V pastes. False for any other key.
-priv fn app_settings_page_search_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods) -> bool needs { Clipboard } {
-    let query = settings_page_query(st.panel.settings.page) ?? return false
-    if key == KEY_BACKSPACE {
-        if query.len() > 0 { app_settings_page_search(mut st, if mods.cmd { "" } else { query[0..utf8_floor(query, query.len() - 1)].clone() }) }
-    } else if mods.only_cmd() && key == 'v' {
-        app_settings_page_search_insert(mut st, query, std.text.trim(host_read_paste_line(host)))
     } else {
-        return false
+        return ()
     }
+    app_settings_page_set_caret(mut st, caret, anchor)
+}
+
+priv fn app_settings_page_search_insert(mut st: LauncherState, text: str) {
+    let (query, caret, anchor) = settings_page_query_edit(st.panel.settings.page) ?? return ()
+    if ti_insert_capped(query, caret, anchor, text, SETTINGS_PAGE_QUERY_MAX) is .Some((ns, nc, na)) {
+        app_settings_page_search_edit(mut st, ns, nc, na)
+    }
+}
+
+/// Editing and caret keys in a sub-view's search field. False for any other key.
+priv fn app_settings_page_search_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods, now_ns: u64) -> bool needs { Clipboard } {
+    let (query, caret, anchor) = settings_page_query_edit(st.panel.settings.page) ?? return false
+    match ti_field_key(mut st, host, query, caret, anchor, SETTINGS_PAGE_QUERY_MAX, key, mods, now_ns) {
+        TiKeyResult.Ignored => false
+        TiKeyResult.Handled => true
+        TiKeyResult.Moved { caret: nc, anchor: na } => { app_settings_page_set_caret(mut st, nc, na); true }
+        TiKeyResult.Edited { text, caret: nc, anchor: na } => { app_settings_page_search_edit(mut st, text, nc, na); true }
+    }
+}
+
+/// Place (or with Shift, extend) the caret in a searchable Settings sub-view's header field.
+/// Empty fields return false so clicking the blank header still drags the panel.
+priv fn app_try_settings_page_search_click(mut st: LauncherState, mut vs: LauncherViewState, px: f32, py: f32, mods: u32, now_ns: u64) -> bool needs { TextMeasure } {
+    if !settings_has_page(st) { return false }
+    let (query, caret, anchor) = settings_page_query_edit(st.panel.settings.page) ?? return false
+    if query.len() == 0 { return false }
+    let .Some(r) = vs.mode_search else { return false }
+    let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
+    if !hit_test_rect(hit, 0.0, px, py) { return false }
+    let pos = ti_field_caret_at(query, caret, r.x, r.w, px, TYPE_SEARCH)
+    let field = TextDragTarget.SettingsSearch { kind: settings_page_kind(st.panel.settings.page) }
+    let (nc, na) = app_text_click(st, mut vs, field, query, caret, anchor, pos, px, py, mods, now_ns)
+    app_settings_page_set_caret(mut st, nc, na)
     true
 }
 
-/// A searchable sub-view's header: the search field with its caret at the end, `reserved` points kept
-/// clear on its right.
-priv fn view_emit_settings_search_header(mut vs: LauncherViewState, query: str, placeholder: str, reserved: f32, clip: ui.Rect) needs { TextMeasure } {
+/// A searchable sub-view's header: the search field with its caret and selection, `reserved` points
+/// kept clear on its right.
+priv fn view_emit_settings_search_header(mut vs: LauncherViewState, query: str, caret: u64, anchor: u64, placeholder: str, reserved: f32, clip: ui.Rect) needs { TextMeasure } {
+    let n = query.len()
     let w = view_text_w(query, TYPE_SEARCH, 0)
-    vs.query_caret_x = w
-    vs.query_sel_x0 = w
-    vs.query_sel_x1 = w
+    let cur = ti_clamp(query, caret)
+    let cx = if cur == 0 { 0.0 } else if cur == n { w } else { view_text_w(query[0..cur], TYPE_SEARCH, 0) }
+    let (lo, hi) = ti_sel_range(query, cur, anchor)
+    vs.query_caret_x = cx
+    if hi > lo {
+        vs.query_sel_x0 = if lo == 0 { 0.0 } else if lo == cur { cx } else { view_text_w(query[0..lo], TYPE_SEARCH, 0) }
+        vs.query_sel_x1 = if hi == n { w } else if hi == cur { cx } else { view_text_w(query[0..hi], TYPE_SEARCH, 0) }
+    } else {
+        vs.query_sel_x0 = 0.0
+        vs.query_sel_x1 = 0.0
+    }
     view_emit_mode_header(mut vs, query, w, placeholder, reserved, SearchInputOptions {}, clip)
 }

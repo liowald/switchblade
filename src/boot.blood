@@ -285,6 +285,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         st.live.timers = timers_load_from_disk(st.home, now_epoch_s())
         app_tr_load_prefs(mut st)
         ClipboardHistory.set_recording(mut st.clipboard, st.overrides.clip_enabled)
+        host_clipboard_watch(host, st.clipboard.recording)
         for p in ClipboardHistory.pending_ocr_paths(st.clipboard) {
             let _ = host_ocr_image(host, p)
         }

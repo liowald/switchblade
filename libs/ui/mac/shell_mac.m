@@ -72,6 +72,8 @@ typedef struct MacShell {
     bool               ignores_mouse;
     bool               activating;
     uint32_t           window_level;
+    bool               has_saved_panel_behavior;
+    NSWindowCollectionBehavior saved_panel_behavior;
     atomic_bool        visible;
     // An async icon landed while hidden: the next show replays one paint so it never shows stale.
     bool               icon_ready_while_hidden;
@@ -1574,6 +1576,7 @@ static void focus_nonactivating_panel(MacShell *s) {
         if (s->window.isKeyWindow && s->metal_view.inputContext) {
             [s->metal_view.inputContext activate];
         }
+        [s->window invalidateCursorRectsForView:s->metal_view];
     }
 }
 
@@ -1689,8 +1692,11 @@ static void remove_focus_watch(MacShell *s) {
         inbox_push(s, (HostEvent){ .kind = UI_EV_HOTKEY, .a = hk_id, .t_ns = shell_now_ns(s) });
         post_wakeup_event();
     } else if (s->window) {
-        if (s->is_panel && !s->activating && !s->no_key) focus_nonactivating_panel(s);
-        else focus_window(s);
+        if (s->is_panel && !s->activating && !s->no_key && s->window_level != UI_WINDOW_LEVEL_NORMAL) {
+            focus_nonactivating_panel(s);
+        } else {
+            focus_window(s);
+        }
     }
     return YES;
 }
@@ -1731,6 +1737,8 @@ static void remove_focus_watch(MacShell *s) {
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
     NSTextInputContext *ic = nil;
+    NSWindow *win = nil;
+    NSView *mv = nil;
     {
         BORROW_SHELL(s, self.shellHandle);
         if (s) {
@@ -1738,11 +1746,14 @@ static void remove_focus_watch(MacShell *s) {
                 s->window && s->window.firstResponder == s->metal_view) {
                 ic = s->metal_view.inputContext;
             }
+            win = s->window;
+            mv = s->metal_view;
             inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
             post_wakeup_event();
         }
     }
     if (ic) [ic activate];
+    if (win && mv) [win invalidateCursorRectsForView:mv];
 }
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
@@ -2136,16 +2147,138 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     return 1;
 }
 
+static void apply_window_level(MacShell *s, uint64_t level) {
+    s->window_level = (uint32_t)level;
+    if (s->headless || !s->window) return;
+    s->window.level = ns_window_level(level);
+    if (s->is_panel && !s->is_overlay) {
+        if (level == UI_WINDOW_LEVEL_NORMAL) {
+            if (!s->has_saved_panel_behavior) {
+                s->saved_panel_behavior = s->window.collectionBehavior;
+                s->has_saved_panel_behavior = true;
+            }
+            // Replace wholesale: AppKit throws NSInternalInconsistencyException if
+            // Managed or ParticipatesInCycle is combined with Stationary, Transient or IgnoresCycle.
+            s->window.collectionBehavior = NSWindowCollectionBehaviorManaged |
+                                           NSWindowCollectionBehaviorParticipatesInCycle;
+        } else if (s->has_saved_panel_behavior) {
+            s->window.collectionBehavior = s->saved_panel_behavior;
+            s->has_saved_panel_behavior = false;
+        }
+    }
+}
+
 uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level) {
     BORROW_SHELL(s, host);
     if (!s || level > UI_WINDOW_LEVEL_SCREEN_SAVER) return 0;
-    s->window_level = (uint32_t)level;
-    if (s->headless || !s->window) return 1;
     @autoreleasepool {
-        s->window.level = ns_window_level(level);
+        apply_window_level(s, level);
     }
     return 1;
 }
+
+#ifdef UI_METAL_TEST
+// Exercise normal-level panel collectionBehavior swapping and restoration on deferred,
+// never-ordered windows so AppKit validates every flag transition without raising UI.
+bool ui_shell_test_panel_level_behavior(void) {
+    @autoreleasepool {
+        if (!NSApp) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        }
+        const NSWindowCollectionBehavior managed =
+            NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorParticipatesInCycle;
+        const NSWindowCollectionBehavior forbidden =
+            NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorTransient |
+            NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+        const NSWindowStyleMask pmask = NSWindowStyleMaskBorderless |
+            NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView;
+        NSRect r = NSMakeRect(0, 0, 240, 160);
+        @try {
+            // Launcher panel: CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle.
+            UiPanel *panel = [[UiPanel alloc] initWithContentRect:r styleMask:pmask
+                                                          backing:NSBackingStoreBuffered defer:YES];
+            panel.releasedWhenClosed = NO;
+            panel.floatingPanel = YES;
+            panel.hidesOnDeactivate = NO;
+            panel.level = NSStatusWindowLevel;
+            const NSWindowCollectionBehavior launcher =
+                NSWindowCollectionBehaviorCanJoinAllSpaces |
+                NSWindowCollectionBehaviorFullScreenAuxiliary |
+                NSWindowCollectionBehaviorStationary |
+                NSWindowCollectionBehaviorIgnoresCycle;
+            panel.collectionBehavior = launcher;
+            MacShell s = {0};
+            s.is_panel = true;
+            s.window = panel;
+            s.window_level = UI_WINDOW_LEVEL_STATUS;
+
+            apply_window_level(&s, UI_WINDOW_LEVEL_NORMAL);
+            if (panel.level != NSNormalWindowLevel || panel.collectionBehavior != managed ||
+                (panel.collectionBehavior & forbidden) != 0 || !s.has_saved_panel_behavior) {
+                return false;
+            }
+            // Repeated NORMAL calls must keep the original saved launcher flags.
+            apply_window_level(&s, UI_WINDOW_LEVEL_NORMAL);
+            if (panel.collectionBehavior != managed || s.saved_panel_behavior != launcher) {
+                return false;
+            }
+            apply_window_level(&s, UI_WINDOW_LEVEL_STATUS);
+            if (panel.level != NSStatusWindowLevel || panel.collectionBehavior != launcher ||
+                s.has_saved_panel_behavior) {
+                return false;
+            }
+
+            // Transient panel also swaps cleanly without throwing and restores on FLOATING.
+            const NSWindowCollectionBehavior transient =
+                NSWindowCollectionBehaviorCanJoinAllSpaces |
+                NSWindowCollectionBehaviorTransient |
+                NSWindowCollectionBehaviorIgnoresCycle;
+            panel.collectionBehavior = transient;
+            apply_window_level(&s, UI_WINDOW_LEVEL_NORMAL);
+            if (panel.collectionBehavior != managed || (panel.collectionBehavior & forbidden) != 0) {
+                return false;
+            }
+            apply_window_level(&s, UI_WINDOW_LEVEL_FLOATING);
+            if (panel.level != NSFloatingWindowLevel || panel.collectionBehavior != transient ||
+                s.has_saved_panel_behavior) {
+                return false;
+            }
+
+            // Overlay HUD panels keep their collectionBehavior untouched.
+            MacShell ov = {0};
+            ov.is_panel = true;
+            ov.is_overlay = true;
+            ov.window = panel;
+            panel.collectionBehavior = launcher;
+            apply_window_level(&ov, UI_WINDOW_LEVEL_NORMAL);
+            if (panel.level != NSNormalWindowLevel || panel.collectionBehavior != launcher ||
+                ov.has_saved_panel_behavior) {
+                return false;
+            }
+
+            // Standard windows keep their collectionBehavior untouched.
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:r styleMask:NSWindowStyleMaskTitled
+                                                          backing:NSBackingStoreBuffered defer:YES];
+            win.releasedWhenClosed = NO;
+            win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+            NSWindowCollectionBehavior std_cb = win.collectionBehavior;
+            MacShell sw = {0};
+            sw.window = win;
+            apply_window_level(&sw, UI_WINDOW_LEVEL_NORMAL);
+            apply_window_level(&sw, UI_WINDOW_LEVEL_FLOATING);
+            if (win.level != NSFloatingWindowLevel || win.collectionBehavior != std_cb ||
+                sw.has_saved_panel_behavior) {
+                return false;
+            }
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        }
+        return true;
+    }
+}
+#endif
 
 // The HostEvent key code of a named key (libs/ui/mac_shell.blood's mac_key reads the same table):
 // Tab 9, Enter 13, Escape 27, Backspace 127, Space 32, and the arrows as AppKit's function-key
@@ -3332,6 +3465,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
             // Reuse the live resize path for logical bounds, hit testing and
             // Metal scale. The physical frame and minimum stay in screen points.
             [s->metal_view setFrameSize:s->metal_view.frame.size];
+            [s->window invalidateCursorRectsForView:s->metal_view];
             return 1u;
         }
         if (s->min_w_pt > 0.0f || s->min_h_pt > 0.0f) {
@@ -3378,7 +3512,10 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
         s->resizing_programmatic = false;
         float bs = (float)s->window.backingScaleFactor;
         if (bs >= 1.0f) s->scale = bs;
-        if (s->metal_view) layout_backdrop(s, s->metal_view.bounds.size);
+        if (s->metal_view) {
+            layout_backdrop(s, s->metal_view.bounds.size);
+            [s->window invalidateCursorRectsForView:s->metal_view];
+        }
         sync_metal_scale(s);
         apply_glass(s);
     }

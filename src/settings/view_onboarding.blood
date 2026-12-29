@@ -46,10 +46,13 @@ priv const ONB_CHIP_H: f32 = 26.0
 priv const ONB_CHIP_GAP: f32 = 6.0
 priv const ONB_RULE_Y: f32 = 294.0
 
-/// The Accessibility button.
+/// The Accessibility button and the quiet manual re-check link beneath it.
 priv const ONB_AX_BTN_Y: f32 = 236.0
 priv const ONB_AX_BTN_W: f32 = 236.0
 priv const ONB_AX_BTN_H: f32 = 36.0
+priv const ONB_AX_CHECK_Y: f32 = ONB_AX_BTN_Y + ONB_AX_BTN_H + 12.0
+priv const ONB_AX_CHECK_W: f32 = 120.0
+priv const ONB_AX_CHECK_H: f32 = 24.0
 
 /// The `Set your feel` rows: label column, then the control from `ONB_CTRL_X` to the column edge.
 priv const ONB_FEEL_Y: f32 = 182.0
@@ -114,6 +117,11 @@ priv fn onb_chip_rects() -> Vec<ui.Rect> needs { TextMeasure } {
 @budget(max_heap_allocs: 0)
 priv fn onb_ax_btn_rect() -> ui.Rect {
     ui.Rect { x: ONB_COL_X, y: ONB_AX_BTN_Y, w: ONB_AX_BTN_W, h: ONB_AX_BTN_H }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_ax_check_rect() -> ui.Rect {
+    ui.Rect { x: ONB_COL_X, y: ONB_AX_CHECK_Y, w: ONB_AX_CHECK_W, h: ONB_AX_CHECK_H }
 }
 
 /// Top of `Set your feel` row `row` (0 Accent, 1 Size, 2 Panel, 3 Finish).
@@ -184,6 +192,11 @@ priv fn hit_test_onb_chip(px: f32, py: f32) -> Option<u64> needs { TextMeasure }
 @budget(max_heap_allocs: 0)
 priv fn hit_test_onb_ax_btn(px: f32, py: f32) -> bool {
     hit_test_rect(onb_ax_btn_rect(), 4.0, px, py)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hit_test_onb_ax_check(px: f32, py: f32) -> bool {
+    hit_test_rect(onb_ax_check_rect(), 4.0, px, py)
 }
 
 priv fn hit_test_onb_feel(px: f32, py: f32, linux: bool) -> Option<OnbFeelHit> {
@@ -371,8 +384,8 @@ priv fn onb_emit_try(mut vs: LauncherViewState, onb: OnboardingState, clip: ui.R
     }
 }
 
-/// Page three (macOS): why Accessibility, whether it is on, and the one button that opens it.
-priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: ui.Rect) needs { TextMeasure } {
+/// Page three (macOS): why Accessibility, whether it is on, the button that opens it, and a quiet re-check link.
+priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, ax_requested: bool, clip: ui.Rect) needs { TextMeasure } {
     let last = onb_emit_heading(mut vs, "Paste & expand anywhere.", ONB_HEAD_SIZE, "Accessibility lets Switchblade paste clipboard items and auto-expand snippets in other apps.", clip)
     let sy = last + 36.0
     let dot_r = ui.Rect { x: ONB_COL_X, y: sy - 8.5, w: 8.0, h: 8.0 }
@@ -387,9 +400,21 @@ priv fn onb_emit_permissions(mut vs: LauncherViewState, ax_trusted: bool, clip: 
         let w = ControlWeight.Solid
         view_control_pill(mut vs, br, clip, RADIUS_INNER, 0, w)
         view_text(mut vs, br.offset(0.0, (br.h - 20.0) * 0.5).with_h(20.0), clip, "Open Accessibility Settings", size: TYPE_LABEL, weight: 2, align: 1, ink: w.ink())
+        let cr = onb_ax_check_rect()
+        let hov = view_track_hover(mut vs, cr.inset(-4.0))
+        let ink = if hov { Ink.Title } else { Ink.Faint }
+        let st_i = if hov { State.Selected } else { State.Rest }
+        view_emit_icon(mut vs, ui.Rect { x: cr.x, y: cr.y + 6.0, w: 12.0, h: 12.0 }, clip, "arrow.clockwise", ICON_SF_SYMBOL, 1, 11.0, IconTint.Role { ink, state: st_i })
+        dict_text(mut vs, cr.x + 18.0, cr.y + 16.0, cr.w - 18.0, clip, "Check Again", size: TYPE_UI, ink: ink)
     }
-    let note = if ax_trusted { "Switchblade can paste and expand snippets now." } else { "Optional. You can grant it later in Settings." }
-    dict_text(mut vs, ONB_COL_X, if ax_trusted { sy + 30.0 } else { ONB_AX_BTN_Y + ONB_AX_BTN_H + 26.0 }, ONB_COL_W, clip, note, size: TYPE_UI, ink: Ink.Faint)
+    let note = if ax_trusted {
+        "Switchblade can paste and expand snippets now."
+    } else if ax_requested {
+        "Checking automatically while you enable it."
+    } else {
+        "Optional. You can grant it later in Settings."
+    }
+    dict_text(mut vs, ONB_COL_X, if ax_trusted { sy + 30.0 } else { ONB_AX_CHECK_Y + ONB_AX_CHECK_H + 22.0 }, ONB_COL_W, clip, note, size: TYPE_UI, ink: Ink.Faint)
 }
 
 /// One `Set your feel` row's label on the spine, centred on the control beside it.
@@ -475,7 +500,7 @@ priv fn render_onboarding_view(mut vs: LauncherViewState, st: LauncherState, _op
     match step {
         OnbStep.Deploy => onb_emit_deploy(mut vs, st, st.panel.glass, full_clip)
         OnbStep.TryIt => onb_emit_try(mut vs, st.onboarding, full_clip)
-        OnbStep.Permissions => onb_emit_permissions(mut vs, st.panel.ax_trusted, full_clip)
+        OnbStep.Permissions => onb_emit_permissions(mut vs, st.panel.ax_trusted, st.onboarding.ax_requested, full_clip)
         OnbStep.Personalize => onb_emit_personalize(mut vs, st, full_clip)
     }
     let pos = if ix + 1 >= n { OnbPagePos.Final } else { OnbPagePos.Step }
@@ -515,6 +540,7 @@ priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs
         }
         OnbStep.Permissions => if !st.panel.ax_trusted {
             els.push(UiElement { ref_id: "onboarding:ax_btn", role: UiRole.Button, label: "Open Accessibility Settings", rect: onb_ax_btn_rect() })
+            els.push(UiElement { ref_id: "onboarding:ax_check", role: UiRole.Button, label: "Check Again", shortcut: "⌘R", rect: onb_ax_check_rect() })
         }
         OnbStep.Personalize => {
             for i: u64 in 0..ACCENT_PRESET_COUNT {

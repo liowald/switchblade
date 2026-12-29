@@ -143,3 +143,51 @@ test "filtered GIF grid lets plain Left/Right navigate tiles while keeping modif
         assert st.input.query_cursor == url.len()
     }
 }
+
+test "Shift+Left from the end keeps full backward selection at the start on macOS (#403)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        st.platform = Platform.MacOS
+
+        app_handle_text(mut st, mut vs, host, 'q', 100)
+        app_handle_text(mut st, mut vs, host, 'z', 101)
+        app_handle_text(mut st, mut vs, host, 'x', 102)
+        assert st.query == "qzx" && st.input.query_cursor == 3 && st.input.query_anchor == 3
+
+        for press: u64 in 1..7 {
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 100 + press)
+            let want_cursor: u64 = if press < 3 { 3 - press } else { 0 }
+            assert st.input.query_anchor == 3 && st.input.query_cursor == want_cursor
+            if press >= 3 {
+                assert st.input.query_sel_all && ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "qzx"
+            }
+        }
+
+        // Shift+Right after reaching the start shrinks from the left, not the end.
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, MOD_SHIFT, 120)
+        assert st.input.query_cursor == 1 && st.input.query_anchor == 3 && !st.input.query_sel_all
+        assert ti_selected_text(st.query, st.input.query_cursor, st.input.query_anchor) == "zx"
+
+        // Shift+Option+Left and Shift+Cmd+Left also preserve the backward anchor across repeated presses.
+        app_set_query_plain(mut st, "one two")
+        app_sync_query_metrics(mut st, host)
+        for step: u64 in 0..3 {
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_ALT, 200 + step)
+        }
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 210)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+
+        app_set_query_plain(mut st, "one two")
+        app_sync_query_metrics(mut st, host)
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_CMD, 220)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT | MOD_CMD, 230)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+        app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 240)
+        assert st.input.query_anchor == 7 && st.input.query_cursor == 0 && st.input.query_sel_all
+    }
+}

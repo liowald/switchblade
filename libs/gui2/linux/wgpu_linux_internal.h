@@ -50,6 +50,7 @@ struct Gui2LinuxGpu {
     WGPURenderPipeline   glyph_pso;
     WGPURenderPipeline   icon_pso;
     WGPURenderPipeline   blur_pso;
+    WGPURenderPipeline   scroll_pso;
     WGPURenderPipeline   frost_pso;
 
     WGPUBuffer           uni_buf;
@@ -79,6 +80,13 @@ struct Gui2LinuxGpu {
     WGPUTextureView      blur_view[2];
     WGPUBindGroup        blur_bg[3];
     WGPUBindGroup        frost_bg;
+    WGPUTexture          scroll_tex;
+    WGPUTextureView      scroll_view;
+    WGPUTexture          frost_base_tex;
+    WGPUTextureView      frost_base_view;
+    WGPUBindGroup        scroll_src_bg;
+    WGPUBindGroup        scroll_frost_bg;
+    WGPUBindGroup        frost_base_bg;
     uint32_t             blur_w, blur_h;
 
     WGPUTextureFormat    target_fmt;
@@ -117,7 +125,7 @@ void sb_wgpu_release_hidden_images(Gui2LinuxGpu *g);
 void sb_wgpu_destroy_images(Gui2LinuxGpu *g);
 void sb_wgpu_target_dims(const Gui2LinuxGpu *g, uint32_t *out_w, uint32_t *out_h);
 bool sb_wgpu_configure_targets(Gui2LinuxGpu *g);
-bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g);
+bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g, bool need_scroll, bool need_panel);
 bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g);
 bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w, uint32_t icon_h,
                             bool *out_glyph_new, bool *out_icon_new);

@@ -23,6 +23,7 @@ pub service Panel {
     fn reload_ui_shaders(host: HostHandle, msl_src: str) -> bool
     fn ui_shader_reload_status(host: HostHandle) -> ShaderReloadStatus
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor)
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str
     fn confetti_viewport(host: HostHandle) -> (f32, f32)
@@ -144,6 +145,11 @@ pub layer Panel.Live: Panel needs { ui.WindowHost, switchblade_host.DesktopHost 
         if text.len() == 0 { return 0.0 }
         let family: [u8] = []
         ui.WindowHost.measure_text(host.raw, text, size_milli.to_f32() / 16.0, weight, family)
+    }
+
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool {
+        if host.raw == 0 { return false }
+        ui.WindowHost.a11y_update(host.raw, nodes, removed, text_bytes, 0, 0) != 0
     }
 
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) {

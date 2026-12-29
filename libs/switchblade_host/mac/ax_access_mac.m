@@ -22,6 +22,7 @@ static void ax_set_on_console(bool on_console) {
     switchblade_summon_keys_on_console(on_console);
     switchblade_snippets_on_console(on_console);
     switchblade_hyperkey_on_console(on_console);
+    switchblade_clip_on_console(on_console);
 }
 
 bool switchblade_session_on_console(void) {
@@ -37,14 +38,42 @@ static dispatch_queue_t ax_access_queue(void) {
     return queue;
 }
 
+// Main-thread-only activity keeping App Nap from stalling the 500 ms fallback poll
+// while the deactivated, occluded panel waits for the user in System Settings.
+static id<NSObject> ax_wait_activity;
+static uint64_t ax_wait_activity_gen;
+
+static void ax_end_wait_activity(void) {
+    if (!ax_wait_activity) return;
+    [NSProcessInfo.processInfo endActivity:ax_wait_activity];
+    ax_wait_activity = nil;
+}
+
+static void ax_begin_wait_activity(void) {
+    uint64_t gen = ++ax_wait_activity_gen;
+    if (!ax_wait_activity) {
+        ax_wait_activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                              reason:@"Waiting for Accessibility permission"];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (ax_wait_activity_gen == gen) ax_end_wait_activity();
+    });
+}
+
 // Resolve the desktop only on main. A late TCC reply must not wake a replaced panel.
 static void ax_probe_access(bool force) {
     uint64_t host = atomic_load(&g_active_host);
     if (!host) return;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    uint64_t next = atomic_load(&ax_next_probe);
-    if (!force && now < next) return;
-    if (!atomic_compare_exchange_strong(&ax_next_probe, &next, now + 500 * NSEC_PER_MSEC)) return;
+    if (force) {
+        atomic_store(&ax_next_probe, now + 500 * NSEC_PER_MSEC);
+    } else {
+        uint64_t next = atomic_load(&ax_next_probe);
+        if (now < next) return;
+        if (!atomic_compare_exchange_strong(&ax_next_probe, &next, now + 500 * NSEC_PER_MSEC)) return;
+    }
     // A stuck TCC call can have at most one follow-up queued behind it.
     if (atomic_exchange(&ax_queued, true)) return;
     uint64_t generation = atomic_load(&ax_generation);
@@ -55,11 +84,39 @@ static void ax_probe_access(bool force) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != atomic_load(&ax_generation) || !switchblade_desktop_live_host(host)) return;
             if (atomic_exchange(&ax_trusted, trusted) == trusted) return;
+            if (trusted) {
+                atomic_store(&g_ax_perm_prompt_active, false);
+                ax_end_wait_activity();
+            }
             switchblade_summon_keys_on_trust(trusted);
             (void)blood_ui_post_event(host, SWITCHBLADE_EV_TICK, 0, SWITCHBLADE_TICK_AX_CHANGED, 0);
         });
     });
 }
+
+@interface SwitchbladeAxObserver : NSObject
+- (void)onAccessibilityChanged:(NSNotification *)note;
+@end
+
+@implementation SwitchbladeAxObserver
+- (void)onAccessibilityChanged:(NSNotification *)note {
+    (void)note;
+    void (^schedule)(void) = ^{
+        // The notification can precede the new trust value.
+        uint64_t generation = atomic_load(&ax_generation);
+        ax_probe_access(true);
+        static const int64_t delays_ms[] = { 150, 500, 1500 };
+        for (size_t i = 0; i < sizeof(delays_ms) / sizeof(delays_ms[0]); i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delays_ms[i] * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                if (generation == atomic_load(&ax_generation)) ax_probe_access(true);
+            });
+        }
+    };
+    if ([NSThread isMainThread]) schedule();
+    else dispatch_async(dispatch_get_main_queue(), schedule);
+}
+@end
 
 // Quartz can remember a pre-grant denial until relaunch. Check live AX trust
 // first, even when the UI cache still says granted during revocation.
@@ -80,20 +137,16 @@ void ax_access_watch(SwitchbladeDesktop *d) {
         (void)note;
         ax_probe_access(true);
     }];
-    d->ax_change_obs = [NSDistributedNotificationCenter.defaultCenter
-        addObserverForName:@"com.apple.accessibility.api" object:nil queue:NSOperationQueue.mainQueue
-        usingBlock:^(NSNotification *note) {
-            (void)note;
-            // The notification can precede the new trust value.
-            uint64_t generation = atomic_load(&ax_generation);
-            ax_probe_access(true);
-            for (int i = 0; i < 2; i++) {
-                int64_t delay = (i ? 500 : 150) * NSEC_PER_MSEC;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
-                    if (generation == atomic_load(&ax_generation)) ax_probe_access(true);
-                });
-            }
-        }];
+    // Deliver immediately even while deactivated: the launcher yields behind System Settings
+    // and stays inactive, where the default coalescing behavior suspends delivery.
+    SwitchbladeAxObserver *ax_obs = [[SwitchbladeAxObserver alloc] init];
+    [NSDistributedNotificationCenter.defaultCenter
+        addObserver:ax_obs
+           selector:@selector(onAccessibilityChanged:)
+               name:@"com.apple.accessibility.api"
+             object:nil
+        suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    d->ax_change_obs = ax_obs;
     // Observe fast user switching before sampling the initial state so a transition
     // during startup cannot slip between the query and observer registration.
     uint64_t watch_gen = atomic_load(&ax_generation);
@@ -114,8 +167,10 @@ void ax_access_watch(SwitchbladeDesktop *d) {
 
 void ax_access_unwatch(SwitchbladeDesktop *d) {
     atomic_fetch_add(&ax_generation, 1);
-    [NSNotificationCenter.defaultCenter removeObserver:d->ax_active_obs];
-    [NSDistributedNotificationCenter.defaultCenter removeObserver:d->ax_change_obs];
+    ax_wait_activity_gen++;
+    ax_end_wait_activity();
+    if (d->ax_active_obs) [NSNotificationCenter.defaultCenter removeObserver:d->ax_active_obs];
+    if (d->ax_change_obs) [NSDistributedNotificationCenter.defaultCenter removeObserver:d->ax_change_obs];
     NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
     if (d->ws_session_resign_obs) [wsnc removeObserver:d->ws_session_resign_obs];
     if (d->ws_session_active_obs) [wsnc removeObserver:d->ws_session_active_obs];
@@ -139,6 +194,8 @@ static void ax_prompt(void) {
 }
 
 void ax_request_access(void) {
+    if ([NSThread isMainThread]) ax_begin_wait_activity();
+    else dispatch_async(dispatch_get_main_queue(), ^{ ax_begin_wait_activity(); });
     // A prompt can wait for the user. Keep the status queue free to observe
     // the grant even if the posting request is still pending.
     uint64_t generation = atomic_load(&ax_generation);

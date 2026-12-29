@@ -167,10 +167,15 @@ static void drop_tex(WGPUTexture *tex, WGPUTextureView *view, bool destroy_now) 
 
 static void release_blur_resources(Gui2LinuxGpu *g, bool destroy_now) {
     if (g->frost_bg) { wgpuBindGroupRelease(g->frost_bg); g->frost_bg = NULL; }
+    if (g->frost_base_bg) { wgpuBindGroupRelease(g->frost_base_bg); g->frost_base_bg = NULL; }
+    if (g->scroll_src_bg) { wgpuBindGroupRelease(g->scroll_src_bg); g->scroll_src_bg = NULL; }
+    if (g->scroll_frost_bg) { wgpuBindGroupRelease(g->scroll_frost_bg); g->scroll_frost_bg = NULL; }
     for (int i = 0; i < 3; i++) {
         if (g->blur_bg[i]) { wgpuBindGroupRelease(g->blur_bg[i]); g->blur_bg[i] = NULL; }
     }
     for (int i = 0; i < 2; i++) drop_tex(&g->blur_tex[i], &g->blur_view[i], destroy_now);
+    drop_tex(&g->scroll_tex, &g->scroll_view, destroy_now);
+    drop_tex(&g->frost_base_tex, &g->frost_base_view, destroy_now);
     g->blur_w = 0;
     g->blur_h = 0;
 }
@@ -232,34 +237,52 @@ bool sb_wgpu_configure_targets(Gui2LinuxGpu *g) {
     return true;
 }
 
-bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g) {
-    if (!g || !g->target_view || g->px_w == 0 || g->px_h == 0) return false;
-    if (g->blur_tex[0] && g->blur_tex[1] && g->frost_bg) return true;
-    release_blur_resources(g, false);
-
-    // Quarter-Retina (point-resolution) ping-pong textures for 6-pass separable Gaussian blur.
-    g->blur_w = g->px_w / 2u > 1u ? g->px_w / 2u : 1u;
-    g->blur_h = g->px_h / 2u > 1u ? g->px_h / 2u : 1u;
+static bool make_aux_tex(WGPUDevice dev, uint32_t w, uint32_t h, WGPUTextureFormat fmt,
+                         WGPUTextureUsage usage, WGPUTexture *out_tex, WGPUTextureView *out_view) {
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
-    td.size = (WGPUExtent3D){ g->blur_w, g->blur_h, 1 };
-    td.format = g->target_tex_fmt;
+    td.size = (WGPUExtent3D){ w, h, 1 };
+    td.format = fmt;
     td.mipLevelCount = 1;
     td.sampleCount = 1;
-    td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-    for (int i = 0; i < 2; i++) {
-        g->blur_tex[i] = wgpuDeviceCreateTexture(g->device, &td);
-        if (g->blur_tex[i]) g->blur_view[i] = wgpuTextureCreateView(g->blur_tex[i], NULL);
+    td.usage = usage;
+    *out_tex = wgpuDeviceCreateTexture(dev, &td);
+    *out_view = *out_tex ? wgpuTextureCreateView(*out_tex, NULL) : NULL;
+    return *out_view != NULL;
+}
+
+bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g, bool need_scroll, bool need_panel) {
+    if (!g || !g->target_view || g->px_w == 0 || g->px_h == 0) return false;
+    const WGPUTextureUsage rt_use = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    const WGPUTextureUsage cp_use = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+    if (!g->frost_base_bg) {
+        if (!make_aux_tex(g->device, g->px_w, g->px_h, g->target_tex_fmt, cp_use, &g->frost_base_tex, &g->frost_base_view)) goto fail;
+        g->frost_base_bg = make_filter_bg(g->device, g->blur_bgl, g->blur_buf, sizeof(BlurUni), g->frost_base_view, g->linear_samp);
+        if (!g->frost_base_bg) goto fail;
     }
-    g->blur_bg[0] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->target_view,  g->linear_samp);
-    g->blur_bg[1] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->blur_view[0], g->linear_samp);
-    g->blur_bg[2] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->blur_view[1], g->linear_samp);
-    g->frost_bg   = make_filter_bg(g->device, g->frost_bgl, g->frost_buf, sizeof(FrostUniforms), g->blur_view[1], g->linear_samp);
-    if (!g->blur_bg[0] || !g->blur_bg[1] || !g->blur_bg[2] || !g->frost_bg) {
-        release_blur_resources(g, false);
-        return false;
+    if (need_scroll && (!g->scroll_src_bg || !g->scroll_frost_bg)) {
+        if (!make_aux_tex(g->device, g->px_w, g->px_h, g->target_tex_fmt, rt_use, &g->scroll_tex, &g->scroll_view)) goto fail;
+        g->scroll_src_bg   = make_filter_bg(g->device, g->frost_bgl, g->frost_buf, sizeof(FrostUniforms), g->target_view, g->linear_samp);
+        g->scroll_frost_bg = make_filter_bg(g->device, g->frost_bgl, g->frost_buf, sizeof(FrostUniforms), g->scroll_view, g->linear_samp);
+        if (!g->scroll_src_bg || !g->scroll_frost_bg) goto fail;
+    }
+    if (need_panel && !g->frost_bg) {
+        // Quarter-Retina (point-resolution) ping-pong textures for 6-pass separable Gaussian blur.
+        g->blur_w = g->px_w / 2u > 1u ? g->px_w / 2u : 1u;
+        g->blur_h = g->px_h / 2u > 1u ? g->px_h / 2u : 1u;
+        for (int i = 0; i < 2; i++) {
+            if (!make_aux_tex(g->device, g->blur_w, g->blur_h, g->target_tex_fmt, rt_use, &g->blur_tex[i], &g->blur_view[i])) goto fail;
+        }
+        g->blur_bg[0] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->target_view,  g->linear_samp);
+        g->blur_bg[1] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->blur_view[0], g->linear_samp);
+        g->blur_bg[2] = make_filter_bg(g->device, g->blur_bgl,  g->blur_buf,  sizeof(BlurUni),       g->blur_view[1], g->linear_samp);
+        g->frost_bg   = make_filter_bg(g->device, g->frost_bgl, g->frost_buf, sizeof(FrostUniforms), g->blur_view[1], g->linear_samp);
+        if (!g->blur_bg[0] || !g->blur_bg[1] || !g->blur_bg[2] || !g->frost_bg) goto fail;
     }
     return true;
+fail:
+    release_blur_resources(g, false);
+    return false;
 }
 
 bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g) {
@@ -469,8 +492,9 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->glyph_pso = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "glyph_vs",      "glyph_fs",   g->target_fmt, true);
     g->icon_pso  = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "icon_vs",       "icon_fs",    g->target_fmt, true);
     g->blur_pso  = sb_wgpu_make_pso(g->device, g->blur_pl,  g->shader, "vs_fullscreen", "fs_blur",    g->target_fmt, false);
-    g->frost_pso = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",    "fs_frosted", g->target_fmt, true);
-    if (!g->stroke_pso || !g->quad_pso || !g->glyph_pso || !g->icon_pso || !g->blur_pso || !g->frost_pso) {
+    g->scroll_pso = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",   "fs_scroll_vertical", g->target_fmt, false);
+    g->frost_pso  = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",   "fs_frosted",         g->target_fmt, false);
+    if (!g->stroke_pso || !g->quad_pso || !g->glyph_pso || !g->icon_pso || !g->blur_pso || !g->scroll_pso || !g->frost_pso) {
         gui2_linux_gpu_destroy(g); return NULL;
     }
 
@@ -693,6 +717,7 @@ void gui2_linux_gpu_destroy(Gui2LinuxGpu *g) {
     if (g->quad_buf)    wgpuBufferRelease(g->quad_buf);
     if (g->uni_buf)     wgpuBufferRelease(g->uni_buf);
     if (g->frost_pso)   wgpuRenderPipelineRelease(g->frost_pso);
+    if (g->scroll_pso)  wgpuRenderPipelineRelease(g->scroll_pso);
     if (g->blur_pso)    wgpuRenderPipelineRelease(g->blur_pso);
     if (g->icon_pso)    wgpuRenderPipelineRelease(g->icon_pso);
     if (g->glyph_pso)   wgpuRenderPipelineRelease(g->glyph_pso);

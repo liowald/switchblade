@@ -519,3 +519,169 @@ test "Cmd+Backspace in Root clears a non-empty query instead of quitting a runni
         }
     }
 }
+
+priv fn ik_file_entry(name: str, dir_path: str, home: str, is_dir: bool, depth: u32) -> FileEntry {
+    let disp = format_dir_display(dir_path, home)
+    new_entry_prelowered(name, std.text.lower(name), IndexDir { path: dir_path.clone(), lower: std.text.lower(disp), disp }, is_dir, depth)
+}
+
+priv fn ik_render_snap(mut vs: LauncherViewState, st: LauncherState) -> UiSnapshot {
+    LauncherViewState.settle_motion(mut vs)
+    provide { TextMeasure.Proportional } {
+        render_launcher(mut vs, st, FrameOptions { mode: st.mode, scope: st.scope, headless: true }, 1000, 1000)
+        build_ui_snapshot(st, vs)
+    }
+}
+
+priv fn ik_has_ref(snap: UiSnapshot, want: str) -> bool {
+    for el in snap.elements {
+        if el.ref_id == want { return true }
+    }
+    false
+}
+
+test "is_explicit_path_query and file_path_completion preserve prefixes and slash styles" {
+    assert is_explicit_path_query("~/Doc")
+    assert is_explicit_path_query("~\\Doc")
+    assert is_explicit_path_query("/etc/ho")
+    assert is_explicit_path_query("C:\\Users\\Alex\\Doc")
+    assert is_explicit_path_query("C:/Users/Alex/Doc")
+    assert is_explicit_path_query("\\\\server\\share")
+    assert !is_explicit_path_query("")
+    assert !is_explicit_path_query("   ")
+    assert !is_explicit_path_query("~")
+    assert !is_explicit_path_query("foo")
+    assert !is_explicit_path_query("how do I fix /etc/hosts")
+    assert !is_explicit_path_query("~/my folder")
+
+    let win_dir = ik_file_entry("Documents", "C:\\Users\\Alex", "C:\\Users\\Alex", true, 1)
+    assert file_path_completion("C:\\Users\\Alex\\Doc", win_dir, "C:\\Users\\Alex") == .Some("C:\\Users\\Alex\\Documents\\")
+    assert file_path_completion("C:/Users/Alex/Doc", win_dir, "C:\\Users\\Alex") == .Some("C:/Users/Alex/Documents/")
+    assert file_path_completion("~\\Doc", win_dir, "C:\\Users\\Alex") == .Some("~\\Documents\\")
+    assert file_path_completion("~/Doc", win_dir, "C:\\Users\\Alex") == .Some("~/Documents/")
+
+    let demo_dir = ik_file_entry("switchblade", "/Users/demo/code", "/Users/demo", true, 2)
+    assert file_path_completion("~/code/sw", demo_dir, "") == .Some("~/code/switchblade/")
+    assert file_path_completion("code/sw", demo_dir, "") == .Some("~/code/switchblade/")
+
+    let hosts = ik_file_entry("hosts", "/etc", "/Users/alex", false, 1)
+    assert file_path_completion("/etc/ho", hosts, "/Users/alex") == .Some("/etc/hosts")
+    assert file_path_completion("/etc/hosts", hosts, "/Users/alex") is .None
+    assert file_path_completion("", hosts, "/Users/alex") is .None
+}
+
+test "Tab in SearchScope.Files and explicit Root paths autocompletes instead of opening Chat" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = ik_test_state(ViewMode.Root)
+            st.home = "/Users/alex"
+            st.catalog.quicklinks = builtin_quicklinks()
+            st.idx = SearchIndex.from_entries([
+                ik_file_entry("Documents", "/Users/alex", "/Users/alex", true, 1),
+                ik_file_entry("notes.txt", "/Users/alex/Documents", "/Users/alex", false, 2),
+                ik_file_entry("hosts", "/etc", "/Users/alex", false, 1),
+            ])
+            st.scope = SearchScope.Files
+
+            // Empty Search Files query: no-op, never opens Chat.
+            app_set_query_plain(mut st, "")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() > 0
+            assert app_root_tab_target(st) == RootTabTarget.None
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.query == ""
+
+            // Folder path: shows Complete hint (no Ask hint), Shift+Tab is a no-op, Tab completes with trailing `/` and shows children.
+            app_set_query_plain(mut st, "~/Doc")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].title == "Documents"
+            assert app_root_tab_target(st) == RootTabTarget.PathComplete
+            let snap_dir = ik_render_snap(mut vs, st)
+            assert snap_dir.audit_warnings.len() == 0
+            assert !ik_has_ref(snap_dir, "chrome:ask_hint")
+            assert std.text.contains(bytes_into_str(vs.text), "Complete")
+
+            app_handle_key(mut st, mut vs, host, KEY_TAB, MOD_SHIFT, 150)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.query == "~/Doc"
+
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 200)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files
+            assert st.query == "~/Documents/"
+            assert st.rows.len() == 1 && st.rows[0].title == "notes.txt"
+
+            // File path: completes without trailing `/`, keeps matching the file, and a second Tab is a no-op.
+            app_set_query_plain(mut st, "~/Documents/no")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 250)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files
+            assert st.query == "~/Documents/notes.txt"
+            assert st.rows.len() == 1 && st.rows[0].title == "notes.txt"
+            assert app_root_tab_target(st) == RootTabTarget.None
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 300)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.query == "~/Documents/notes.txt"
+
+            // Bare segment in Search Files completes to `~/Documents/` so children remain visible.
+            app_set_query_plain(mut st, "Doc")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 350)
+            assert st.query == "~/Documents/" && st.rows.len() == 1 && st.rows[0].title == "notes.txt"
+
+            // Unmatched query in Search Files: no-op on Tab and Shift+Tab, no misleading OpenCode prompt.
+            app_set_query_plain(mut st, "~/doesnotexist")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 0 && app_root_tab_target(st) == RootTabTarget.None
+            let snap_empty = ik_render_snap(mut vs, st)
+            assert snap_empty.audit_warnings.len() == 0
+            assert !std.text.contains(bytes_into_str(vs.text), "ask OpenCode")
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 400)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, MOD_SHIFT, 410)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && st.query == "~/doesnotexist"
+
+            // Quicklink keyword `g` in Search Files does not stage Google quicklink or open Chat.
+            app_set_query_plain(mut st, "g")
+            app_refresh_results(mut st, mut vs, host)
+            assert app_root_tab_target(st) == RootTabTarget.None
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 450)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Files && (st.input.active_arg is .None)
+
+            // Explicit path queries in SearchScope.Root complete the selected Entry instead of opening Chat.
+            st.scope = SearchScope.Root
+            st.overrides.files_in_search = true
+            app_set_query_plain(mut st, "~/Doc")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && (st.rows[0].kind is DisplayRowKind.Entry) && st.rows[0].title == "Documents"
+            assert app_root_tab_target(st) == RootTabTarget.PathComplete
+            let snap_root = ik_render_snap(mut vs, st)
+            assert snap_root.audit_warnings.len() == 0
+            assert !ik_has_ref(snap_root, "chrome:ask_hint")
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 500)
+            assert st.mode is ViewMode.Root && st.query == "~/Documents/"
+            assert st.rows.len() >= 1 && st.rows[0].title == "notes.txt"
+
+            app_set_query_plain(mut st, "/etc/ho")
+            app_refresh_results(mut st, mut vs, host)
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 550)
+            assert st.mode is ViewMode.Root && st.query == "/etc/hosts"
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 560)
+            assert st.mode is ViewMode.Root && st.query == "/etc/hosts"
+
+            app_set_query_plain(mut st, "~/doesnotexist")
+            app_refresh_results(mut st, mut vs, host)
+            assert app_root_tab_target(st) == RootTabTarget.None
+            let snap_miss = ik_render_snap(mut vs, st)
+            assert snap_miss.audit_warnings.len() == 0
+            assert !ik_has_ref(snap_miss, "chrome:ask_hint")
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 580)
+            assert st.mode is ViewMode.Root && st.query == "~/doesnotexist"
+
+            // Normal Root query still opens Chat on Tab.
+            app_set_query_plain(mut st, "how do I fix /etc/hosts")
+            app_refresh_results(mut st, mut vs, host)
+            assert app_root_tab_target(st) == RootTabTarget.AskSubmit
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 600)
+            assert st.mode is ViewMode.Chat
+        }
+    }
+}

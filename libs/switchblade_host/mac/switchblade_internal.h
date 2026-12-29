@@ -147,6 +147,7 @@ bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick);
 // Tap thread publishes liveness without entering the HID queue.
 void switchblade_hyperkey_on_tap(bool live);
 void switchblade_hyperkey_on_console(bool on_console);
+void switchblade_clip_on_console(bool on_console);
 bool switchblade_hyperkey_consuming(void);
 void switchblade_hyperkey_shutdown(void);
 // A quick Hyperkey press set to Caps Lock: flip the Caps Lock state.

@@ -27,6 +27,7 @@ pub layer Panel.None: Panel {
     fn reload_ui_shaders(host: HostHandle, msl_src: str) -> bool { let _ = host; let _ = msl_src; false }
     fn ui_shader_reload_status(host: HostHandle) -> ShaderReloadStatus { let _ = host; ShaderReloadStatus {} }
     fn measure_pt(host: HostHandle, text: str, size_milli: u64, weight: u64) -> f32 { let _ = host; let _ = text; let _ = size_milli; let _ = weight; 0.0 }
+    fn a11y_update(host: HostHandle, nodes: [ui.slab.A11yNode], removed: [u64], text_bytes: [u8]) -> bool { let _ = host; let _ = nodes.len(); let _ = removed.len(); let _ = text_bytes.len(); false }
     fn ime_cursor(host: HostHandle, cursor: ui.ImeCursor) { let _ = host; let _ = cursor }
     fn ime_text(host: HostHandle, commit: bool, marked_len: u32) -> str { let _ = host; let _ = commit; let _ = marked_len; "" }
     fn confetti_viewport(host: HostHandle) -> (f32, f32) { let _ = host; (PANEL_W, PANEL_H) }

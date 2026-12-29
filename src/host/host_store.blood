@@ -338,8 +338,8 @@ priv fn load_clipboard_tsv_raw(home: str) -> str needs { std.sys.Fs } {
     host_read_data_text(home, "clipboard.tsv")
 }
 
-priv fn save_clipboard_tsv_raw(home: str, raw: str) needs { Store } {
-    let _ = host_write_private_data(home, "clipboard.tsv", raw)
+priv fn save_clipboard_tsv_raw(home: str, raw: str) -> bool needs { Store } {
+    host_write_private_data(home, "clipboard.tsv", raw)
 }
 
 priv fn host_unlink_file(path: str) needs { Store } {
