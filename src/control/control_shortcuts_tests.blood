@@ -1,0 +1,34 @@
+/// Shortcuts target exact commands and issue only one socket request per toggle.
+namespace switchblade
+
+test "ctl toggle reveals Root from a hidden view and a second press hides it" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Emoji, true)
+        st.visible = false
+        let req = ctl_op_req_json("toggle")
+        assert cli_is_subcommand_word("toggle")
+        let opened = ctl_dispatch_live(mut st, mut vs, host, req, 101)
+        assert ctl_response_is_ok(opened) && opened.contains("\"visible\":true")
+        assert st.visible && st.mode is ViewMode.Root
+        let closed = ctl_dispatch_live(mut st, mut vs, host, req, 102)
+        assert ctl_response_is_ok(closed) && closed.contains("\"visible\":false") && !st.visible
+    }
+}
+
+test "an unavailable shortcut target cannot fall through to fuzzy search or show the panel" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = false
+        st.catalog.cmds = builtin_commands()
+        for target in ["ext:missing/notes", "cmd:unknown_action"] {
+            let req = "{\"op\":\"run\",\"command\":${jstr(target)},\"reveal\":true}"
+            let reply = ctl_dispatch_live(mut st, mut vs, host, req, 105)
+            assert !ctl_response_is_ok(reply) && reply.contains("Unknown or disabled command")
+            assert !st.visible && !st.should_quit
+        }
+    }
+}

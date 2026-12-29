@@ -535,6 +535,22 @@ test "ctl live privacy withholds selection transforms, memoized passwords, templ
             let r_pm = ctl_dispatch_live(mut st, mut vs, host, shot_req, 3009)
             assert !ctl_response_is_ok(r_pm) && r_pm.contains("privacy_gate")
         }
+        st.mode = ViewMode.Plugin
+        st.live.plugin.grants.sensitive = true
+        st.live.plugin.error_msg = "plugin_error_canary"
+        st.query = "plugin_input_canary"
+        let r_plugin = ctl_dispatch_live(mut st, mut vs, host, shot_req, 3009)
+        assert !ctl_response_is_ok(r_plugin) && r_plugin.contains("privacy_gate")
+        let masked = ui_snapshot_json(build_ui_snapshot(st, vs))
+        assert masked.contains("plugin:private") && !masked.contains("plugin_input_canary") && !masked.contains("plugin_error_canary")
+        st.rt.allow_private = true
+        let unmasked = ui_snapshot_json(build_ui_snapshot(st, vs))
+        assert unmasked.contains("plugin_input_canary") && unmasked.contains("plugin_error_canary")
+        st.rt.allow_private = false
+        st.live.plugin.grants.sensitive = false
+        assert !ui_sensitive_plugin(st)
+        st.live.plugin.error_msg = ""
+        st.query = ""
         st.mode = ViewMode.Root
         st.input.active_arg = .Some(StagedRootArg.CreateEvent { origin: .None, preview: CalendarPreview {} })
         let r_ce = ctl_dispatch_live(mut st, mut vs, host, shot_req, 3010)

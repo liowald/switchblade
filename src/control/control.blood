@@ -91,7 +91,7 @@ priv fn ctl_parse_mode(raw: str) -> Option<ViewMode> {
 /// The control protocol's request verbs, parsed once from the JSON `op`.
 @derive(Eq, Copy)
 pub enum ControlOp {
-    Status, Inspect, Screenshot, LogsTail, Quit, Show, Hide, Pin, ReloadShaders, Reload, DevSet,
+    Status, Inspect, Screenshot, LogsTail, Quit, Show, Hide, Toggle, Pin, ReloadShaders, Reload, DevSet,
     Mode, Toast, ActiveTab, Search, Run, OpenUrl, Commands,
     QuicklinksList, QuicklinksAdd, QuicklinksRemove, QuicklinksSaveTab,
     SnippetsList, SnippetsAdd, SnippetsRemove, Import, OpenCodeUrl, OpenCodePassword, AiModel, Unknown,
@@ -102,7 +102,7 @@ priv fn control_parse_op(op: str) -> ControlOp {
     match op {
         "status" | "state" => ControlOp.Status, "inspect" | "tree" => ControlOp.Inspect,
         "screenshot" => ControlOp.Screenshot, "logs.tail" | "logs" => ControlOp.LogsTail,
-        "quit" => ControlOp.Quit, "show" => ControlOp.Show, "hide" => ControlOp.Hide,
+        "quit" => ControlOp.Quit, "show" => ControlOp.Show, "hide" => ControlOp.Hide, "toggle" => ControlOp.Toggle,
         "pin" => ControlOp.Pin, "reload_shaders" | "reload-shaders" => ControlOp.ReloadShaders,
         "reload" => ControlOp.Reload, "dev.set" => ControlOp.DevSet, "mode" => ControlOp.Mode,
         "toast" => ControlOp.Toast, "active_tab" => ControlOp.ActiveTab, "search" => ControlOp.Search,
@@ -406,7 +406,7 @@ priv fn ctl_dispatch_live(
         ControlOp.Screenshot => {
             let path = json_trimmed(req, "path")
             if path.len() == 0 { return ctl_err_json("path is required") }
-            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
+            let private_mode = st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage || ui_sensitive_plugin(st)
             if st.redacts_private() && (private_mode || root_has_contact(st) || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st) || st.overlay.paste_deck.open || template_form_open(st) || root_has_staged_create_event(st) || st.overlay.dev_inspect.open) {
                 return ctl_err_json("privacy_gate: pass --allow-private or use --demo")
             }
@@ -456,6 +456,15 @@ priv fn ctl_dispatch_live(
             if st.visible { app_hide(mut st, host) }
             ctl_ok_json("{\"visible\":false}")
         }
+        // Decide and act in one turn. Two quick presses cannot both see the panel hidden.
+        ControlOp.Toggle => {
+            if st.visible {
+                app_hide(mut st, host)
+            } else {
+                let _ = ctl_enter_named_mode(mut st, mut vs, host, "root", true, now_ns)
+            }
+            ctl_ok_json("{\"visible\":${jbool(st.visible)}}")
+        }
         ControlOp.Pin => ctl_apply_pin(mut st, json_str(req, "mode"), now_ns),
         ControlOp.Reload => ctl_err_json("reload requires the resident dev host"),
         ControlOp.ReloadShaders => ctl_apply_reload_shaders(mut st, host, json_str(req, "dir")),
@@ -494,6 +503,9 @@ priv fn ctl_dispatch_live(
                     app_refresh_root_selection(mut st, host, keep_uri)
                 }
             }
+            if low.starts_with("ext:") && ExtRegistry.find_uri(st.catalog.exts, q_target) is .None {
+                app_reload_extensions(mut st, host)
+            }
             let resolved: Option<(DisplayRow, str)> = if ctl_find_exact_cmd(st.catalog.cmds, q_target) is .Some((cid, by_slug)) {
                 let c = st.catalog.cmds[cid.raw.to_u64()]
                 let row = row_from_cmd_rc(st.catalog.cmds, cid, OverrideStore.is_pinned(st.overrides, c.slug), RankReceipt {})
@@ -503,6 +515,9 @@ priv fn ctl_dispatch_live(
             } else if OverrideStore.ext_allows(st.overrides, q_target) && ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
                 let row = row_from_ext(ecmd, RowBuildFlags { pinned: OverrideStore.is_pinned(st.overrides, ecmd.uri_key), has_sel: app_script_selection(st).len() > 0 }, RankReceipt {})
                 .Some((row, ""))
+            } else if low.starts_with("ext:") || low.starts_with("cmd:") {
+                // An explicit, missing or disabled ID must never run a fuzzy search result.
+                return ctl_err_json("Unknown or disabled command")
             } else {
                 app_prepare_root_sources(mut st, host, q_target, now_ns)
                 let rows = ctl_live_root_rows(st, q_target, 5, false)
@@ -719,7 +734,7 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
         ControlOp.Search => ctl_ok_json(ctl_rows_json(ctl_offline_search_rows(home, req, Platform.detect()))),
         ControlOp.Commands => ctl_ok_json(deep_link_catalog_json(Platform.detect())),
         ControlOp.Inspect | ControlOp.Screenshot | ControlOp.LogsTail | ControlOp.Quit
-            | ControlOp.Show | ControlOp.Hide | ControlOp.Pin | ControlOp.Reload | ControlOp.ReloadShaders | ControlOp.DevSet
+            | ControlOp.Show | ControlOp.Hide | ControlOp.Toggle | ControlOp.Pin | ControlOp.Reload | ControlOp.ReloadShaders | ControlOp.DevSet
             | ControlOp.Mode | ControlOp.Toast | ControlOp.Run | ControlOp.OpenUrl | ControlOp.Unknown => {
             let app = if std.os.macos() { "Switchblade.app" } else { "Switchblade" }
             ctl_err_json("Switchblade is not running — launch $app or --headless-daemon to run '$op_str'")

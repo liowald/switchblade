@@ -19,13 +19,17 @@ priv fn root_has_secret(st: LauncherState) -> bool {
     (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { (r.sensitive && !(r.kind is DisplayRowKind.Extension)) || row_transform_pastes(r) })
 }
 
+priv fn ui_sensitive_plugin(st: LauncherState) -> bool {
+    st.mode is ViewMode.Plugin && st.live.plugin.grants.sensitive
+}
+
 priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if !redact || st.query.len() == 0 { return st.query.clone() }
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
     } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets
         || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
-        || (st.mode is ViewMode.Plugin && st.live.plugin.grants.sensitive)
+        || ui_sensitive_plugin(st)
         || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
         || root_has_staged_create_event(st) || template_form_open(st) || st.overlay.dev_inspect.open {
         REDACTED_CLIP
@@ -419,12 +423,19 @@ priv fn build_ui_snapshot(st: LauncherState, vs: LauncherViewState) -> UiSnapsho
     let (scroll_y, max_scroll, list_vp, crisp_vp) = ui_mode_scroll_metrics(st)
     let redact_clip = st.redacts_private()
     let els: Vec<UiElement> = []
-    ui_emit_chrome(st, vs, max_scroll, mut els)
-    if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
+    // Plugin-provided text can appear in field labels, errors, confirmations and actions.
+    // Keep the geometry inspectable without trying to classify each guest string.
+    let mask_plugin = redact_clip && ui_sensitive_plugin(st)
+    if mask_plugin {
+        els.push(UiElement { ref_id: "plugin:private", role: UiRole.Widget, label: REDACTED_CLIP, rect: crisp_vp, interactive_override: .Some(false) })
+    } else {
+        ui_emit_chrome(st, vs, max_scroll, mut els)
+        if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
+    }
     // The mode can already contain a modal (Paste Deck) and a nested preview.
     // Actions and panel cards draw above them and receive input first.
     let overlay_start = els.len()
-    ui_emit_overlays(st, vs, mut els)
+    if !mask_plugin { ui_emit_overlays(st, vs, mut els) }
     if els.len() > overlay_start {
         let top: u8 = 0
         for i: u64 in 0..overlay_start { top = std.num.max(top, els[i].layer) }

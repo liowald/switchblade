@@ -14,7 +14,7 @@ commands:
   commands                      list view, command, and Settings tab IDs as JSON
   toast <message> [--reveal]    set status toast text
   logs [--limit N] [--clear]    tail in-memory diagnostic ring buffer
-  show | hide | quit            show/hide panel or cleanly stop daemon
+  show | hide | toggle | quit   show, hide, toggle Root or cleanly stop daemon
   pin [toggle|on|off]           toggle or set dev blur-pin state
   reload [path.dylib]           synchronously swap the resident dev generation
   reload-shaders [--dir DIR]    live-reload Metal shaders off-thread (0 ms render hitch)
@@ -238,7 +238,7 @@ priv fn cli_try_forward_startup_url(home: str, explicit_sock: str, raw_url: str)
 priv fn cli_is_subcommand_word(w: str) -> bool {
     match w {
         "mcp" | "ctl" | "ai-model" | "status" | "state" | "inspect" | "screenshot" | "logs" | "quit" => true,
-        "show" | "hide" | "pin" | "reload" | "reload-shaders" | "active-tab" | "mode" | "toast" | "search" | "run" | "open" | "commands" | "quicklinks" | "snippets" | "import" | "ext" | "extensions" => true,
+        "show" | "hide" | "toggle" | "pin" | "reload" | "reload-shaders" | "active-tab" | "mode" | "toast" | "search" | "run" | "open" | "commands" | "quicklinks" | "snippets" | "import" | "ext" | "extensions" => true,
         _ => false,
     }
 }
@@ -375,7 +375,7 @@ priv fn cli_exec_subcommand(sub_args: Vec<str>, home: str, sock: str) -> u8 need
         let lim: u32 = (if lim_s.len() > 0 { parse_u64(lim_s) ?? 50 } else { 50 }).to_u32()
         return cli_print_ctl(home, sock, ctl_req_json("logs.tail", CtlLogsArgs { limit: lim, clear: cli_has_flag(sub_args, 1, "--clear") }))
     }
-    if cmd == "quit" || cmd == "show" || cmd == "hide" { return cli_print_ctl(home, sock, ctl_op_req_json(cmd)) }
+    if cmd == "quit" || cmd == "show" || cmd == "hide" || cmd == "toggle" { return cli_print_ctl(home, sock, ctl_op_req_json(cmd)) }
     if cmd == "active-tab" { return cli_print_ctl(home, sock, ctl_op_req_json("active_tab")) }
     if cmd == "pin" {
         let m = if sub_args.len() >= 2 { sub_args[1].clone() } else { "toggle" }
