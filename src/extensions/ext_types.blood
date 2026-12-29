@@ -211,15 +211,48 @@ priv fn ext_applescript_escape(raw: str) -> str {
 
 priv struct ExtTokenValues { arg_val: str, arg_name: str, sel_val: str, clip_val: str }
 
-priv fn ext_replace_tokens(template: str, vals: ExtTokenValues) -> str {
-    let out = std.text.replace(template, "{arg}", vals.arg_val)
-    out = std.text.replace(out, "{query}", vals.arg_val)
-    if vals.arg_name.len() > 0 && vals.arg_name != "arg" && vals.arg_name != "query" {
-        out = std.text.replace(out, "{${vals.arg_name}}", vals.arg_val)
+/// Only literal placeholders in the manifest request clipboard text. A named argument
+/// takes precedence over a built-in with the same name, as it does during expansion.
+priv fn ext_needs_clipboard(exec: ExtExec, arg_name: str) -> bool {
+    if arg_name == "clipboard" { return false }
+    match exec {
+        ExtExec.Url { template } => template.contains("{clipboard}"),
+        ExtExec.Argv { argv } => for elem in argv { if elem.contains("{clipboard}") { break true } } else { false },
+        ExtExec.AppleScript { script } => script.contains("{clipboard}"),
+        // Prompt commands and plugins have their own input policies.
+        ExtExec.Prompt { .. } | ExtExec.Wasm { .. } => false,
     }
-    out = std.text.replace(out, "{selection}", vals.sel_val)
-    out = std.text.replace(out, "{clipboard}", vals.clip_val)
-    out
+}
+
+/// Scan only the template. Inserted arguments and selections can themselves contain
+/// placeholder text and must never be interpreted as more instructions.
+priv fn ext_replace_tokens(template: str, vals: ExtTokenValues) -> str {
+    if !template.contains("{") { return template.clone() }
+    let out = std.bytes.Bytes.with_capacity(template.len())
+    let run: u64 = 0
+    let open = template.len()
+    for i: u64 in 0..template.len() {
+        let b = template.byte(i)
+        if b == '{' { open = i; continue }
+        if b != '}' || open >= i { continue }
+        let name = template[open + 1..i]
+        let value = if name == "arg" || name == "query" || (vals.arg_name.len() > 0 && name == vals.arg_name) {
+            vals.arg_val[0..vals.arg_val.len()]
+        } else if name == "selection" {
+            vals.sel_val[0..vals.sel_val.len()]
+        } else if name == "clipboard" {
+            vals.clip_val[0..vals.clip_val.len()]
+        } else {
+            open = template.len()
+            continue
+        }
+        out.push_str(template[run..open])
+        out.push_str(value)
+        run = i + 1
+        open = template.len()
+    }
+    out.push_str(template[run..template.len()])
+    bytes_into_str(out)
 }
 
 /// Expand `{arg}`, `{<arg_name>}`, `{query}`, `{selection}`, `{clipboard}` in a URL template with RFC-3986 encoding.

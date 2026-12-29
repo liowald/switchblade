@@ -133,7 +133,7 @@ priv fn app_launch_ext_cmd(
     // Prompt and WASM commands resolve only their declared inputs.
     let skip_ctx = cmd.exec is ExtExec.Prompt { .. } || cmd.exec is ExtExec.Wasm { .. }
     let sel = if skip_ctx { "" } else { app_script_selection(st) }
-    let clip = if skip_ctx { "" } else { app_read_clipboard_context(st, host) }
+    let clip = if ext_needs_clipboard(cmd.exec, cmd.arg_name) { app_read_clipboard_context(st, host) } else { "" }
     let subst = ExtSubstContext {
         arg: arg.clone(),
         arg_name: cmd.arg_name.clone(),

@@ -217,6 +217,39 @@ test "placeholder expansion RFC-3986 encodes URLs, preserves discrete argv eleme
     assert osa == "display notification \"Say \\\"hi\\\" \\\\ now\" with title \"Hex\""
 }
 
+test "extension clipboard reads depend on the target template, not the launch path" {
+    assert !ext_needs_clipboard(ExtExec.Url { template: "raycast://extensions/demo/pack/open" }, "arg")
+    assert !ext_needs_clipboard(ExtExec.Argv { argv: ["app", "{selection}", "{query}"] }, "query")
+    assert !ext_needs_clipboard(ExtExec.AppleScript { script: "return \"{clipboard_text}\"" }, "arg")
+    assert ext_needs_clipboard(ExtExec.Url { template: "https://example.com/?q={clipboard}" }, "q")
+    assert ext_needs_clipboard(ExtExec.Argv { argv: ["app", "--value={clipboard}"] }, "arg")
+    assert ext_needs_clipboard(ExtExec.AppleScript { script: "return \"{clipboard}\"" }, "arg")
+    assert !ext_needs_clipboard(ExtExec.Prompt { template: "{clipboard}", model: "", input: ScriptInput.Clipboard }, "arg")
+    assert !ext_needs_clipboard(ExtExec.Wasm { command: "example", no_view: false, inline: false }, "arg")
+    let named = ExtSubstContext { arg: "typed", arg_name: "clipboard", clipboard: "sample" }
+    assert !ext_needs_clipboard(ExtExec.Argv { argv: ["{clipboard}"] }, named.arg_name)
+    assert ext_expand_argv(["{clipboard}"], named, false)[0] == "typed"
+}
+
+test "argument and selection text remain literal inside extension templates" {
+    let ctx = ExtSubstContext {
+        arg: "🦊 {query} {selection} {clipboard}",
+        arg_name: "title",
+        selection: "see {clipboard}",
+        clipboard: "sample {arg}",
+    }
+    let argv = ext_expand_argv(["demo", "{arg}", "{title}", "{selection}", "{clipboard}"], ctx, false)
+    assert argv.len() == 5
+    assert argv[1] == ctx.arg && argv[2] == ctx.arg
+    assert argv[3] == ctx.selection && argv[4] == ctx.clipboard
+    assert ext_expand_applescript("{query} / {selection}", ctx) == "🦊 {query} {selection} {clipboard} / see {clipboard}"
+    assert ext_expand_url("https://example.com/?x={selection}", ctx) == "https://example.com/?x=see%20%7Bclipboard%7D"
+    let adjacent = ext_expand_argv(["{unknown}{{title}}{selection}{clipboard} {unfinished"], ctx, false)
+    assert adjacent[0] == "{unknown}{🦊 {query} {selection} {clipboard}}see {clipboard}sample {arg} {unfinished"
+    let empty = ext_expand_argv(["a{arg}{clipboard}b", "{unknown}", "{arg}{arg}"], ExtSubstContext {}, false)
+    assert empty.len() == 3 && empty[0] == "ab" && empty[1] == "{unknown}" && empty[2] == ""
+}
+
 test "documented arg = shorthand declares the argument that {arg} templates prompt for and expand" {
     let documented = """
 schema = 1

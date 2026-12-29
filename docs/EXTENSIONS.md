@@ -83,7 +83,9 @@ arg = "Search query"
   argument, and a required one (`optional = false`) opens the argument prompt on `↵` / `⇥`.
   `optional = true` lets `↵` run immediately; in `argv`, a standalone `{arg}` element becomes its own
   argument, and an empty optional argument drops that element plus a directly preceding `--flag`.
-  `{selection}` and `{clipboard}` need no declaration.
+  `{selection}` and `{clipboard}` need no declaration. URL, argv and AppleScript commands
+  read clipboard text for substitution only when their template includes `{clipboard}`.
+  Values are inserted once. A placeholder inside typed or selected text stays literal.
 - `icon` (root and per command) and `symbol` are aliases. A command icon overrides the pack icon,
   and omitting both falls back to `puzzlepiece.extension.fill`. When Switchblade finds the app,
   Settings › Extensions shows its icon on the pack even when switched off. Command rows in Root
