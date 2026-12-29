@@ -642,6 +642,15 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
         let _ = std.os.eprint("${cli_problem_text(p)}\n") ?? ()
         return 2
     }
+    if opts.custom_roots.len() > 1 {
+        match host_resolve_index_roots(opts.custom_roots) {
+            .Ok(roots) => opts.custom_roots = roots
+            .Err(message) => {
+                let _ = std.os.eprint("switchblade: --root $message\n") ?? ()
+                return 2
+            }
+        }
+    }
     if opts.startup_url.len() > 0 {
         let is_dev_bin = args.len() > 0 && (args[0].ends_with("switchblade-dev") || args[0].ends_with("switchblade-dev.exe"))
         let allow_dev = opts.dev || is_dev_bin || (store_custom_root(sub_home) is .Some)
@@ -663,7 +672,7 @@ priv fn app_main(args: Vec<str>) -> u8 needs { AppServices, ui.WindowHost, switc
     if opts.has_motion_trace {
         provide { AppDemo } { run_motion_trace(opts.motion_trace_target) }
     } else if opts.has_explain {
-        run_explain(user_home, opts.custom_root, opts.explain_query)
+        run_explain(user_home, opts.custom_roots, opts.explain_query)
     } else if opts.bench_screens || opts.bench_json || (opts.bench_summon && !opts.bench) {
         provide { AppDemo } { run_benchmarks_cli(opts, user_home) }
     } else if opts.bench {

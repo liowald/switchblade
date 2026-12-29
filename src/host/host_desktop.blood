@@ -22,6 +22,29 @@ priv fn host_resolve_custom_root(raw: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(raw) ?? raw.clone()
 }
 
+/// Repeated Linux roots share one file index and watcher. Resolve aliases before checking
+/// containment, so one inotify descriptor never has two relative depths.
+priv fn host_resolve_index_roots(paths: Vec<str>) -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    for path in paths {
+        let dir = std.sys.Fs.resolve(path) ?? return .Err("could not resolve a directory")
+        let meta = std.sys.Fs.stat(dir) ?? return .Err("could not stat a directory")
+        if !(meta.kind is std.sys.FileKind.Dir) { return .Err("requires directories") }
+        // The Linux watcher stores a 1024-byte C string and sends paths as TSV.
+        if dir.len() >= 1024 || dir.contains("\t") || dir.contains("\n") || dir.contains("\r") || dir != trim_trailing_slash(dir) {
+            return .Err("cannot watch this directory name")
+        }
+        if roots.contains(dir) { continue }
+        for other in roots {
+            if idx_under_root(dir, other) || idx_under_root(other, dir) {
+                return .Err("directories must not overlap")
+            }
+        }
+        roots.push(dir.clone())
+    }
+    .Ok(roots)
+}
+
 /// A well-formed packaged-app spec: `shell:AppsFolder\<PackageFamilyName>!<AppId>` with exactly
 /// one `!`, the package-family `_`, and only the characters Windows app ids use.
 priv fn windows_store_app_spec_ok(spec: str) -> bool {
@@ -55,8 +78,9 @@ priv fn host_scan_apps_catalog(home: str) -> CatalogIndex needs { Apps } {
     host_scan_apps_catalog_for(home, home)
 }
 
-priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool needs { Apps } {
-    Apps.watch_start(host, store_home, user_home, custom_root)
+priv fn host_watch_start_for(host: HostHandle, store_home: str, user_home: str, roots: Vec<str>) -> bool needs { Apps } {
+    // The host receives a length-delimited byte slice. Zero and one root retain the existing ABI.
+    Apps.watch_start(host, store_home, user_home, std.text.join(roots, "\x00"))
 }
 
 priv fn host_watch_stop(host: HostHandle) needs { Apps } {

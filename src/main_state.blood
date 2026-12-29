@@ -6,7 +6,7 @@ pub struct HostRuntimeState {
     pub stale_actions_in_batch: bool = false
     pub pending_paste: PendingPaste = PendingPaste {}
     pub user_home: str = ""
-    pub custom_root: str = ""
+    pub custom_roots: Vec<str> = []
     pub win_env: WinEnv = WinEnv {}
     pub tz_offset_s: i64 = 0
     pub headless_daemon: bool = false

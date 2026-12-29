@@ -20,6 +20,43 @@ priv fn cli_test(a: str, b: str) -> CliOptions {
     parse_cli(args)
 }
 
+test "explicit file roots cannot become an accidental home scan" {
+    assert parse_cli(["switchblade"]).custom_roots.len() == 0
+    assert parse_cli(["switchblade", "--root", ""]).problem is .Some(CliProblem.InvalidRoot { .. })
+    assert parse_cli(["switchblade", "--root"]).problem is .Some(CliProblem.MissingValue { .. })
+    let single = parse_cli(["switchblade", "--root", "Work Space"])
+    assert single.problem is .None && single.custom_roots == ["Work Space"]
+    let pair = parse_cli(["switchblade", "--root", "Docs", "--background", "--root", "Pics"])
+    if !std.os.linux() {
+        assert pair.problem is .Some(CliProblem.InvalidRoot { .. })
+        return
+    }
+    assert pair.start_hidden && pair.problem is .None && pair.custom_roots == ["Docs", "Pics"]
+    let args: Vec<str> = ["switchblade"]
+    for i in 0..16u64 {
+        args.push("--root")
+        args.push("Docs$i")
+    }
+    assert parse_cli(args).problem is .None
+    args.push("--root")
+    args.push("OneMore")
+    assert parse_cli(args).problem is .Some(CliProblem.InvalidRoot { .. })
+}
+
+test "Linux roots deduplicate aliases and reject overlap in either order before indexing" {
+    if !std.os.linux() { return }
+    provide { std.sys.Host } {
+        let a = std.sys.Fs.resolve("src") ?? ""
+        let b = std.sys.Fs.resolve("libs") ?? ""
+        assert a.len() > 0 && b.len() > 0
+        assert host_resolve_index_roots(["src", "libs", "src/.", "$a/"]) == .Ok([a.clone(), b.clone()])
+        assert host_resolve_index_roots(["src", "src/search"]) is .Err
+        assert host_resolve_index_roots(["src/search", "src"]) is .Err
+        assert host_resolve_index_roots(["src", "src/main.blood"]) is .Err
+        assert host_resolve_index_roots(["src", "missing-switchblade-fixture"]) is .Err
+    }
+}
+
 test "--help and -h ask for usage and nothing else" {
     let long = cli_test("--help", "")
     assert long.show_help

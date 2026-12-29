@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #define WL_PATH_CAP          1024
+#define WL_MAX_FILE_ROOTS    16
 #define WL_DEBOUNCE_MS       300
 #define WL_MAX_FILE_WATCHES  2048
 #define WL_WATCH_DEPTH       6      /* deepest directory watched; its children are depth 7 */
@@ -54,7 +55,8 @@ typedef struct {
 
     uint64_t  host;
     char      home[WL_PATH_CAP];
-    char      root[WL_PATH_CAP];
+    char      roots[WL_MAX_FILE_ROOTS][WL_PATH_CAP];
+    int       root_count;
     char      cache_path[WL_PATH_CAP];
 
     char      app_dir[WL_APP_DIRS][WL_PATH_CAP];
@@ -91,6 +93,7 @@ typedef struct {
 } LinuxWatch;
 
 void sb_watch_app_dirs_init(LinuxWatch *w);
+bool sb_watch_file_roots_init(LinuxWatch *w, const uint8_t *roots, size_t len);
 void sb_watch_app_attach(LinuxWatch *w, int i);
-void sb_watch_walk_root(LinuxWatch *w);
+void sb_watch_walk_roots(LinuxWatch *w);
 void sb_watch_read_events(LinuxWatch *w);

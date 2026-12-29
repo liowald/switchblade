@@ -11,6 +11,20 @@ priv fn idx_trim_root(root: str, home: str) -> str {
     trim_trailing_slash(base)
 }
 
+/// Repeated roots are Linux paths. A trailing space or backslash can be part of the name.
+priv fn idx_posix_root(root: str) -> str {
+    let end = root.len()
+    while end > 1 && root.byte(end - 1) == '/' { end = end - 1 }
+    root[0..end].clone()
+}
+
+/// Match a complete directory component, so a watch for Docs never admits Docs-old.
+@budget(max_heap_allocs: 0)
+priv fn idx_under_root(path: str, root: str) -> bool {
+    if root == "/" { return path.len() > 1 && path.byte(0) == '/' }
+    root.len() > 0 && path.len() > root.len() + 1 && path.starts_with(root) && path.byte(root.len()) == '/'
+}
+
 priv fn idx_rel_of(abs_path: str, root: str) -> Option<str> {
     if root == "/" {
         if abs_path.len() <= 1 || abs_path.byte(0) != '/' { return Option<str>.None }
@@ -87,8 +101,7 @@ priv fn idx_walk_new_dir(mut idx: SearchIndex, dir: str, home: str, root: str, m
     }
 }
 
-priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, root: str, max_depth: u32, mut cache: ParentDirCache) -> bool needs { std.sys.Fs } {
-    let base = idx_trim_root(root, home)
+priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, base: str, max_depth: u32, mut cache: ParentDirCache) -> bool needs { std.sys.Fs } {
     if base.len() == 0 { return false }
     let rel = idx_rel_of(abs_path, base) ?? return false
     if idx_profile_appdata_path(rel, base, home) { return false }
@@ -118,14 +131,20 @@ priv fn idx_upsert_cached(mut idx: SearchIndex, abs_path: str, home: str, root: 
 /// Incrementally indexes one live path, matching the full walk's masks bit for bit.
 pub fn SearchIndex.upsert_path(mut idx: SearchIndex, abs_path: str, home: str, root: str, max_depth: u32) -> bool needs { std.sys.Fs } {
     let cache = ParentDirCache {}
-    idx_upsert_cached(mut idx, abs_path, home, root, max_depth, mut cache)
+    idx_upsert_cached(mut idx, abs_path, home, idx_trim_root(root, home), max_depth, mut cache)
 }
 
 /// Applies a C watcher delta: U path upserts, D path tombstones, F asks for a full rescan.
-pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, custom_root: str, max_depth: u32) -> (bool, bool) needs { std.sys.Fs } {
+pub fn SearchIndex.apply_delta_in_roots(mut idx: SearchIndex, raw: str, home: str, roots: Vec<str>, max_depth: u32) -> (bool, bool) needs { std.sys.Fs } {
     let changed = false
     let needs_full = false
-    let root = if custom_root.len() > 0 { custom_root.clone() } else { home.clone() }
+    let bases: Vec<str> = if roots.len() > 1 {
+        [idx_posix_root(root) for root in roots]
+    } else if roots.len() == 1 {
+        [idx_trim_root(roots[0], home)]
+    } else {
+        [idx_trim_root("", home)]
+    }
     let cache = ParentDirCache {}
     let saw_upsert = false
     for raw_line in std.text.split(raw, "\n") {
@@ -135,8 +154,15 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
         if cols[0] == "F" {
             needs_full = true
         } else if cols.len() >= 2 && cols[1].len() > 0 {
+            // Keep the platform's existing single-root policy, including redirected Windows folders.
+            let at: u64 = 0
+            if bases.len() > 1 {
+                at = bases.find_index(|base: str| -> bool { cols[1] == base || idx_under_root(cols[1], base) }) ?? continue
+            }
+            let root = bases[at]
             if cols[0] == "U" {
-                let ok = if !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
+                if root.len() == 0 { continue }
+                let ok = if bases.len() == 1 && !saw_upsert && (std.text.find_byte_from(raw, raw_line.len() + 1, |b: u8| -> bool { b == 'U' }) is .None) {
                     SearchIndex.upsert_path(mut idx, cols[1], home, root, max_depth)
                 } else {
                     idx_upsert_cached(mut idx, cols[1], home, root, max_depth, mut cache)
@@ -144,7 +170,12 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
                 saw_upsert = true
                 if ok { changed = true }
             } else if cols[0] == "D" {
-                if SearchIndex.remove_path(mut idx, cols[1]) { changed = true }
+                if bases.len() > 1 && cols[1] == root {
+                    // A root has no index slot to tombstone along with its descendants.
+                    needs_full = true
+                } else if SearchIndex.remove_path(mut idx, cols[1]) {
+                    changed = true
+                }
             }
         }
     }
@@ -243,18 +274,22 @@ priv fn idx_priority_dir(dir: str) -> bool {
 }
 
 /// Files-only SoA indexer (skips .app bundles which live exclusively in CatalogIndex).
-priv fn index_files_soa(home: str, custom_root: str, max_depth: u32, max_entries: u64) -> SearchIndex needs { std.sys.Fs } {
+priv fn index_files_in_roots(home: str, roots: Vec<str>, max_depth: u32, max_entries: u64) -> SearchIndex needs { std.sys.Fs } {
     let env = if std.os.windows() { WinEnv.from_home(home) } else { WinEnv {} }
-    index_files_soa_with_env(home, custom_root, max_depth, max_entries, env)
+    index_files_in_roots_with_env(home, roots, max_depth, max_entries, env)
 }
 
 /// Files-only SoA indexer accepting a captured `WinEnv` so callers with `std.sys.Env` honor
 /// redirected `SWITCHBLADE_KNOWN_*` and `OneDrive*` roots on Windows.
-priv fn index_files_soa_with_env(home: str, custom_root: str, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
+priv fn index_files_in_roots_with_env(home: str, roots: Vec<str>, max_depth: u32, max_entries: u64, win_env: WinEnv) -> SearchIndex needs { std.sys.Fs } {
     let idx = idx_new_index(std.num.min(max_entries, 4096))
     let queue: Vec<WalkNode> = Vec.with_capacity(512)
-    if custom_root.len() > 0 {
-        queue.push(WalkNode { dir: trim_trailing_slash(custom_root), depth: 0 })
+    if roots.len() > 0 {
+        // All explicit roots share one breadth-first queue and one entry cap.
+        for root in roots {
+            let dir = if roots.len() > 1 { idx_posix_root(root) } else { trim_trailing_slash(root) }
+            if dir.len() > 0 { queue.push(WalkNode { dir, depth: 0 }) }
+        }
         idx_drain_walk(mut idx, mut queue, home, max_depth, max_entries, [])
     } else if home.len() > 0 {
         let base_home = trim_trailing_slash(home)

@@ -26,7 +26,7 @@ priv fn watch_restore_root_selection(rows: Vec<DisplayRow>, prev_sel: u64, keep_
 
 priv fn app_watch_start(mut st: LauncherState, host: HostHandle) needs { Apps } {
     if st.rt.synthetic_catalog || st.rt.watching { return () }
-    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), st.rt.custom_root)
+    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), st.rt.custom_roots)
 }
 
 priv fn app_watch_stop(mut st: LauncherState, host: HostHandle) needs { Apps } {
@@ -121,7 +121,7 @@ priv fn app_on_files_changed(mut st: LauncherState, mut vs: LauncherViewState, h
 priv fn app_apply_file_changes(mut st: LauncherState, raw: str) -> bool needs { std.sys.Fs } {
     if raw.len() == 0 { return false }
     let home = st_user_home(st)
-    let (changed, full) = SearchIndex.apply_delta_tsv(mut st.idx, raw, home, st.rt.custom_root, INDEX_MAX_DEPTH)
+    let (changed, full) = SearchIndex.apply_delta_in_roots(mut st.idx, raw, home, st.rt.custom_roots, INDEX_MAX_DEPTH)
     if full { st.rt.idx_stale = true }
     changed
 }
@@ -142,7 +142,7 @@ priv fn app_file_scan_due(st: LauncherState) -> bool {
 /// The scope also keeps dev reload and shutdown from unloading a running worker.
 priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: LauncherViewState, mut events: [ui.HostEvent], mut clip: [u8]) needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.sys.Env } {
     let home = st_user_home(st)
-    let root = st.rt.custom_root.clone()
+    let roots = st.rt.custom_roots.clone()
     if st.platform.is_windows() && st.is_live() { st.rt.win_env = WinEnv.from_env() }
     let win_env = st.rt.win_env.clone()
     let started = std.sys.Clock.now()
@@ -152,7 +152,7 @@ priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: Launc
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let job = fork {
-            let next = provide { std.sys.SystemFs } { index_files_soa_with_env(home, root, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env) }
+            let next = provide { std.sys.SystemFs } { index_files_in_roots_with_env(home, roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env) }
             done.notify_all()
             next
         }

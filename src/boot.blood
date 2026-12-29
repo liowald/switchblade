@@ -48,7 +48,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     }
     // Snapshot after scan_apps so SWITCHBLADE_KNOWN_* populated by apps_win.c are visible.
     let win_env = if platform.is_windows() && !offscreen { WinEnv.from_env() } else { WinEnv {} }
-    let custom_root = host_resolve_custom_root(options.custom_root)
+    let custom_roots = [host_resolve_custom_root(root) for root in options.custom_roots]
     let overrides_read = if offscreen { ConfigRead.Missing } else { host_read_config(home, "overrides.tsv") }
     let (overrides_raw, overrides_present): (str, u64) = match overrides_read {
         ConfigRead.Text { text } => { let n = text.len(); (text, n) }
@@ -95,7 +95,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
     } else if defer_file_index {
         SearchIndex.from_entries([])
     } else {
-        index_files_soa_with_env(user_home, custom_root, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env)
+        index_files_in_roots_with_env(user_home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env)
     }
     let idx_ms = (std.sys.Clock.now() - t_idx0) / 1_000_000
     if defer_file_index {
@@ -176,7 +176,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         calc_history,
         rt: HostRuntimeState {
             user_home: user_home.clone(),
-            custom_root,
+            custom_roots,
             win_env,
             tz_offset_s: host_tz_offset_s(),
             headless_daemon: options.headless_daemon,

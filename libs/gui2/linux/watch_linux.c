@@ -120,7 +120,7 @@ static void *watch_thread(void *arg) {
 
     // Watches land on the thread so switchblade_mac_watch_start returns immediately on the main thread.
     for (int i = 0; i < w->app_dir_count; i++) sb_watch_app_attach(w, i);
-    sb_watch_walk_root(w);
+    sb_watch_walk_roots(w);
     for (int i = 0; i < w->app_dir_count; i++) {
         if (w->app_wd[i] < 0) sb_watch_app_attach(w, i);
     }
@@ -256,20 +256,20 @@ uint64_t switchblade_mac_watch_start(
     atomic_init(&w->rescan, false);
     atomic_init(&w->rescan_discard, false);
 
-    if (home && home_len > 0) {
-        size_t n = home_len < WL_PATH_CAP - 1u ? (size_t)home_len : WL_PATH_CAP - 1u;
-        memcpy(w->home, home, n);
-        w->home[n] = 0;
-    } else {
-        const char *e = getenv("HOME");
-        snprintf(w->home, WL_PATH_CAP, "%s", e ? e : "");
+    if (!home || !home_len) {
+        home = (const uint8_t *)getenv("HOME");
+        home_len = home ? strlen((const char *)home) : 0;
     }
-    if (custom_root && root_len > 0) {
-        size_t n = root_len < WL_PATH_CAP - 1u ? (size_t)root_len : WL_PATH_CAP - 1u;
-        memcpy(w->root, custom_root, n);
-        w->root[n] = 0;
-    } else {
-        snprintf(w->root, WL_PATH_CAP, "%s", w->home);
+    if (home_len >= sizeof(w->home) || (home_len && memchr(home, 0, home_len))) {
+        watch_free(w);
+        pthread_mutex_unlock(&g_life_mu);
+        return 0;
+    }
+    if (home_len) memcpy(w->home, home, home_len); // zero-initialized
+    if (!sb_watch_file_roots_init(w, custom_root, root_len)) {
+        watch_free(w);
+        pthread_mutex_unlock(&g_life_mu);
+        return 0;
     }
     if (cache_path && cache_len > 0) {
         size_t n = cache_len < WL_PATH_CAP - 1u ? (size_t)cache_len : WL_PATH_CAP - 1u;

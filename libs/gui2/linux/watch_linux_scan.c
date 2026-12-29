@@ -66,6 +66,42 @@ static bool name_is_plain(const char *name) {
     return strpbrk(name, "\t\n\r") == NULL;
 }
 
+// Paths have no trailing slash except for the filesystem root.
+static bool root_contains(const char *root, const char *path) {
+    size_t n = strlen(root);
+    return n > 0 && strncmp(root, path, n) == 0 && (path[n] == 0 || path[n] == '/' || root[n - 1] == '/');
+}
+
+// The host supplies a byte slice, without a terminator. Linux joins multiple
+// roots with NUL. Only an absent list selects home, never a malformed list.
+bool sb_watch_file_roots_init(LinuxWatch *w, const uint8_t *roots, size_t len) {
+    if (len == 0) {
+        roots = (const uint8_t *)w->home;
+        len = strlen(w->home);
+        if (len == 0) return true;
+    }
+    if (!roots || len >= sizeof(w->roots) || roots[len - 1] == 0) return false;
+    while (len) {
+        const uint8_t *sep = memchr(roots, 0, len);
+        size_t n = sep ? (size_t)(sep - roots) : len;
+        if (n == 0 || n >= WL_PATH_CAP || w->root_count == WL_MAX_FILE_ROOTS) return false;
+        char *path = w->roots[w->root_count];
+        size_t used = n;
+        while (used > 1 && roots[used - 1] == '/') used--;
+        memcpy(path, roots, used);
+        path[used] = 0;
+        if (!name_is_plain(path)) return false;
+        for (int i = 0; i < w->root_count; i++) {
+            if (root_contains(path, w->roots[i]) || root_contains(w->roots[i], path)) return false;
+        }
+        w->root_count++;
+        if (!sep) break;
+        roots = sep + 1;
+        len -= n + 1;
+    }
+    return true;
+}
+
 // ============================================================================
 // Watch table
 // ============================================================================
@@ -105,6 +141,22 @@ static void watch_drop_index(LinuxWatch *w, int ix) {
     e->path[0] = 0;
 }
 
+// inotify follows inodes across renames. Descendants don't get IN_MOVE_SELF
+// when their root moves, so leaving their watches would report out-of-scope
+// changes under the old paths and permanently consume the shared budget.
+static uint32_t drop_file_root(LinuxWatch *w, const char *root) {
+    uint32_t anchors = 0;
+    for (int i = 0; i < w->ent_cap; i++) {
+        WatchEnt *e = &w->ents[i];
+        if (e->wd < 0 || e->kind != WATCH_FILE_DIR) continue;
+        if (!root_contains(root, e->path)) continue;
+        anchors |= e->app_anc_for;
+        (void)inotify_rm_watch(w->ino_fd, e->wd);
+        watch_drop_index(w, i);
+    }
+    return anchors;
+}
+
 // Adds or renews a watch; *added is true only when a new table slot was consumed.
 static int watch_add(
     LinuxWatch *w, const char *path, int kind, int app_index, int depth,
@@ -122,6 +174,12 @@ static int watch_add(
         // watch vs. the $HOME file walk, or an app dir that also sits inside the walk root. Merge
         // the masks instead of letting the later role silently replace the earlier one.
         WatchEnt *e = &w->ents[w->wd_map[wd]];
+        // Moving a root into another watched tree delivers IN_MOVED_TO first.
+        // Keep the old path and depth until IN_MOVE_SELF retires that subtree.
+        if (kind == WATCH_FILE_DIR && depth > 0 && e->kind == WATCH_FILE_DIR && e->depth == 0) {
+            if (err_out) *err_out = EEXIST;
+            return -1;
+        }
         uint32_t merged = e->mask | mask;
         if (merged != e->mask) {
             (void)inotify_add_watch(w->ino_fd, path, merged);
@@ -234,10 +292,10 @@ void sb_watch_app_dirs_init(LinuxWatch *w) {
     const char *home = w->home[0] ? w->home : getenv("HOME");
     int i = 0;
     if (home && home[0]) {
-        snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/applications", home);
-        i++;
-        snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/flatpak/exports/share/applications", home);
-        i++;
+        int n = snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/applications", home);
+        if (n > 0 && n < WL_PATH_CAP) i++;
+        n = snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/flatpak/exports/share/applications", home);
+        if (n > 0 && n < WL_PATH_CAP) i++;
     }
     snprintf(w->app_dir[i], WL_PATH_CAP, "%s", "/var/lib/flatpak/exports/share/applications");
     i++;
@@ -253,15 +311,15 @@ void sb_watch_app_dirs_init(LinuxWatch *w) {
 }
 
 // ============================================================================
-// Bounded home walk: non-hidden, non-symlink, non-bundle, non-excluded dirs only
+// Bounded file walk: non-hidden, non-symlink, non-bundle, non-excluded dirs only
 // ============================================================================
-static void walk_dir(LinuxWatch *w, const char *path, int depth) {
-    if (depth > WL_WATCH_DEPTH || w->live_file_watches >= WL_MAX_FILE_WATCHES) return;
-    int err = 0;
-    bool added = false;
-    if (watch_add(w, path, WATCH_FILE_DIR, -1, depth, file_dir_mask(), &err, &added) < 0) return;
-    (void)added;
-    if (depth >= WL_WATCH_DEPTH) return;
+static bool watch_file_dir(LinuxWatch *w, const char *path, int depth) {
+    return w->live_file_watches < WL_MAX_FILE_WATCHES &&
+           watch_add(w, path, WATCH_FILE_DIR, -1, depth, file_dir_mask(), NULL, NULL) >= 0;
+}
+
+static void walk_children(LinuxWatch *w, const char *path, int depth) {
+    if (depth >= WL_WATCH_DEPTH || w->live_file_watches >= WL_MAX_FILE_WATCHES) return;
 
     DIR *d = opendir(path);
     if (!d) return;
@@ -277,14 +335,18 @@ static void walk_dir(LinuxWatch *w, const char *path, int depth) {
         if (cl <= 0 || (size_t)cl >= sizeof(child)) continue;
         struct stat st;
         if (lstat(child, &st) != 0 || !S_ISDIR(st.st_mode)) continue; /* lstat skips symlinks */
-        walk_dir(w, child, depth + 1);
+        if (watch_file_dir(w, child, depth + 1)) walk_children(w, child, depth + 1);
     }
     closedir(d);
 }
 
-void sb_watch_walk_root(LinuxWatch *w) {
-    if (!w->root[0]) return;
-    walk_dir(w, w->root, 0);
+void sb_watch_walk_roots(LinuxWatch *w) {
+    // Give each top-level folder a watch before any one tree consumes the shared budget.
+    bool attached[WL_MAX_FILE_ROOTS];
+    for (int i = 0; i < w->root_count; i++) attached[i] = watch_file_dir(w, w->roots[i], 0);
+    for (int i = 0; i < w->root_count; i++) {
+        if (attached[i]) walk_children(w, w->roots[i], 0);
+    }
 }
 
 // ============================================================================
@@ -367,18 +429,27 @@ static void handle_event(LinuxWatch *w, const struct inotify_event *ev) {
     }
     if (ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) {
         int kind = e->kind;
+        bool file_root = kind == WATCH_FILE_DIR && e->depth == 0;
         int app_index = e->app_index;
         uint32_t anc = e->app_anc_for;
         char gone[WL_PATH_CAP];
         snprintf(gone, sizeof(gone), "%s", e->path);
-        watch_drop_index(w, ix);
+        if (file_root) anc = drop_file_root(w, gone);
+        else watch_drop_index(w, ix);
         for (int i = 0; i < w->app_dir_count; i++) {
-            if (anc & ((uint32_t)1u << (uint32_t)i)) w->app_anchor_wd[i] = -1;
+            if (anc & ((uint32_t)1u << (uint32_t)i)) {
+                w->app_anchor_wd[i] = -1;
+                if (file_root) sb_watch_app_attach(w, i);
+            }
         }
         if (kind == WATCH_APP_DIR) {
             w->app_wd[app_index] = -1;
             w->apps_dirty = true;
             sb_watch_app_attach(w, app_index);
+        } else if (file_root) {
+            // Explicit roots aren't index entries. A D for the root would leave its children.
+            if (ev->mask & IN_MOVE_SELF) sb_watch_walk_roots(w);
+            latch_files_full(w);
         } else if (kind != WATCH_APP_ANCESTOR) {
             queue_path(w, gone);
         }

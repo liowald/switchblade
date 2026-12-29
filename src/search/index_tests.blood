@@ -273,7 +273,7 @@ test "default home index skips AppData but keeps project Local/Temp and explicit
             "$root/project/AppData/nested.txt",
         ])
 
-        let idx = index_files_soa(root, "", 7, 40000)
+        let idx = index_files_in_roots(root, [], 7, 40000)
         assert idx.paths.contains("$root/Documents/keep.txt")
         assert idx.paths.contains("$root/project/Local/source.txt")
         assert idx.paths.contains("$root/project/Temp/build.txt")
@@ -284,7 +284,7 @@ test "default home index skips AppData but keeps project Local/Temp and explicit
         }
 
         // An explicit --root under AppData still indexes: only the default home scan skips it.
-        let explicit = index_files_soa("$root/AppData", "$root/AppData", 7, 40000)
+        let explicit = index_files_in_roots("$root/AppData", ["$root/AppData"], 7, 40000)
         assert explicit.paths.contains("$root/AppData/Local/keep.txt")
     }
 }
@@ -326,7 +326,7 @@ test "upsert_path matches the full walk masks bit for bit" {
             "$root/code/proj/Bundle.app/inside.txt",
             "$root/code/proj/build/out.o",
         ])
-        let full = index_files_soa(root, root, 7, 40000)
+        let full = index_files_in_roots(root, [root.clone()], 7, 40000)
         assert SearchIndex.len(full) == full.entries.len()
         assert full.entries.len() >= 7
         assert !full.paths.contains("$root/Library/skipme.txt")
@@ -406,7 +406,7 @@ test "remove_path tombstones a directory subtree and frees its slots" {
             "$root/Documents/notes/b.md",
             "$root/Desktop/keep.txt",
         ])
-        let idx = index_files_soa(root, root, 7, 40000)
+        let idx = index_files_in_roots(root, [root.clone()], 7, 40000)
         let dir_slot = idx.paths.lookup("$root/Documents") ?? 1000000
         let before = idx.entries.len()
         assert SearchIndex.remove_path(mut idx, "$root/Documents")
@@ -451,7 +451,7 @@ test "upsert_path reuses a free slot instead of growing the index" {
         let root = idxt_fixture_root("slot")
         provide { std.os.Libc } { idxt_reset(root) }
         idxt_write_files(["$root/Documents/a.txt", "$root/Documents/b.txt"])
-        let idx = index_files_soa(root, root, 7, 40000)
+        let idx = index_files_in_roots(root, [root.clone()], 7, 40000)
         let before = idx.entries.len()
         assert SearchIndex.remove_path(mut idx, "$root/Documents/b.txt")
         assert idx.free_slots.len() == 1
@@ -493,47 +493,41 @@ test "the live cap prefers evicting a deep tail slot and falls back to a shallow
     assert shallow.paths.contains("/Applications/Safari.app")
 }
 
-test "apply_delta_tsv applies upserts, tombstones, and full-rescan markers" {
+test "default home deltas apply upserts, tombstones, and full-rescan markers" {
     provide { std.sys.Host } {
         let root = idxt_fixture_root("delta")
         provide { std.os.Libc } { idxt_reset(root) }
         idxt_write_files(["$root/Desktop/one.txt", "$root/Desktop/two.txt"])
         let idx = SearchIndex.from_entries([])
-        let (c1, f1) = SearchIndex.apply_delta_tsv(mut idx, "U	$root/Desktop/one.txt
-", root, root, 7)
+        let (c1, f1) = SearchIndex.apply_delta_in_roots(mut idx, "U\t$root/Desktop/one.txt\n", root, [], 7)
         assert c1 && !f1
         assert idx.paths.contains("$root/Desktop/one.txt")
-        let (c2, f2) = SearchIndex.apply_delta_tsv(mut idx, "U	$root/Desktop/two.txt
-D	$root/Desktop/one.txt
-", root, root, 7)
+        let (c2, f2) = SearchIndex.apply_delta_in_roots(mut idx, "U\t$root/Desktop/two.txt\nD\t$root/Desktop/one.txt\n", root, [], 7)
         assert c2 && !f2
         assert !idx.paths.contains("$root/Desktop/one.txt")
         assert idx.paths.contains("$root/Desktop/two.txt")
-        let (c3, f3) = SearchIndex.apply_delta_tsv(mut idx, "F	
-", root, root, 7)
+        let (c3, f3) = SearchIndex.apply_delta_in_roots(mut idx, "F\t\n", root, [], 7)
         assert !c3 && f3
-        let (c4, f4) = SearchIndex.apply_delta_tsv(mut idx, "D	$root/Desktop/gone.txt
-U	$root/.hidden/x.txt
-U	/elsewhere/y.txt
-", root, root, 7)
+        let raw = "D\t$root/Desktop/gone.txt\nU\t$root/.hidden/x.txt\nU\t/elsewhere/y.txt\n"
+        let (c4, f4) = SearchIndex.apply_delta_in_roots(mut idx, raw, root, [], 7)
         assert !c4 && !f4
     }
 }
 
-test "apply_delta_tsv strips trailing CR on CRLF upserts, tombstones, and full-rescan markers" {
+test "apply_delta_in_roots strips trailing CR on CRLF upserts, tombstones, and full-rescan markers" {
     provide { std.sys.Host } {
         let root = idxt_fixture_root("delta_crlf")
         provide { std.os.Libc } { idxt_reset(root) }
         idxt_write_files(["$root/Desktop/one.txt", "$root/Desktop/two.txt"])
         let idx = SearchIndex.from_entries([])
-        let (c1, f1) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/one.txt\r\n", root, root, 7)
+        let (c1, f1) = SearchIndex.apply_delta_in_roots(mut idx, "U\t$root/Desktop/one.txt\r\n", root, [root.clone()], 7)
         assert c1 && !f1
         assert idx.paths.contains("$root/Desktop/one.txt")
-        let (c2, f2) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/two.txt\r\nD\t$root/Desktop/one.txt\r\n\r\n", root, root, 7)
+        let (c2, f2) = SearchIndex.apply_delta_in_roots(mut idx, "U\t$root/Desktop/two.txt\r\nD\t$root/Desktop/one.txt\r\n\r\n", root, [root.clone()], 7)
         assert c2 && !f2
         assert !idx.paths.contains("$root/Desktop/one.txt")
         assert idx.paths.contains("$root/Desktop/two.txt")
-        let (c3, f3) = SearchIndex.apply_delta_tsv(mut idx, "F\r\n", root, root, 7)
+        let (c3, f3) = SearchIndex.apply_delta_in_roots(mut idx, "F\r\n", root, [root.clone()], 7)
         assert !c3 && f3
     }
 }
@@ -549,7 +543,7 @@ test "priority personal folders drain before the rest of home" {
             "$root/code/c1.txt", "$root/code/c2.txt", "$root/code/c3.txt",
             "$root/code/deep/c4.txt", "$root/code/deep/c5.txt", "$root/code/deep/c6.txt",
         ])
-        let idx = index_files_soa(root, "", 7, 40000)
+        let idx = index_files_in_roots(root, [], 7, 40000)
         for p: str in [
             "$root/Desktop/d1.txt", "$root/Desktop/d2.txt", "$root/Desktop/d3.txt",
             "$root/Documents/o1.txt", "$root/Documents/o2.txt", "$root/Documents/o3.txt",
@@ -765,7 +759,7 @@ test "OneDrive Known Folders drained in priority pass are not re-walked or dupli
         vars.insert("ONEDRIVE", "$win_root\\OneDrive")
         vars.insert("SWITCHBLADE_KNOWN_DESKTOP", "$win_root\\OneDrive\\Desktop")
         let env = WinEnv { vars }
-        let idx = index_files_soa_with_env(root, "", 7, 40000, env)
+        let idx = index_files_in_roots_with_env(root, [], 7, 40000, env)
         let notes: u64 = 0
         let specs: u64 = 0
         let others: u64 = 0

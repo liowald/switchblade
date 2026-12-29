@@ -18,6 +18,13 @@ The Mac app is signed and notarized, the Windows builds are Authenticode-signed,
 
 Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x`, start `switchblade --background`, then bind a shortcut to `switchblade` in your compositor.
 
+To limit Linux file search to a few folders, pass `--root` once per directory when starting the
+background process. For example, `switchblade --background --root "$HOME/Documents" --root "$HOME/Pictures"`
+indexes both directories and watches them for changes. The folders share one index and watch budget.
+You can specify up to 16 existing directories. Duplicate paths count once in the index, and nested
+roots are rejected. With no `--root`, the normal home scan is unchanged. Application discovery runs
+independently of file search.
+
 
 ## What’s inside
 
