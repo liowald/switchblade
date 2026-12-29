@@ -28,7 +28,7 @@ priv fn idx_rel_of_for(abs_path: str, root: str, win: bool) -> Option<str> {
     }
     let win_like = idx_is_win_like(root, win)
     let matched = if win_like { path_starts_with_win(abs_path, root) } else { abs_path.starts_with(root) }
-    if abs_path.len() > root.len() + 1 && matched && is_path_sep(abs_path.byte(root.len())) {
+    if abs_path.len() > root.len() + 1 && matched && (abs_path.byte(root.len()) == '/' || (win_like && abs_path.byte(root.len()) == '\\')) {
         Option<str>.Some(abs_path[(root.len() + 1)..abs_path.len()].clone())
     } else {
         Option<str>.None
@@ -244,6 +244,14 @@ pub fn SearchIndex.apply_delta_tsv(mut idx: SearchIndex, raw: str, home: str, cu
                     if ok { changed = true }
                 }
             } else if cols[0] == "D" {
+                // A configured root is not itself in the index. Its removal invalidates all
+                // descendants. The default walk may include redirected Windows Known Folders.
+                if roots.len() > 0 && idx_match_root(cols[1], roots, home) is .None {
+                    for root in roots {
+                        if idx_roots_equal(root, cols[1], std.os.windows()) { needs_full = true; break () }
+                    }
+                    continue
+                }
                 if SearchIndex.remove_path(mut idx, cols[1]) { changed = true }
             }
         }
