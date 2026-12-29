@@ -1,0 +1,133 @@
+/// Bounded AnkiConnect v6 requests. Only the selected deck name or submitted search can vary.
+namespace anki
+
+priv const ENDPOINT: str = "http://127.0.0.1:8765/"
+priv const OFFLINE: str = "Open Anki with AnkiConnect enabled, then try again."
+priv const DENIED: str = "AnkiConnect denied access. This plugin cannot supply an API key."
+priv const INVALID: str = "Unexpected AnkiConnect response. Check the add-on version."
+priv const MAX_QUERY: u64 = 512
+priv const MAX_RESPONSE: u64 = 16_384
+
+@derive(Eq, Copy)
+pub enum Operation {
+    Decks
+    Open
+    Browse
+    Add
+    Today
+    History
+}
+
+priv fn query_error(text: str) -> str {
+    if text.len() > MAX_QUERY { return "Shorten your Anki search to 512 bytes." }
+    if std.text.trim(text).is_empty() { return "Enter a word, tag or Anki search expression." }
+    if plugin.sanitize_text(text, false) != text { return "Remove line breaks and hidden characters." }
+    ""
+}
+
+priv fn request(op: Operation, text: str) -> plugin.HttpRequest {
+    let (action, params) = match op {
+        .Decks => ("deckNames", "{}")
+        .Open => ("guiDeckOverview", "{\"name\":${std.json.encode<str>(text)}}")
+        .Browse => ("guiBrowse", "{\"query\":${std.json.encode<str>(text)}}")
+        // Supplying a note can overwrite a draft. Let Anki manage templates and fields.
+        .Add => ("guiAddCards", "{}")
+        .Today => ("getNumCardsReviewedToday", "{}")
+        .History => ("getNumCardsReviewedByDay", "{}")
+    }
+    let json = "{\"version\":6,\"action\":\"$action\",\"params\":$params}"
+    plugin.HttpRequest {
+        method: "POST",
+        url: ENDPOINT,
+        headers: [plugin.Header { name: "Content-Type", value: "application/json" }],
+        body: std.bytes.of_str(json),
+        // A broad browser search can return every card id. Stop at the guest limit.
+        sink: .Stream,
+        timeout_ms: 6_000,
+    }
+}
+
+priv fn numeric(v: std.json.Value) -> Option<u64> {
+    let std.json.Value.Number { value } = v else { return .None }
+    let n = (try std.text.parse_u64(value.text)).ok() ?? return .None
+    if n > std.i64.MAX.to_u64() { .None } else { .Some(n) }
+}
+
+priv fn overflow_message(op: Operation) -> str {
+    match op {
+        .Browse => "Check Anki’s browser. Try a narrower search for fewer matches."
+        .History => "Large review history. See Statistics in Anki for details."
+        _ => "Response too large. Use Anki to view this collection."
+    }
+}
+
+priv fn decoded(op: Operation, response: plugin.HttpResponse) -> Result<std.json.Value, str> {
+    if response.status == 401 || response.status == 403 { return .Err(DENIED) }
+    if response.status != 200 { return .Err(OFFLINE) }
+    if response.body.len() > MAX_RESPONSE { return .Err(overflow_message(op)) }
+    let root = (try std.json.decode_value_bytes(response.body, 6)).ok() ?? return .Err(INVALID)
+    let error = (try root.get("error")).ok() ?? return .Err(INVALID)
+    if error is std.json.Value.Str { value } {
+        let reason = std.text.lower(value)
+        if reason.contains("api key") || reason.contains("apikey") || reason.contains("permission") || reason.contains("access denied") {
+            return .Err(DENIED)
+        }
+        if op is .Browse { return .Err("Check your Anki search and try again.") }
+        return .Err("Anki could not complete the request. Check the active profile.")
+    }
+    if !(error is std.json.Value.Null) { return .Err(INVALID) }
+    let result = (try root.get("result")).ok() ?? return .Err(INVALID)
+    .Ok(move result)
+}
+
+priv fn decks(v: std.json.Value) -> Result<Vec<str>, str> {
+    let std.json.Value.List { items } = v else { return .Err(INVALID) }
+    if items.len() > 512 { return .Err("More than 512 decks. Browse your collection in Anki.") }
+    let names: Vec<str> = Vec.with_capacity<str>(items.len())
+    for i: u64 in 0..items.len() {
+        let std.json.Value.Str { value } = items[i] else { return .Err(INVALID) }
+        if !query_error(value).is_empty() { return .Err("Unsupported deck name. Open the deck in Anki.") }
+        names.push(value.clone())
+    }
+    .Ok(move names)
+}
+
+priv fn gui_success(op: Operation, v: std.json.Value) -> bool {
+    match op {
+        .Open => v is std.json.Value.Bool { value } && value
+        // Unsaved notes may have id zero.
+        .Add => numeric(v) is .Some
+        .Browse => {
+            let std.json.Value.List { items } = v else { return false }
+            for i: u64 in 0..items.len() {
+                if (numeric(items[i]) ?? 0) == 0 { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+/// The review endpoint returns newest first. Never render arbitrary strings as Markdown.
+priv fn review_days(v: std.json.Value) -> Result<str, str> {
+    let std.json.Value.List { items } = v else { return .Err(INVALID) }
+    if items.len() == 0 { return .Ok("No review history yet.") }
+    let out = "## Recent study days\n"
+    for i: u64 in 0..std.num.min(items.len(), 7) {
+        let std.json.Value.List { items: pair } = items[i] else { return .Err(INVALID) }
+        if pair.len() != 2 { return .Err(INVALID) }
+        let std.json.Value.Str { value: day } = pair[0] else { return .Err(INVALID) }
+        if day.len() != 10 { return .Err(INVALID) }
+        for k: u64 in 0..day.len() {
+            if k == 4 || k == 7 {
+                if day.byte(k) != '-' { return .Err(INVALID) }
+            } else if !std.text.is_ascii_digit(day.byte(k)) { return .Err(INVALID) }
+        }
+        if day[5..7] == "00" || day[5..7] > "12" || day[8..10] == "00" || day[8..10] > "31" {
+            return .Err(INVALID)
+        }
+        let n = numeric(pair[1]) ?? return .Err(INVALID)
+        out.push("\n$day    $n")
+    }
+    .Ok(move out)
+}

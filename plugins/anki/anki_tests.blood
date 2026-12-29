@@ -1,0 +1,170 @@
+namespace anki
+
+priv fn fixture(text: str) -> plugin.HttpResponse {
+    plugin.HttpResponse { status: 200, body: std.bytes.of_str(text) }
+}
+
+priv fn json(text: str) -> std.json.Value {
+    (try std.json.decode<std.json.Value>(text)).ok() ?? std.json.Value.Null
+}
+
+priv layer MockHttp: plugin.Http {
+    fn send(req: plugin.HttpRequest) -> plugin.ReqId fails { plugin.Error } {
+        assert req.url == "http://127.0.0.1:8765/" && req.method == "POST"
+        assert req.sink is .Stream && req.secret_key.is_empty() && req.secret_header.is_empty()
+        plugin.ReqId { raw: 42 }
+    }
+    fn cancel(id: plugin.ReqId) { assert id.raw == 42 }
+}
+
+priv layer MockShell: plugin.Shell {
+    fn open(_url: str) fails { plugin.Error } { assert false }
+    fn close() {}
+}
+
+priv fn launch(name: str) -> plugin.Event {
+    .Launch { trigger: .Command { name: name.clone(), arg: "ignore" }, now_ms: 0, selection: .None }
+}
+
+test "AnkiConnect actions are fixed and special characters stay inside one JSON string" {
+    let input = "a\\b \"},\"action\":\"deleteNotes\", \"name\":\"文\""
+    for (op, action, field) in [(Operation.Open, "guiDeckOverview", "name"), (Operation.Browse, "guiBrowse", "query")] {
+        let req = request(op, input)
+        let .Ok(root) = try std.json.decode_value_bytes(req.body, 8) else { assert false; return }
+        assert (try root.get("action")) is .Ok(std.json.Value.Str { value }) && value == action
+        let .Ok(params) = try root.get("params") else { assert false; return }
+        assert (try params.get(field)) is .Ok(std.json.Value.Str { value }) && value == input
+        assert (try root.get("version")) is .Ok(v) && numeric(v) == .Some(6)
+    }
+    let body = std.bytes.to_str(request(.Add, input).body) ?? ""
+    assert body == "{\"version\":6,\"action\":\"guiAddCards\",\"params\":{}}"
+    assert !query_error("  ").is_empty()
+    assert !query_error("x\nx").is_empty()
+    assert !query_error("x\u{202e}").is_empty()
+    assert query_error("tag:verb deck:日本語").is_empty()
+}
+
+test "AnkiConnect errors, HTML and oversized replies never reach the result view" {
+    let denied = fixture("{\"error\":\"invalid api key\",\"result\":null}")
+    assert decoded(.Decks, denied) is .Err(message) && message == DENIED
+    let err = fixture("{\"error\":\"<div>private</div>\",\"result\":[]}")
+    assert decoded(.Decks, err) is .Err(message) && !message.contains("private")
+    assert decoded(.Decks, fixture("{\"result\":[]}")) is .Err
+    assert decoded(.Decks, fixture("<html>bad</html>")) is .Err
+    assert decoded(.Decks, plugin.HttpResponse { status: 401 }) is .Err
+    let large = ""
+    for _ in 0..(MAX_RESPONSE + 1) { large.push("x") }
+    assert decoded(.Browse, fixture(large)) is .Err(message) && message.contains("narrower")
+    assert decks(json("[\"A\",true]")) is .Err
+    assert decks(json("[\"A\\nB\"]")) is .Err
+}
+
+test "deck filtering and pagination only accept visible rows" {
+    let s = State { names: ["Vokabeln", "Kunst::Bilder", "History"], query: "bild" }
+    filter_decks(mut s)
+    assert chosen_deck(s, "deck-1") == .Some("Kunst::Bilder")
+    assert chosen_deck(s, "deck-0") is .None
+    assert chosen_deck(s, "Kunst::Bilder") is .None
+    s.query = ""
+    for i: u64 in 0..PAGE_SIZE { s.names.push("Deck $i") }
+    filter_decks(mut s)
+    assert chosen_deck(s, "deck-10") is .None
+    provide { MockHttp, MockShell } {
+        on(mut s, .Action { id: "next", item_id: "more" })
+        assert chosen_deck(s, "deck-10") is .Some
+        assert chosen_deck(s, "deck-0") is .None
+        on(mut s, .Action { id: "previous", item_id: "previous" })
+        assert s.offset == 0 && s.pending is .None
+    }
+}
+
+test "opening forms, edits, refresh and stale replies never run a GUI action" {
+    provide { MockHttp, MockShell } {
+        let s = State {}
+        on(mut s, launch("addcard"))
+        on(mut s, .Refresh { reason: .User })
+        assert s.op is .Add && s.pending is .None
+        on(mut s, .Action { id: "add", item_id: "" })
+        assert s.pending is .Some
+        let b = State {}
+        on(mut b, launch("browsecards"))
+        on(mut b, .FieldChange { id: "query", value: .Text("is:due") })
+        on(mut b, .Refresh { reason: .User })
+        assert b.query == "is:due" && b.pending is .None
+        on(mut b, .Submit { fields: [plugin.FieldEntry { id: "query", value: .Text("   ") }] })
+        assert !b.error.is_empty() && b.pending is .None
+        on(mut b, .Submit { fields: [plugin.FieldEntry { id: "query", value: .Text("tag:new") }] })
+        assert b.pending is .Some && b.error.is_empty()
+        assert draw(b) is .Detail(wait) && wait.loading
+        on(mut b, .FieldChange { id: "query", value: .Text("stale") })
+        assert b.query == "tag:new"
+        on(mut b, .HttpDone { id: plugin.ReqId { raw: 41 }, result: .Ok(fixture("bad")) })
+        assert b.pending is .Some && b.error.is_empty()
+        on(mut b, .HttpDone { id: plugin.ReqId { raw: 42 }, result: .Err(plugin.Error { kind: .Network }) })
+        assert b.pending is .None && b.error == OFFLINE && b.query == "tag:new"
+    }
+}
+
+test "only strictly valid results close the launcher" {
+    assert gui_success(.Browse, json("[1,1700000000000]"))
+    assert gui_success(.Browse, json("[]"))
+    assert !gui_success(.Browse, json("[0]"))
+    assert !gui_success(.Browse, json("[1,-1]"))
+    assert !gui_success(.Browse, json("[9223372036854775808]"))
+    assert !gui_success(.Browse, json("[\"<img>\"]"))
+    assert !gui_success(.Add, json("null"))
+    assert gui_success(.Add, json("0"))
+    assert !gui_success(.Open, json("false"))
+    assert gui_success(.Open, json("true"))
+}
+
+test "stats display dates and counts only, without accepting markup" {
+    let ok = review_days(json("[[\"2026-01-31\",18],[\"2026-01-18\",9]]"))
+    assert ok is .Ok(days) && days.contains("2026-01-31    18")
+    assert review_days(json("[[\"<b>hello!!\",3]]")) is .Err
+    assert review_days(json("[[\"2026-15-72\",3]]")) is .Err
+    assert review_days(json("[[\"2026-01-31\",\"<em>3\"]]")) is .Err
+    assert review_days(json("[]")) is .Ok
+}
+
+test "streamed deck requests ignore stale data and discard partial replies before retry" {
+    provide { MockHttp, MockShell } {
+        let s = State {}
+        on(mut s, launch("decks"))
+        let id = plugin.ReqId { raw: 42 }
+        on(mut s, .Chunk { id: plugin.ReqId { raw: 1 }, bytes: [0xffu8] })
+        assert s.response.is_empty()
+        on(mut s, .Chunk { id, bytes: std.bytes.of_str("{\"result\":[\"Demo") })
+        on(mut s, .Chunk { id, bytes: std.bytes.of_str("::History\"],\"error\":null}") })
+        on(mut s, .HttpDone { id, result: .Ok(plugin.HttpResponse { status: 200, streamed: true }) })
+        assert s.pending is .None && s.response.is_empty() && s.names == ["Demo::History"]
+        on(mut s, .Refresh { reason: .User })
+        on(mut s, .Chunk { id, bytes: [1u8] })
+        let chunk = Vec.with_capacity<u8>(MAX_RESPONSE)
+        for _ in 0..MAX_RESPONSE { chunk.push(2) }
+        on(mut s, .Chunk { id, bytes: move chunk })
+        assert s.pending is .None && s.response.is_empty() && s.error == overflow_message(.Decks)
+        on(mut s, .HttpDone { id, result: .Ok(fixture("{\"result\":[],\"error\":null}")) })
+        assert s.names == ["Demo::History"] && !s.error.is_empty()
+        on(mut s, .Action { id: "open", item_id: "deck-0" })
+        assert s.pending is .None
+        on(mut s, .Refresh { reason: .User })
+        assert s.pending == .Some(id) && s.error.is_empty()
+    }
+}
+
+test "review stats survive unavailable history and refresh never sends a GUI request" {
+    provide { MockHttp, MockShell } {
+        let s = State {}
+        let id = plugin.ReqId { raw: 42 }
+        on(mut s, launch("viewstats"))
+        assert s.op is .Today
+        on(mut s, .HttpDone { id, result: .Ok(fixture("{\"result\":18,\"error\":null}")) })
+        on(mut s, .Action { id: "history", item_id: "" })
+        assert s.op is .History
+        on(mut s, .HttpDone { id, result: .Err(plugin.Error { kind: .Network }) })
+        assert draw(s) is .Detail(d) && d.markdown.contains("18 reviews today") && d.markdown.contains(OFFLINE)
+        on(mut s, .Refresh { reason: .User })
+        assert s.op is .Today && s.pending == .Some(id)
+    }
+}

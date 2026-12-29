@@ -1,0 +1,222 @@
+/// Interactive, local-only access to Anki. No collection changes or automatic GUI calls.
+namespace anki
+
+priv const PAGE_SIZE: u64 = 10
+
+pub struct State {
+    pub op: Operation = .Decks
+    pub pending: Option<plugin.ReqId> = .None
+    pub response: Vec<u8> = []
+    pub error: str = ""
+    pub query: str = ""
+    pub names: Vec<str> = []
+    pub matches: Vec<u64> = []
+    pub offset: u64 = 0
+    pub today: Option<u64> = .None
+    pub days: str = ""
+}
+
+priv fn fetch(mut s: State, op: Operation, text: str) needs { plugin.Http } {
+    if s.pending is .Some { return }
+    s.op = op
+    s.response.clear()
+    s.error = ""
+    match try plugin.Http.send(request(op, text)) {
+        .Ok(id) => s.pending = .Some(id)
+        .Err(e) => s.error = if e.kind is .Denied { DENIED } else { OFFLINE }
+    }
+}
+
+priv fn filter_decks(mut s: State) {
+    s.offset = 0
+    s.matches.clear()
+    let q = std.text.lower(std.text.trim(s.query))
+    if q.len() > MAX_QUERY { return }
+    for i: u64 in 0..s.names.len() {
+        if q.is_empty() || std.text.lower(s.names[i]).contains(q) { s.matches.push(i) }
+    }
+}
+
+/// Item ids are private row indexes. Never turn an arbitrary action id into a deck name.
+priv fn chosen_deck(s: State, id: str) -> Option<str> {
+    for row: u64 in s.offset..std.num.min(s.offset + PAGE_SIZE, s.matches.len()) {
+        let index = s.matches[row]
+        if id == "deck-$index" { return .Some(s.names[index].clone()) }
+    }
+    .None
+}
+
+priv fn receive(mut s: State, response: plugin.HttpResponse) needs { plugin.Shell } {
+    let v = match decoded(s.op, response) {
+        .Ok(value) => move value
+        .Err(message) => { s.error = message; return }
+    }
+    match s.op {
+        .Decks => match decks(v) {
+            .Ok(names) => {
+                s.names = move names
+                filter_decks(mut s)
+            }
+            .Err(message) => s.error = message
+        }
+        .Today => {
+            s.today = numeric(v)
+            if s.today is .None { s.error = INVALID }
+        }
+        .History => match review_days(v) {
+            .Ok(text) => s.days = move text
+            .Err(message) => s.error = message
+        }
+        .Open | .Browse | .Add => {
+            if gui_success(s.op, v) {
+                plugin.Shell.close()
+            } else if s.op is .Open && v is std.json.Value.Bool { .. } {
+                s.error = "Deck unavailable. Refresh the deck list."
+            } else {
+                s.error = INVALID
+            }
+        }
+    }
+}
+
+priv fn refresh(mut s: State) needs { plugin.Http } {
+    if s.pending is .Some { return }
+    if s.op is .Decks || s.op is .Open {
+        fetch(mut s, .Decks, "")
+    } else if s.op is .Today || s.op is .History {
+        s.days = ""
+        fetch(mut s, .Today, "")
+    }
+}
+
+priv fn action(mut s: State, id: str, item: str) needs { plugin.Http } {
+    if s.pending is .Some { return }
+    if id == "refresh" { refresh(mut s); return }
+    if s.op is .Add && id == "add" {
+        fetch(mut s, .Add, "")
+    } else if s.op is .Today && id == "history" && s.today is .Some {
+        fetch(mut s, .History, "")
+    } else if s.op is .Decks && s.error.is_empty() {
+        if id == "open" {
+            let name = chosen_deck(s, item) ?? return
+            fetch(mut s, .Open, name)
+        } else if id == "next" && s.offset + PAGE_SIZE < s.matches.len() {
+            s.offset += PAGE_SIZE
+        } else if id == "previous" && s.offset >= PAGE_SIZE {
+            s.offset -= PAGE_SIZE
+        }
+    }
+}
+
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Http, plugin.Shell } {
+    match ev {
+        .Launch { trigger: .Command { name, .. }, .. } => match name {
+            "decks" => fetch(mut s, .Decks, "")
+            "viewstats" => fetch(mut s, .Today, "")
+            "browsecards" => s.op = .Browse
+            "addcard" => s.op = .Add
+            _ => s.error = "Unknown Anki command."
+        }
+        .Query { text, composing } => if !composing && s.op is .Decks {
+            s.query = text.clone()
+            filter_decks(mut s)
+        },
+        .FieldChange { id, value: .Text(text) } => if s.op is .Browse && s.pending is .None && id == "query" {
+            s.query = text.clone()
+            s.error = ""
+        },
+        .Submit { fields } => if s.op is .Browse && s.pending is .None {
+            if fields.len() != 1 || fields[0].id != "query" { return }
+            let .Text(query) = fields[0].value else { return }
+            s.query = query.clone()
+            s.error = query_error(query)
+            if s.error.is_empty() { fetch(mut s, .Browse, std.text.trim(query)) }
+        },
+        .Action { id, item_id } => action(mut s, id, item_id),
+        .Refresh { reason: .User } => refresh(mut s),
+        .Chunk { id, bytes } => {
+            if s.pending != .Some(id) { return }
+            if bytes.len() > MAX_RESPONSE - s.response.len() {
+                plugin.Http.cancel(id)
+                s.pending = .None
+                s.response.clear()
+                s.error = overflow_message(s.op)
+                return
+            }
+            for byte in bytes { s.response.push(byte) }
+        }
+        .HttpDone { id, result } => {
+            if s.pending != .Some(id) { return }
+            s.pending = .None
+            let body = std.mem.take(mut s.response)
+            match result {
+                .Ok(resp) if resp.streamed => receive(mut s, plugin.HttpResponse { status: resp.status, body: move body }),
+                .Ok(response) => receive(mut s, response)
+                .Err(e) => s.error = if e.kind is .Denied { DENIED } else { OFFLINE }
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn deck_list(s: State) -> plugin.View {
+    let loading = s.pending is .Some
+    let rows: Vec<plugin.ListItem> = []
+    let actions: Vec<plugin.Action> = []
+    if !loading && s.error.is_empty() {
+        let stop = std.num.min(s.offset + PAGE_SIZE, s.matches.len())
+        for row: u64 in s.offset..stop {
+            let index = s.matches[row]
+            rows.push(plugin.item("deck-$index", s.names[index],
+                icon: "square.stack.3d.up", tint: "blue",
+                actions: [plugin.action("open", "Open Deck in Anki")]))
+        }
+        if stop < s.matches.len() {
+            rows.push(plugin.item("more", "More decks", icon: "chevron.right",
+                accessory: "$stop of ${s.matches.len()}",
+                actions: [plugin.action("next", "Next Page")]))
+        }
+        if s.offset > 0 {
+            rows.push(plugin.item("previous", "Previous decks", icon: "chevron.left",
+                actions: [plugin.action("previous", "Previous Page")]))
+        }
+    }
+    if !loading { actions.push(plugin.action("refresh", "Refresh Decks", icon: "arrow.clockwise")) }
+    let first: Option<str> = if rows.is_empty() { .None } else { .Some(rows[0].id.clone()) }
+    plugin.list(items: move rows, placeholder: "Filter Anki decks…", loading: loading, selected: first,
+        empty: .Some(plugin.empty("No matching decks", message: "Try another search or refresh.")),
+        error: s.error.clone(), actions: move actions)
+}
+
+pub fn draw(s: State) -> plugin.View {
+    let loading = s.pending is .Some
+    match s.op {
+        .Decks | .Open => deck_list(s)
+        .Browse if loading => plugin.detail("", title: "Opening Anki’s browser…", loading: true)
+        .Browse => plugin.form([.Text {
+            id: "query", label: "Anki search", placeholder: "is:due, tag:verbs or a word",
+            value: s.query.clone(), error: "",
+        }], title: "Browse Anki Cards", submit_label: "Open in Anki", error: s.error.clone())
+        .Add => plugin.detail(
+            "Choose the deck and note type in Anki. Fill in the card and save it there when ready.",
+            title: "Add Anki Card", loading: loading, error: s.error.clone(),
+            actions: if loading { [] } else { [plugin.action("add", "Open Add Cards in Anki")] })
+        .Today | .History => {
+            let actions: Vec<plugin.Action> = []
+            let text = ""
+            if s.today is .Some(n) {
+                let count = if n == 1 { "1 review" } else { "$n reviews" }
+                text = "# $count today\n\nAnki counts each answer, including repetitions."
+                if !s.days.is_empty() { text.push("\n\n${s.days}") }
+                if s.op is .History && !s.error.is_empty() { text.push("\n\n${s.error}") }
+                if !loading && s.op is .Today && s.error.is_empty() {
+                    actions.push(plugin.action("history", "Show Recent Study Days"))
+                }
+            }
+            if !loading { actions.push(plugin.action("refresh", "Refresh Stats", icon: "arrow.clockwise")) }
+            let error = if s.op is .History && s.today is .Some { "" } else { s.error.clone() }
+            plugin.detail(text, title: "Anki Review Stats", error: error,
+                loading: loading, actions: move actions)
+        }
+    }
+}
