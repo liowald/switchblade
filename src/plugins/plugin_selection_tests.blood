@@ -1,6 +1,18 @@
 /// Exercise the direct shortcut race using only synthetic context messages and mock hosts.
 namespace switchblade
 
+test "plugin local dates use the launch instant including daylight saving and reject invalid timestamps" {
+    provide { DttNewYorkClock } {
+        let summer = days_from_civil(2026, 7, 1) * DT_DAY_S
+        let winter = days_from_civil(2027, 1, 1) * DT_DAY_S
+        assert plugin_local_date((summer + 4 * 3600) * 1000 - 1) == "2026-06-30"
+        assert plugin_local_date((summer + 4 * 3600) * 1000) == "2026-07-01"
+        assert plugin_local_date((winter + 4 * 3600) * 1000) == "2026-12-31"
+        assert plugin_local_date((winter + 5 * 3600) * 1000) == "2027-01-01"
+        assert plugin_local_date(std.i64.MAX) == ""
+    }
+}
+
 priv fn prefill_fixture() -> LauncherState needs { TextMeasure } {
     let st = area_fixture("", false)
     st.platform = Platform.MacOS

@@ -16,6 +16,8 @@ pub struct HostRuntimeState {
     pub synthetic_catalog: bool = false
     pub dev_session: DevSessionRuntime = DevSessionRuntime {}
     pub ctl_sock: str = ""
+    /// A control-socket search result isn't a user gesture in the editor.
+    pub ctl_running_row: bool = false
     pub ctl_started: bool = false
     pub watching: bool = false
     pub idx_stale: bool = false
@@ -161,6 +163,9 @@ pub struct LiveWidgetsState {
     pub sysmon: SysMonState = SysMonState {}
     pub translator: TranslatorState = TranslatorState {}
     pub plugin: PluginState = PluginState {}
+    pub plugin_edit: PluginEdit = PluginEdit {}
+    /// Linux metadata token. A pending or late probe never authorizes a capture.
+    pub plugin_anchor: u64 = 0
     pub plugin_root: PluginRootState = PluginRootState {}
     pub stocks: StockState = StockState.new()
     pub price: PriceState = PriceState {}

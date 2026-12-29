@@ -129,13 +129,17 @@ SbHttpHopResult sb_http_run_hop(SbHttpJob *j, const char *resolve_arg, uint64_t 
     if (is_stream || stop_head) {
         argv[ac++] = (char *)"--no-buffer";
     }
-    if (public_only) {
+    // A proxy inherited by the launcher must never see a local model's
+    // request body. Match the parsed host on each hop, not the URL prefix.
+    SbHttpOrigin origin;
+    bool loopback = sb_http_parse_origin(j->url, &origin) && strcmp(origin.host, "127.0.0.1") == 0;
+    if (public_only || loopback) {
         argv[ac++] = (char *)"--noproxy";
         argv[ac++] = (char *)"*";
-        if (resolve_arg && resolve_arg[0]) {
-            argv[ac++] = (char *)"--resolve";
-            argv[ac++] = (char *)resolve_arg;
-        }
+    }
+    if (public_only && resolve_arg && resolve_arg[0]) {
+        argv[ac++] = (char *)"--resolve";
+        argv[ac++] = (char *)resolve_arg;
     }
     if (is_head) {
         argv[ac++] = (char *)"--head";

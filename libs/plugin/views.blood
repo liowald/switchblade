@@ -4,6 +4,7 @@ namespace plugin
 /// Optional fields for `plugin.action`.
 pub struct ActionOptions {
     pub icon: str = ""
+    pub edit_selection: bool = false
     pub shortcut: str = ""
     pub destructive: bool = false
     pub confirm: str = ""
@@ -17,6 +18,7 @@ pub fn action(id: str, title: str, options: ActionOptions = ActionOptions {}) ->
         icon: options.icon.clone(),
         shortcut: options.shortcut.clone(),
         destructive: options.destructive,
+        edit_selection: options.edit_selection,
         confirm: options.confirm.clone(),
     }
 }
@@ -168,6 +170,7 @@ pub fn grid(options: GridOptions = GridOptions {}) -> View {
 /// Optional fields for `plugin.detail`.
 pub struct DetailOptions {
     pub title: str = ""
+    pub selection_result: bool = false
     pub loading: bool = false
     pub error: str = ""
     pub metadata: Vec<MetaRow> = []
@@ -183,6 +186,7 @@ pub fn detail(markdown: str, options: DetailOptions = DetailOptions {}) -> View 
         loading: options.loading,
         error: options.error.clone(),
         markdown: markdown.clone(),
+        selection_result: options.selection_result,
         metadata: options.metadata.clone(),
         pin_bottom: options.pin_bottom,
         can_go_back: options.can_go_back,

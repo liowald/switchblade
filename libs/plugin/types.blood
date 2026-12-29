@@ -90,6 +90,8 @@ pub struct Grants {
     pub selection: bool = false
     /// Optional TextArea to prefill when a desktop selection arrives after launch.
     pub selection_field: str = ""
+    /// Named foreground commands eligible for one verified in-place edit.
+    pub selection_edits: Vec<str> = []
     pub sensitive: bool = false
     pub memory_mb: u32 = 16
 }
@@ -121,6 +123,8 @@ pub struct Env {
     pub theme: Theme = .Dark
     pub locale: str = "en-US"
     pub tz: str = "UTC"
+    /// Local calendar day at launch (YYYY-MM-DD), empty if the host cannot resolve it.
+    pub local_date: str = ""
     pub rtl: bool = false
     pub reduced_motion: bool = false
     pub high_contrast: bool = false
@@ -162,6 +166,8 @@ pub struct InitContext {
     pub plugin: Info
     pub settings: Vec<SettingEntry> = []
     pub selection: Option<str> = .None
+    /// True only for a fresh, user-initiated selection edit. A prefill is never a submission.
+    pub edit_selection: bool = false
     pub env: Env = Env {}
     pub now_ms: i64 = 0
     pub mono_ms: u64 = 0
@@ -288,6 +294,8 @@ pub fn event_is_user_gesture(event: Event) -> bool {
 pub struct Action {
     pub id: str
     pub title: str
+    /// Run the declared edit command named by this list item on user activation.
+    pub edit_selection: bool = false
     pub icon: str = ""
     pub shortcut: str = ""
     pub destructive: bool = false
@@ -378,6 +386,8 @@ pub struct DetailView {
     pub loading: bool = false
     pub error: str = ""
     pub markdown: str = ""
+    /// Complete output of an authorized edit, never an independent request to paste.
+    pub selection_result: bool = false
     pub metadata: Vec<MetaRow> = []
     pub pin_bottom: bool = false
     pub can_go_back: bool = false

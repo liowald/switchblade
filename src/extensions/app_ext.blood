@@ -213,7 +213,7 @@ priv fn app_run_ext_cmd(
         let cmd = ext_at(st.catalog.exts, id)
         if cmd.has_arg && (force_stage_arg || !cmd.arg_optional) {
             app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd })
-        } else {
+        } else if force_stage_arg || !app_plugin_begin_edit(mut st, host, cmd, now_ns) {
             app_launch_ext_cmd(mut st, mut vs, host, cmd, "", now_ns)
         }
     }

@@ -298,7 +298,9 @@ priv fn dispatch_host_call(
             .Ok
         },
         .LogWrite { level, message } => {
-            inst.logs.push(level, message, turn.now_ms)
+            // Sensitive guests can see notes or selected text. Never retain a
+            // diagnostic in memory that the embedding host could flush to disk.
+            if !inst.grants.sensitive { inst.logs.push(level, message, turn.now_ms) }
             .Ok
         },
         .SecretGet { key } => {

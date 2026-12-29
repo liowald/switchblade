@@ -1,6 +1,7 @@
 // clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework ApplicationServices \
 //   tests/ax_selection_mac.m -o .build/test-ax && .build/test-ax
 #import "../libs/switchblade_host/mac/ax_selection.h"
+#import "../libs/switchblade_host/mac/ax_replace.h"
 #include <assert.h>
 #include <unistd.h>
 
@@ -471,8 +472,113 @@ static void grid_range_selection_checks(void) {
     puts("AX non-settable grid-cell range selection: PASS");
 }
 
+// Exercise the same gate and setter contract as the worker, including the
+// exact UTF-16 readback span. These fake applications never send AX messages.
+static void replacement_case(NSString *scenario, AxReplaceResult expected, unsigned expectedWrites) {
+    NSString *answer = @"the 🦊";
+    id range = range_at(4, 3);
+    NSDictionary *field = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w", @"AXFocused": @YES,
+                            @"AXSelectedTextRange": range, @"AXSelectedText": @"teh"};
+    NSMutableDictionary *tree = [@{
+        @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"editor"},
+        @"w": @{}, @"editor": field, @"other": field,
+    } mutableCopy];
+    SBAXSelection *pin = capture(tree, nil, AxReady, false, nil);
+    assert(ax_replace_source(pin, (const uint8_t *)"teh", 3));
+    pin.rangeMismatch = true;
+    assert(!ax_replace_source(pin, (const uint8_t *)"teh", 3));
+    pin.rangeMismatch = false;
+    assert(!ax_replace_source(pin, (const uint8_t *)"the", 3));
+    assert(!ax_replace_source(pin, (const uint8_t *)"te", 2));
+    __block unsigned writes = 0, readbacks = 0;
+    __block bool valid = true;
+    __block AxReplaceTicket ticket = {0};
+    assert(ax_replace_reserve(&ticket, 42, 8));
+    assert(!ax_replace_reserve(&ticket, 42, 8));
+    assert(!ax_replace_reserve(&ticket, 42, 9));
+    assert(ax_replace_poll(ticket, 42, 8) == AxReplacePending);
+    assert(ax_replace_poll(ticket, 43, 8) == AxReplaceRefused);
+    assert(!ax_replace_claim(&ticket, 42, 7));
+    assert(!ax_replace_cancel(&ticket, 42, 7));
+    AxRead read = ^AXError(id node, CFStringRef attr, id param, id *value) {
+        assert([node isEqual:@"editor"]);
+        *value = nil;
+        NSString *key = (__bridge NSString *)attr;
+        if ([key isEqual:@"AXStringForRange"]) {
+            assert(writes == 1 && ++readbacks == 1);
+            assert(ax_equal(param, range_at(4, answer.length)));
+            *value = [scenario isEqual:@"ignored"] ? @"wrong" : answer;
+            return kAXErrorSuccess;
+        }
+        assert(!param && ![key isEqual:@"AXValue"]);
+        if ([key isEqual:@"AXSelectedTextRange"]) {
+            assert(writes == 1);
+            *value = [scenario isEqual:@"moved-after"] ? range_at(0, 0) : range_at(4 + answer.length, 0);
+        } else if ([key isEqual:@"AXSubrole"] && [scenario isEqual:@"secure"]) {
+            *value = @"AXSecureTextField";
+        } else if ([key isEqual:@"AXFocused"] && [scenario isEqual:@"blur"]) {
+            *value = @NO;
+        } else {
+            *value = field[key];
+        }
+        return *value ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
+    };
+    AxReplaceResult result = ax_replace_once(pin, answer, read, ^bool{ return valid; }, ^bool(id editor) {
+        assert([editor isEqual:@"editor"]);
+        return ![scenario isEqual:@"read-only"];
+    }, ^SBAXSelection *(void) {
+        if ([scenario isEqual:@"window"]) {
+            tree[@"app"] = @{@"AXFocusedWindow": @"new", @"AXFocusedUIElement": @"editor"};
+            tree[@"editor"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"new",
+                                @"AXSelectedTextRange": range, @"AXSelectedText": @"teh"};
+        } else if ([scenario isEqual:@"editor"]) {
+            tree[@"app"] = @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"other"};
+        } else if ([scenario isEqual:@"range"] || [scenario isEqual:@"content"]) {
+            tree[@"editor"] = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w",
+                                @"AXSelectedTextRange": [scenario isEqual:@"range"] ? range_at(5, 3) : range,
+                                @"AXSelectedText": [scenario isEqual:@"content"] ? @"zzz" : @"teh"};
+        }
+        if ([scenario isEqual:@"revoked"]) valid = false;
+        if ([scenario isEqual:@"cancelled"]) assert(ax_replace_cancel(&ticket, 42, 8));
+        return capture(tree, nil, AxReady, false, nil);
+    }, ^bool{
+        return ax_replace_claim(&ticket, 42, 8);
+    }, ^AXError(id node, CFStringRef attr, NSString *text) {
+        assert(++writes == 1 && [node isEqual:@"editor"] && [text isEqual:answer]);
+        assert(CFEqual(attr, kAXSelectedTextAttribute));
+        assert(ax_replace_poll(ticket, 42, 8) == AxReplacePending);
+        assert(!ax_replace_claim(&ticket, 42, 8) && !ax_replace_cancel(&ticket, 42, 8));
+        if ([scenario isEqual:@"timeout"]) return kAXErrorCannotComplete;
+        if ([scenario isEqual:@"revoked-after"]) valid = false;
+        return kAXErrorSuccess;
+    });
+    assert(writes == expectedWrites && result == expected);
+    assert(readbacks == ([scenario isEqual:@"success"] || [scenario isEqual:@"ignored"]));
+    assert(ax_replace_finish(&ticket, 42, 8, result) == ![scenario isEqual:@"cancelled"]);
+    assert(!ax_replace_finish(&ticket, 42, 8, AxReplaceVerified));
+    assert(!ax_replace_reserve(&ticket, 42, 8) && !ax_replace_claim(&ticket, 42, 8));
+    assert(ax_replace_poll(ticket, 42, 8) == expected && ax_replace_poll(ticket, 42, 8) == expected);
+    assert(ax_replace_reserve(&ticket, 42, 9));
+    assert(!ax_replace_finish(&ticket, 42, 8, AxReplaceVerified));
+    assert(ax_replace_poll(ticket, 42, 9) == AxReplacePending);
+}
+
+static void replacement_fixtures(void) {
+    assert(ax_replace_terminal(@"com.superlogical.rex", @"Example"));
+    assert(ax_replace_terminal(@"com.apple.Terminal", @"Example"));
+    assert(ax_replace_terminal(@"com.mitchellh.ghostty.debug", @"Example"));
+    assert(!ax_replace_terminal(@"com.apple.TextEdit", @"TextEdit"));
+    for (NSString *s in @[@"window", @"editor", @"range", @"content", @"revoked", @"cancelled",
+                          @"read-only", @"secure", @"blur"]) replacement_case(s, AxReplaceRefused, 0);
+    for (NSString *s in @[@"timeout", @"ignored", @"moved-after", @"revoked-after"])
+        replacement_case(s, AxReplaceUncertain, 1);
+    replacement_case(@"success", AxReplaceVerified, 1);
+    puts("AX replacement fixtures: PASS");
+}
+
 int main(void) {
     @autoreleasepool {
+        replacement_fixtures();
         focus_recovery();
         activation_checks();
         readonly_selection_checks();

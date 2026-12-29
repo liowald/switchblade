@@ -68,6 +68,8 @@ pub struct PluginState {
 pub struct PluginLaunchMeta {
     pub slug: str
     pub title: str
+    /// A fresh capture, or an explicitly empty manual form. Never reuse a stored context.
+    pub edit_input: Option<str> = .None
     pub version: str = ""
     pub command: str = ""
     pub wasm_path: str = ""

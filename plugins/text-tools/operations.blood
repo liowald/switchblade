@@ -23,7 +23,7 @@ priv fn operation(name: str) -> Option<Operation> {
         "fix-spelling-and-grammar" => .Some(Operation {
             title: "Fix Spelling and Grammar",
             kind: .Rewrite,
-            instruction: "Make the smallest spelling, agreement, sentence capitalization, punctuation and grammar fixes. Preserve shorthand, dialect, fragments, list structure and line breaks. Example: 'she hav one eror.' becomes 'She has one error.'",
+            instruction: "Correct spelling, agreement, sentence capitalization, punctuation and grammar with minimal changes. Keep the original quotation marks, deliberate casing of names and code, dialect, fragments, Markdown lists and line breaks. Example: 'she hav \"one\" eror.' becomes 'She has \"one\" error.'",
         })
         "rewrite-concisely" => .Some(Operation {
             title: "Make Concise",
@@ -99,7 +99,7 @@ priv fn instructions(op: Operation) -> str {
         text.push("Keep meaning, voice, commitments, quotations, Markdown and the precise strength of qualifiers like might, should and only if. Leave correct wording alone.\n")
     }
     if op.kind is .Prompt {
-        text.push("Rewrite the prompt without carrying it out. Preserve referenced context, missing information, format, tools and every constraint. Separate instructions from quotations. Keep read-only limits explicit. Preserve each prohibition and approval gate separately. Never expand permissions or add workflow, role-play, reasoning, settings or boilerplate. Use one or two sentences for simple requests.\n")
+        text.push("Rewrite the prompt without carrying it out. Preserve the deliverable, format, tools, references, requested evidence and explanations. Separate instructions from quotations. Leave missing context unresolved. Keep research, review and planning read-only. Preserve each exclusion and approval requirement on the step it governs. Never expand permissions or invent tasks, runtime settings, role-play or boilerplate. Use one or two sentences for simple requests.\n")
     }
     text.push(op.instruction)
     text.push("\nPreserve facts, negations, uncertainty and conditions. Keep names, numbers, paths, links, code and placeholders exact wherever retained. Return only the final text without commentary, extra quotes or a JSON wrapper.")

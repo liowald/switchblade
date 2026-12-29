@@ -1,11 +1,22 @@
 # Notes
 
+Type **notes** or **Raycast Notes** to find **Search Notes**. Type **note**
+or **Create Note** to find **New Note**. Both run inside Switchblade.
+
+**Create Daily Note** reopens today’s note for editing. On the first visit
+it starts a dated draft. Nothing is saved until you press Return. Changing
+the title keeps the date link. An archived daily note opens with **Restore
+Note** available. If the launcher cannot supply the local date, enter it as
+`YYYY-MM-DD`.
+
 **New Note** opens a blank editor. The first nonempty line becomes the title.
 Use Shift + Return for a new line and Return to save. Esc asks before
 discarding an edited draft. Save before closing the launcher or reloading
 the plugin.
 
 **Search Notes** matches text anywhere in the note, newest edits first.
+The list displays simple Markdown headings and bold titles without their
+formatting marks. Editing and copying preserve the original Markdown.
 Return opens a note, then Return edits it. Use **Actions** to copy,
 archive or restore notes. Choose **Show Archive** to search archived notes.
 Use **Older Notes** for the next page and Esc for the previous page.

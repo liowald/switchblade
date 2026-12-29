@@ -16,12 +16,22 @@ sensitive = true
 [[commands]]
 name = "notes"
 title = "Search Notes"
+keyword = "notes"
 mode = "view"
-keywords = ["notes", "find", "archive", "memo"]
+keywords = ["Raycast Notes", "find", "archive", "memo"]
 
 [[commands]]
 name = "new-note"
 title = "New Note"
+keyword = "note"
 icon = "square.and.pencil"
 mode = "view"
-keywords = ["notes", "write", "capture", "memo"]
+keywords = ["Create Note", "notes", "write", "capture", "memo"]
+
+[[commands]]
+name = "daily-note"
+title = "Create Daily Note"
+subtitle = "Open or start today’s note"
+icon = "calendar"
+mode = "view"
+keywords = ["daily note", "today", "journal", "diary"]

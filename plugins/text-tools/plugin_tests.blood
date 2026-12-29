@@ -2,11 +2,13 @@
 namespace text_tools
 
 priv fn fixture(name: str, text: str) -> State {
-    init(plugin.InitContext {
-        trigger: .Command { name: name.clone(), arg: "ignored command argument" },
-        plugin: plugin.Info { slug: "text-tools", version: "0.1.0" },
-        selection: .Some(text.clone()),
-    })
+    provide { Offline } {
+        init(plugin.InitContext {
+            trigger: .Command { name: name.clone(), arg: "ignored command argument" },
+            plugin: plugin.Info { slug: "text-tools", version: "0.1.0" },
+            selection: .Some(text.clone()),
+        })
+    }
 }
 
 priv fn response(body: str) -> plugin.HttpResponse {
@@ -110,6 +112,78 @@ test "only the matching live request may display an answer" {
         submit(mut st, fields)
         complete(mut st, id, .Ok(success("fresh")))
         assert st.stage is .Answer(text) && text == "fresh"
+    }
+}
+
+priv fn direct_fixture(command: str, text: str) -> State needs { plugin.Http } {
+    init(plugin.InitContext {
+        trigger: .Command { name: command.clone(), arg: "" },
+        plugin: plugin.Info { slug: "text-tools", version: "0.1.0" },
+        selection: .Some(text.clone()),
+        edit_selection: true,
+    })
+}
+
+test "only the ten named edits submit a direct selection, including multiline input" {
+    provide { Offline } {
+        let text = "This is a long sentence with a small spelling eror.\nKeep this line."
+        for name in [
+            "fix-spelling-and-grammar", "rewrite-concisely", "improve-clarity", "friendly-but-direct",
+            "summarize-to-bullets", "extract-action-items", "clean-up-notes", "optimize-prompt",
+            "optimize-opus-5-5-prompt", "optimize-fable-5-2-prompt",
+        ] {
+            let st = direct_fixture(name, text)
+            let .Waiting(id) = st.stage else { assert false; return }
+            let answer = text.replace("eror", "error")
+            complete(mut st, id, .Ok(success(answer)))
+            assert draw(st) is .Detail(d) && d.selection_result && d.markdown == answer
+        }
+        for name in ["ask", "translate-en", "translate-de", "tools", "unknown"] {
+            let other = direct_fixture(name, text)
+            assert !other.direct && other.stage is .Editing
+        }
+    }
+}
+
+test "a prefill, changed launch, incomplete reply or cancelled edit can never authorize a write" {
+    provide { Offline, NoClipboard, Quiet } {
+        let name = "fix-spelling-and-grammar"
+        let manual = fixture(name, "foo")
+        let replay = plugin.Event.Launch { trigger: .Command { name: name.clone(), arg: "" }, selection: .Some("other"), now_ms: 10 }
+        on(mut manual, replay)
+        assert manual.stage is .Editing && !manual.direct
+        let injected = init(plugin.InitContext {
+            trigger: .Command { name: name.clone(), arg: "other" },
+            plugin: plugin.Info { slug: "text-tools", version: "0.1.0" },
+            selection: .Some("foo"), edit_selection: true,
+        })
+        assert injected.stage is .Editing && !injected.direct
+        for input in ["", "  ", "a\rb"] {
+            let st = direct_fixture(name, input)
+            on(mut st, replay)
+            assert st.stage is .Editing && !st.direct
+        }
+        for cancel in [true, false] {
+            let st = direct_fixture(name, "foo")
+            let .Waiting(id) = st.stage else { assert false; return }
+            if cancel { edit(mut st) }
+            complete(mut st, id, if cancel { .Ok(success("late")) } else { .Ok(response("{}")) })
+            assert !st.direct && draw(st) is .Form
+        }
+    }
+}
+
+test "menu edits can be previewed and a carried draft never targets the live selection" {
+    for carrying in [true, false] {
+        let .List(menu) = tools_menu(carrying) else { assert false; return }
+        let edits: u64 = 0
+        for item in menu.sections[0].items {
+            if item.actions[0].edit_selection {
+                edits += 1
+                assert item.actions[1].id == "preview" && !item.actions[1].edit_selection
+            }
+        }
+        assert edits == (if carrying { 0 } else { 10 })
     }
 }
 

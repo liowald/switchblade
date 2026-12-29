@@ -18,6 +18,7 @@ priv fn app_ai_notify(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms:
 
 /// Run prompt command `cmd` (`ExtExec.Prompt`) with inline argument `arg`.
 priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cmd: ExtCmd, arg: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    app_plugin_cancel_edit(mut st, host)
     st.live.ai.awaiting = .None
     st.live.translator.pending_open_seq = 0
     let hidden = st.is_live() && !st.visible
@@ -26,7 +27,9 @@ priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: Ho
         (st.is_live() && (hidden || st.platform.is_macos()) && ai_cmd_wants_selection(cmd))
     if capture {
         app_ai_cancel_paste(mut st, host)
-        let seq = host_ai_capture_selection(host)
+        // Linux capture belongs to plugin edits. Legacy prompt Paste does not
+        // have a pinned target there and must never consume this snapshot.
+        let seq = if st.platform.is_linux() { 0 } else { host_ai_capture_selection(host) }
         app_ai_await_selection(mut st, host, cmd, arg, seq, now_ns)
         return ()
     }

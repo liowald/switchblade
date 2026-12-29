@@ -1,4 +1,4 @@
-/// One panel owns one short-lived session. No model calls on launch, typing, or refresh.
+/// Only an authorized selection edit can start a request on launch.
 namespace text_tools
 
 priv enum Stage {
@@ -12,34 +12,45 @@ priv enum Stage {
 pub struct State {
     op: Option<Operation>
     from_menu: bool = false
+    carrying_result: bool = false
+    direct: bool = false
     source: str = ""
     history: Vec<Message> = []
     stage: Stage = .Editing
     error: str = ""
 }
 
-pub fn init(ctx: plugin.InitContext) -> State {
+/// Defining init replaces the generated Launch handler. Only this entry point
+/// can start a direct edit. Replayed Launch events cannot submit a draft.
+pub fn init(ctx: plugin.InitContext) -> State needs { plugin.Http } {
     let name = match ctx.trigger { .Command { name, .. } => name, _ => "" }
     let st = State { op: operation(name), from_menu: name == "tools" }
     if ctx.selection is .Some(text) && !text.is_empty() {
         st.error = input_error(text)
-        if st.error.is_empty() { st.source = text.clone() }
+        if st.error.is_empty() {
+            st.source = text.clone()
+            st.direct = ctx.edit_selection && ctx.trigger is .Command { arg, .. } && arg.is_empty() &&
+                st.op is .Some(op) && can_edit_selection(op)
+            if st.direct { send(mut st) }
+        }
     }
     st
 }
 
 priv fn edit(mut st: State) needs { plugin.Http } {
     if st.stage is .Waiting(id) { plugin.Http.cancel(id) }
+    st.direct = false
     st.stage = .Editing
     st.error = ""
 }
 
 priv fn send(mut st: State) needs { plugin.Http } {
     let op = st.op ?? return
-    // Only submit or its review screen may send the validated, immutable snapshot.
+    // Direct launches and explicit form submissions both use the validated snapshot.
     match try plugin.Http.send(request(op, st.source, st.history)) {
         .Ok(id) => st.stage = .Waiting(id)
         .Err(_) => {
+            st.direct = false
             st.stage = .Editing
             st.error = "Could not start the local request. Check Text Tools permissions."
         }
@@ -52,6 +63,7 @@ priv fn needs_review(text: str) -> bool {
 
 priv fn submit(mut st: State, fields: Vec<plugin.FieldEntry>) needs { plugin.Http } {
     if !(st.stage is .Editing) || fields.len() != 1 || fields[0].id != "source" { return }
+    st.direct = false
     let .Text(text) = fields[0].value else { return }
     st.error = input_error(text)
     if !st.error.is_empty() { return }
@@ -78,6 +90,7 @@ priv fn complete(mut st: State, id: plugin.ReqId, result: Result<plugin.HttpResp
             st.stage = if reason.is_empty() { .Answer(answer) } else { .Compare { answer, reason } }
         }
         .Err(msg) => {
+            st.direct = false
             st.stage = .Editing
             st.error = msg
         }
@@ -121,6 +134,8 @@ priv fn action(mut st: State, id: str) needs { plugin.Http, plugin.Clipboard, pl
     } else if id == "compare" && !(op.kind is .Ask) {
         st.stage = .Compare { answer: answer.clone(), reason: "" }
     } else if id == "use-result" && input_error(answer).is_empty() {
+        st.direct = false
+        st.carrying_result = true
         st.source = answer.clone()
         st.history.clear()
         st.stage = .Editing
@@ -137,12 +152,13 @@ priv fn action(mut st: State, id: str) needs { plugin.Http, plugin.Clipboard, pl
 pub fn on(mut st: State, ev: plugin.Event) needs { plugin.Http, plugin.Clipboard, plugin.Notify } {
     match ev {
         .FieldChange { id, value: .Text(text) } => if st.stage is .Editing && id == "source" {
+            st.direct = false
             st.error = if text.len() > MAX_INPUT { TOO_LONG } else { "" }
             if st.error.is_empty() { st.source = text.clone() }
         }
         .Submit { fields } => submit(mut st, fields)
         .Action { id, item_id } => {
-            if id == "choose" && st.from_menu && st.op is .None {
+            if (id == "choose" || id == "preview") && st.from_menu && st.op is .None {
                 st.op = operation(item_id)
             } else {
                 action(mut st, id)
@@ -174,7 +190,7 @@ priv fn form(st: State, op: Operation) -> plugin.View {
 }
 
 pub fn draw(st: State) -> plugin.View {
-    if st.from_menu && st.op is .None { return tools_menu() }
+    if st.from_menu && st.op is .None { return tools_menu(st.carrying_result) }
     let op = st.op ?? return plugin.detail("", error: "Unknown Text Tools command.")
     match st.stage {
         .Editing => form(st, op)
@@ -207,7 +223,8 @@ pub fn draw(st: State) -> plugin.View {
             actions.push(plugin.action("edit", "Edit Input", icon: "pencil"))
             actions.push(plugin.action("new", if op.kind is .Ask { "New Conversation" } else { "New Text" }, icon: "plus"))
             let title = if answer == st.source { "No changes · ${op.title}" } else { op.title.clone() }
-            plugin.detail(answer, title: title, can_go_back: true, actions: actions)
+            let text = if st.direct { std.text.replace(answer, "\r\n", "\n") } else { answer.clone() }
+            plugin.detail(text, title: title, selection_result: st.direct, can_go_back: true, actions: actions)
         }
     }
 }

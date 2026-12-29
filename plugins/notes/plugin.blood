@@ -8,6 +8,7 @@ priv const SCAN_RESERVE: u64 = 3_000_000
 @derive(Copy)
 pub enum Screen {
     Browse
+    Date
     Reader
     Editor
 }
@@ -36,6 +37,7 @@ pub struct State {
     pub scanning: bool = false
     pub damaged: bool = false
     pub current: Option<Note> = .None
+    pub day: str = ""
     pub draft: str = ""
     pub discard: bool = false
     pub error: str = ""
@@ -93,6 +95,7 @@ priv fn scan(mut s: State) needs { plugin.Budget, plugin.Store, plugin.Notify } 
 priv fn browse(mut s: State, first: bool) needs { plugin.Budget, plugin.Store, plugin.Notify } {
     s.focus = match s.current { .Some(n) => n.key.clone(), .None => "" }
     s.screen = .Browse
+    s.day = ""
     s.current = .None
     s.draft = ""
     s.discard = false
@@ -110,6 +113,7 @@ priv fn edit(mut s: State) {
     s.screen = .Editor
     s.scanning = false
     s.rows.clear()
+    s.day = match s.current { .Some(n) => day_of(n.key), .None => "" }
     s.draft = match s.current { .Some(n) => n.data.text.clone(), .None => "" }
     s.discard = false
     s.error = ""
@@ -118,7 +122,7 @@ priv fn edit(mut s: State) {
 priv fn changed(s: State) -> bool {
     match s.current {
         .Some(note) => s.draft != note.data.text,
-        .None => !s.draft.is_empty(),
+        .None => if s.day.is_empty() { !s.draft.is_empty() } else { s.draft != "${s.day}\n\n" },
     }
 }
 
@@ -144,7 +148,7 @@ priv fn submit(mut s: State, fields: Vec<plugin.FieldEntry>)
     }
     if changed(s) || s.current is .None {
         let text = std.text.replace(s.draft, "\r\n", "\n")
-        let n = match new_note(s.current, text, s.now) {
+        let n = match new_note(s.current, text, s.now, s.day) {
             .Ok(value) => move value,
             .Err(message) => { s.error = message; return },
         }
@@ -176,6 +180,7 @@ priv fn back(mut s: State) needs { plugin.Store, plugin.Budget, plugin.Notify } 
                 browse(mut s, true)
             }
         }
+        .Date => browse(mut s, true),
         .Reader => browse(mut s, false),
         .Browse => if !s.starts.is_empty() {
             let _ = s.starts.pop() ?? ""
@@ -245,18 +250,23 @@ priv fn act(mut s: State, id: str, item_id: str)
     }
 }
 
+pub fn init(ctx: plugin.InitContext) -> State needs { plugin.Store, plugin.Budget, plugin.Notify } {
+    let s = State { now: if ctx.now_ms > 0 { (ctx.now_ms / 1000).to_u64() } else { 0 } }
+    let name = match ctx.trigger { .Command { name, .. } => name, _ => "" }
+    if name == "daily-note" {
+        open_daily(mut s, ctx.env.local_date)
+    } else if name == "new-note" {
+        edit(mut s)
+    } else {
+        browse(mut s, true)
+    }
+    s
+}
+
 pub fn on(mut s: State, ev: plugin.Event)
     needs { plugin.Store, plugin.Clipboard, plugin.Notify, plugin.Budget, std.sys.Clock, std.sys.Random }
 {
     match ev {
-        .Launch { trigger, now_ms, .. } => {
-            s.now = if now_ms > 0 { (now_ms / 1000).to_u64() } else { 0 }
-            if trigger is .Command { name, .. } && name == "new-note" {
-                edit(mut s)
-            } else {
-                browse(mut s, true)
-            }
-        }
         .Query { text, composing } => if !composing && s.screen is .Browse {
             s.query = std.text.lower(std.text.trim(text))
             browse(mut s, true)
@@ -266,7 +276,9 @@ pub fn on(mut s: State, ev: plugin.Event)
         .FieldChange { id, value } => if s.screen is .Editor && id == "note" && value is .Text(t) {
             change_draft(mut s, t)
         },
-        .Submit { fields } => if s.screen is .Editor {
+        .Submit { fields } => if s.screen is .Date {
+            submit_date(mut s, fields)
+        } else if s.screen is .Editor {
             s.now = now_seconds()
             submit(mut s, fields)
         },

@@ -377,6 +377,11 @@ pub extern service DesktopHost {
 
     /// Capture the frontmost app's Accessibility selection while the panel is hidden (posts MENU_CONTEXT_READY).
     fn ai_capture_selection(host: u64) -> u64 = "switchblade_mac_ai_capture_selection"
+    fn ai_selection_handoff(host: u64, anchor: u64) -> u64 = "switchblade_mac_ai_selection_handoff"
+    /// One targeted edit. 0 refused, 1 pending, 2 verified, 3 uncertain. No retry.
+    fn ai_replace_selection(host: u64, seq: u64, source: [u8], text: [u8]) -> u64 = "switchblade_mac_ai_replace_selection"
+    fn ai_replace_status(host: u64, seq: u64) -> u64 = "switchblade_mac_ai_replace_status"
+    fn ai_cancel_selection(host: u64, seq: u64) -> u64 = "switchblade_mac_ai_cancel_selection"
     /// Show the small floating AI command toast for `ttl_ms` (0 = until replaced); "" hides it.
     fn ai_toast(host: u64, text: [u8], ttl_ms: u64) -> u64 = "switchblade_mac_ai_toast"
     /// Pin the app a paste run will answer into (the Accessibility target it was started over); 0 when

@@ -470,6 +470,13 @@ uint64_t switchblade_mac_menu_items_press(uint64_t host, uint64_t pid, const uin
 // AI commands: hidden-panel Accessibility selection capture (posts SWITCHBLADE_MENU_CONTEXT_READY),
 // pinned paste-back, and the floating toast.
 uint64_t switchblade_mac_ai_capture_selection(uint64_t host);
+// Linux only. Start a metadata probe (0), seal before showing (UINT64_MAX)
+// or capture against the exact pre-show token (any other nonzero value).
+uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor);
+// A targeted, one-shot edit of an unchanged command capture, never a generic paste.
+uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const uint8_t *src, uint64_t src_len, const uint8_t *dst, uint64_t dst_len);
+uint64_t switchblade_mac_ai_replace_status(uint64_t host, uint64_t seq);
+uint64_t switchblade_mac_ai_cancel_selection(uint64_t host, uint64_t seq);
 uint64_t switchblade_mac_ai_toast(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t ttl_ms);
 uint64_t switchblade_mac_ai_pin_target(uint64_t host);
 uint64_t switchblade_mac_ai_paste_back(uint64_t host, const uint8_t *text, uint64_t text_len);

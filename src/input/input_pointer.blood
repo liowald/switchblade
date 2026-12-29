@@ -691,8 +691,10 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         HostMenuEvent.AppsReady => app_on_apps_ready(mut st, mut vs, host, now_ns)
         HostMenuEvent.FilesChanged => app_on_files_changed(mut st, mut vs, host)
         HostMenuEvent.ContextReady => {
-            let raw = host_ax_read_context(host)
-            app_apply_context_ready(mut st, mut vs, host, raw, now_ns)
+            if !app_plugin_edit_wake(mut st, mut vs, host, now_ns) {
+                let raw = host_ax_read_context(host)
+                app_apply_context_ready(mut st, mut vs, host, raw, now_ns)
+            }
         }
         HostMenuEvent.PasteDispatched => app_paste_dispatched(mut st, host, ev.b, false, now_ns)
         HostMenuEvent.PastePartial => app_paste_dispatched(mut st, host, ev.b, true, now_ns)

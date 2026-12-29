@@ -73,6 +73,18 @@ priv fn write_note(previous: Option<Note>, next: Note) -> Result<(), str> needs 
         if existing is .Some { return .Err("Save conflict. Try again in a moment.") }
     }
     ops.push(plugin.StoreOp { key: next.key.clone(), value: .Some(encoded(next.data)) })
+    // Move the daily pointer and note together, or leave both untouched.
+    let day = day_of(next.key)
+    if !day.is_empty() {
+        let pointer = "daily/$day"
+        let seen = (try plugin.Store.get(pointer)).ok() ?? return .Err(READ_ERROR)
+        let expected: Option<Vec<u8>> = match previous {
+            .Some(old) => .Some(std.bytes.of_str(old.key)),
+            .None => .None,
+        }
+        if seen != expected { return .Err(CHANGED) }
+        ops.push(plugin.StoreOp { key: pointer, value: .Some(std.bytes.of_str(next.key)) })
+    }
     match try plugin.Store.commit(ops, .None) {
         .Ok(_) => .Ok(()),
         .Err(e) => if e.kind is .Quota {
@@ -85,15 +97,21 @@ priv fn write_note(previous: Option<Note>, next: Note) -> Result<(), str> needs 
     }
 }
 
-priv fn new_note(previous: Option<Note>, text: str, now: u64) -> Result<Note, str> needs { std.sys.Random } {
+priv fn new_note(previous: Option<Note>, text: str, now: u64, day: str) -> Result<Note, str> needs { std.sys.Random } {
     let err = validate(text)
     if !err.is_empty() { return .Err(err) }
     if now == 0 { return .Err("Clock unavailable. Try again.") }
     let created = match previous { .Some(n) => n.data.created, .None => now }
     let updated = std.num.max(now, created)
-    let suffix = (try std.Uuid.v4()).ok() ?? return .Err("Can't create an ID. Try again.")
+    let suffix = if day.is_empty() {
+        let id = (try std.Uuid.v4()).ok() ?? return .Err("Can't create an ID. Try again.")
+        id.text()
+    } else {
+        if !valid_day(day) { return .Err(DAILY_ERROR) }
+        "daily-$day"
+    }
     .Ok(Note {
-        key: note_key(false, updated, suffix.text()),
+        key: note_key(false, updated, suffix),
         data: Record { created, updated, text: text.clone() },
     })
 }

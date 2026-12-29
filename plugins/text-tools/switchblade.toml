@@ -6,11 +6,13 @@ version = "0.1.0"
 icon = "textformat"
 tint = "purple"
 wasm = "plugin.wasm"
+legacy_ids = ["ext:raycast-tools"]
 
 [capabilities]
 http = ["http://127.0.0.1:1234"]
 selection = true
 selection_field = "source"
+selection_edits = ["fix-spelling-and-grammar", "rewrite-concisely", "improve-clarity", "friendly-but-direct", "summarize-to-bullets", "extract-action-items", "clean-up-notes", "optimize-prompt", "optimize-opus-5-5-prompt", "optimize-fable-5-2-prompt"]
 sensitive = true
 clipboard = "write"
 notify = true
@@ -24,8 +26,10 @@ keywords = ["writing", "ai commands", "rewrite", "summarize", "optimize", "trans
 [[commands]]
 name = "fix-spelling-and-grammar"
 title = "Fix Spelling and Grammar"
+keyword = "fix"
+subtitle = "Correct selected text in place"
 mode = "view"
-keywords = ["local ai", "grammar", "proofread", "spelling"]
+keywords = ["local ai", "grammar", "proofread", "spelling", "fixed spelling", "correct spelling"]
 
 [[commands]]
 name = "rewrite-concisely"
@@ -66,6 +70,8 @@ keywords = ["local ai", "notes", "organize", "structure"]
 [[commands]]
 name = "optimize-prompt"
 title = "Optimize Prompt for GPT-6.3 Astra"
+keyword = "optimize"
+subtitle = "Rewrite the selected prompt in place"
 mode = "view"
 keywords = ["local ai", "prompt", "gpt", "astra"]
 

@@ -38,7 +38,7 @@ priv fn fits_request(source: str) -> bool {
     let size = source.len()
     for i in 0..source.len() {
         let b = source.byte(i)
-        if b == '\t' || b == '\n' || b == '\\' || b == '"' {
+        if b == '\t' || b == '\n' || b == '\r' || b == '\\' || b == '"' {
             size += 3
             if size > MAX_ENCODED_INPUT { return false }
         }
@@ -46,10 +46,41 @@ priv fn fits_request(source: str) -> bool {
     true
 }
 
+/// Walk only the boundaries. ASCII-only trim misses nonbreaking spaces and
+/// Unicode paragraph separators in text selected from rich editors.
+priv fn skip_space(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if !std.text.is_whitespace(d.c) { break }
+        at += d.len
+    }
+    at
+}
+
+priv fn content_bounds(text: str) -> (u64, u64) {
+    let first = skip_space(text, 0)
+    let end = text.len()
+    while end > first {
+        let previous = std.text.floor_char_boundary(text, end - 1)
+        if !std.text.is_whitespace(std.text.decode_char(text, previous).c) { break }
+        end = previous
+    }
+    (first, end)
+}
+
+/// Permit CRLF pairs without allowing a lone carriage return or changing
+/// the source sent to the model, the preview or the final copy.
+priv fn has_controls(text: str) -> bool {
+    if !text.contains("\r") { return plugin.sanitize_text(text, true) != text }
+    let lf = std.text.replace(text, "\r\n", "\n")
+    plugin.sanitize_text(lf, true) != lf
+}
+
 priv fn input_error(source: str) -> str {
     if source.len() > MAX_INPUT { return TOO_LONG }
-    if std.text.trim(source).is_empty() { return "Type or paste some text first." }
-    if plugin.sanitize_text(source, true) != source { return "Remove hidden control characters before sending." }
+    if skip_space(source, 0) == source.len() { return "Type or paste some text first." }
+    if has_controls(source) { return "Remove hidden control characters before sending." }
     if !fits_request(source) { return "Too many special characters. Try a shorter passage." }
     ""
 }
@@ -85,36 +116,52 @@ priv fn wrapped(text: str, opening: str, closing: str) -> bool {
     text.len() > opening.len() + closing.len() && std.text.starts_with(text, opening) && std.text.ends_with(text, closing)
 }
 
-priv fn unquote(raw: str, source: str) -> str {
-    let original = std.text.trim(source)
-    if wrapped(original, "\"", "\"") || wrapped(original, "“", "”") { return raw.clone() }
+priv fn unquote(move raw: str) -> str {
     for pair in [("\"\"\"", "\"\"\""), ("“", "”"), ("\"\"", "\"\""), ("\"", "\"")] {
         if wrapped(raw, pair.0, pair.1) {
-            return std.text.trim(raw[pair.0.len()..raw.len() - pair.1.len()])
+            let inner = raw[pair.0.len()..raw.len() - pair.1.len()]
+            let (start, end) = content_bounds(inner)
+            return inner[start..end].clone()
         }
     }
-    raw.clone()
+    move raw
 }
 
 priv fn looks_like_envelope(text: str) -> bool {
     if !std.text.starts_with(text, "{") { return false }
-    let pos = std.text.skip_bytes(text, 1, std.text.is_ascii_space)
-    std.text.starts_with(text[pos..text.len()], "\"source_text\"")
+    let pos = skip_space(text, 1)
+    let field = "\"source_text\""
+    if !std.text.matches_at(text, pos, field) { return false }
+    let colon = skip_space(text, pos + field.len())
+    colon < text.len() && text.byte(colon) == ':'
+}
+
+/// Qwen sometimes copies JSON escapes into plain prose. Never guess for
+/// source containing backslashes or when the number of quotes changed.
+priv fn repair_quotes(move text: str, source: str) -> str {
+    if !source.contains("\\") && text.contains("\\\"") && std.text.count(text, "\\\"") == std.text.count(source, "\"") {
+        return std.text.replace(text, "\\\"", "\"")
+    }
+    move text
 }
 
 priv fn cleaned(op: Operation, source: str, raw: str) -> Result<str, str> {
-    let text = std.text.trim(raw)
-    if text.is_empty() { return .Err("Qwen returned no text. Try again.") }
-    if plugin.sanitize_text(text, true) != text {
+    let (start, end) = content_bounds(raw)
+    if start == end { return .Err("Qwen returned no text. Try again.") }
+    if has_controls(raw) {
         return .Err("Qwen returned hidden control characters. Try again.")
     }
-    if op.kind is .Ask { return .Ok(text) }
-    let answer = unquote(text, source)
-    if answer.is_empty() || (looks_like_envelope(answer) && !looks_like_envelope(std.text.trim(source))) {
+    let text = raw[start..end].clone()
+    if op.kind is .Ask { return .Ok(move text) }
+    let (before, after) = content_bounds(source)
+    let original = source[before..after]
+    let keep_quotes = !(op.kind is .Summary || op.kind is .Actions)
+        && (wrapped(original, "\"", "\"") || wrapped(original, "“", "”"))
+    let plain = repair_quotes(move text, source)
+    let answer = if keep_quotes { move plain } else { unquote(move plain) }
+    if answer.is_empty() || (looks_like_envelope(answer) && !looks_like_envelope(original)) {
         return .Err("Qwen returned no usable edit. Try again.")
     }
-    let before = std.text.skip_bytes(source, 0, std.text.is_ascii_space)
-    let after = std.text.rskip_bytes(source, source.len(), std.text.is_ascii_space)
     .Ok("${source[0..before]}$answer${source[after..source.len()]}")
 }
 

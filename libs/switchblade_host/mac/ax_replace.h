@@ -1,0 +1,117 @@
+// Replace only a pinned selection. The host calls this once after the model has
+// finished. AX has no compare-and-swap, so keep the last check and the one write
+// together on the AX queue. Never fall back to a paste or to setting AXValue.
+#pragma once
+#include "ax_selection.h"
+#include <string.h>
+
+typedef NS_ENUM(uint8_t, AxReplaceResult) {
+    AxReplaceRefused = 0, AxReplacePending = 1, AxReplaceVerified = 2, AxReplaceUncertain = 3,
+    AxReplaceCommitting = 4, // private: cancellation can no longer promise no write
+};
+
+// Only identifiers and the outcome survive the worker. All transitions under ax_mu.
+typedef struct {
+    uint64_t host, seq;
+    AxReplaceResult result;
+} AxReplaceTicket;
+
+static inline bool ax_replace_matches(AxReplaceTicket ticket, uint64_t host, uint64_t seq) {
+    return host && seq && ticket.host == host && ticket.seq == seq;
+}
+
+static inline bool ax_replace_reserve(AxReplaceTicket *ticket, uint64_t host, uint64_t seq) {
+    if (!host || !seq || ax_replace_matches(*ticket, host, seq) ||
+        ticket->result == AxReplacePending || ticket->result == AxReplaceCommitting) return false;
+    *ticket = (AxReplaceTicket){host, seq, AxReplacePending};
+    return true;
+}
+
+static inline bool ax_replace_claim(AxReplaceTicket *ticket, uint64_t host, uint64_t seq) {
+    if (!ax_replace_matches(*ticket, host, seq) || ticket->result != AxReplacePending) return false;
+    ticket->result = AxReplaceCommitting;
+    return true;
+}
+
+static inline bool ax_replace_cancel(AxReplaceTicket *ticket, uint64_t host, uint64_t seq) {
+    if (!ax_replace_matches(*ticket, host, seq) || ticket->result != AxReplacePending) return false;
+    ticket->result = AxReplaceRefused;
+    return true;
+}
+
+static inline bool ax_replace_finish(AxReplaceTicket *ticket, uint64_t host, uint64_t seq, AxReplaceResult result) {
+    if (!ax_replace_matches(*ticket, host, seq)) return false;
+    if (ticket->result == AxReplacePending && result != AxReplaceRefused) return false;
+    if (ticket->result != AxReplacePending && ticket->result != AxReplaceCommitting) return false;
+    ticket->result = result;
+    return true;
+}
+
+static inline AxReplaceResult ax_replace_poll(AxReplaceTicket ticket, uint64_t host, uint64_t seq) {
+    if (!ax_replace_matches(ticket, host, seq)) return AxReplaceRefused;
+    return ticket.result == AxReplaceCommitting ? AxReplacePending : ticket.result;
+}
+
+static inline bool ax_replace_terminal(NSString *bundle, NSString *name) {
+    if (!bundle.length) return true;
+    NSString *lower = bundle.lowercaseString;
+    if ([lower hasPrefix:@"dev.warp.warp"] || [lower hasPrefix:@"com.googlecode.iterm2"] ||
+        [lower hasPrefix:@"com.mitchellh.ghostty"]) return true;
+    NSString *leaf = [lower componentsSeparatedByString:@"."].lastObject, *display = name.lowercaseString;
+    for (NSString *terminal in @[@"terminal", @"iterm", @"iterm2", @"ghostty", @"kitty", @"alacritty",
+                                  @"wezterm", @"warp", @"hyper", @"tabby", @"rex", @"cmux", @"rio"]) {
+        if ([leaf isEqual:terminal] || [display isEqual:terminal]) return true;
+    }
+    return false;
+}
+
+// A readable web document, marker-only selection, or cursor with a stale
+// AXSelectedText value is not sufficient evidence of a writable exact range.
+static inline bool ax_replace_source(SBAXSelection *pin, const uint8_t *src, uint64_t len) {
+    return ax_can_replace_selection(pin) && pin.window && pin.editor && pin.field && !pin.documentFocus &&
+           pin.range.location >= 0 && pin.range.length > 0 && src && len &&
+           pin.bytes.length == len && !memcmp(pin.bytes.bytes, src, len);
+}
+
+static inline bool ax_replace_editor(AxRead read, SBAXSelection *pin) {
+    NSString *role = nil;
+    id focused = nil, window = nil;
+    return ax_role(read, pin.editor, &role) == AxReady &&
+           ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]) &&
+           !read(pin.editor, kAXWindowAttribute, nil, &window) && ax_equal(window, pin.window) &&
+           !read(pin.editor, kAXFocusedAttribute, nil, &focused) && [focused isEqual:@YES];
+}
+
+// A successful setter alone is insufficient: some editors silently ignore it.
+// Only inspect the inserted span and only if its caret/selection agrees.
+static inline bool ax_replace_readback(AxRead read, SBAXSelection *pin, NSString *answer) {
+    if (!ax_replace_editor(read, pin)) return false;
+    id position = nil, actual = nil;
+    CFRange caret, inserted = CFRangeMake(pin.range.location, (CFIndex)answer.length);
+    if (read(pin.editor, kAXSelectedTextRangeAttribute, nil, &position) || !position ||
+        CFGetTypeID((__bridge CFTypeRef)position) != AXValueGetTypeID() ||
+        !AXValueGetValue((__bridge AXValueRef)position, kAXValueCFRangeType, &caret)) return false;
+    if (!(caret.location == inserted.location + inserted.length && !caret.length) &&
+        !(caret.location == inserted.location && caret.length == inserted.length)) return false;
+    id range = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &inserted));
+    if (!range || read(pin.editor, kAXStringForRangeParameterizedAttribute, range, &actual)) return false;
+    return [actual isKindOfClass:NSString.class] && [actual isEqualToString:answer];
+}
+
+// The injected boundary lets the fixtures move focus or revoke the grant
+// between any two operations without touching another process.
+static inline AxReplaceResult ax_replace_once(
+    SBAXSelection *pin, NSString *answer, AxRead read, bool (^valid)(void),
+    bool (^settable)(id), SBAXSelection *(^sample)(void), bool (^claim)(void),
+    AXError (^write)(id, CFStringRef, NSString *)) {
+    if (!ax_can_replace_selection(pin) || !answer.length || pin.range.location < 0 || pin.range.location > LONG_MAX - (CFIndex)answer.length ||
+        !valid() || !ax_replace_editor(read, pin) || !settable(pin.editor)) return AxReplaceRefused;
+    SBAXSelection *current = sample();
+    if (!ax_can_replace_selection(current) || !current.field || !ax_same_selection(pin, current) || !valid() || !claim()) return AxReplaceRefused;
+    AXError error = write(pin.editor, kAXSelectedTextAttribute, answer);
+    if (error == kAXErrorAttributeUnsupported || error == kAXErrorAPIDisabled ||
+        error == kAXErrorInvalidUIElement) return AxReplaceRefused;
+    if (error != kAXErrorSuccess || !valid() || !ax_replace_readback(read, pin, answer) || !valid())
+        return AxReplaceUncertain;
+    return AxReplaceVerified;
+}

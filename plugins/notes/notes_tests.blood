@@ -48,6 +48,16 @@ test "case insensitive body search and UTF-8 safe title truncation" {
     assert age(500, 400) == "just now"
 }
 
+test "list titles render simple imported headings without altering stored Markdown" {
+    let body = "# **Reise 🌍**\n\nFirst line."
+    let note = fixture(body)
+    assert title(note.data.text) == "Reise 🌍"
+    assert title("**Heading**\ntext") == "Heading"
+    assert title("#### Today") == "Today"
+    assert title("#tag") == "#tag" && title("**a** and **b**") == "**a** and **b**"
+    assert note.data.text == body && decoded(encoded(note.data)) == .Some(note.data.clone())
+}
+
 test "full-size notes round trip and longer ones stay unsaved" {
     let text: str = ""
     for _ in 0..(MAX_NOTE_BYTES / 8) { text.push("📙\n\t\n\n") }
@@ -81,7 +91,14 @@ test "the browser shows note and archive actions without a destructive shortcut"
 
 priv layer ReadOnly: plugin.Store {
     fn get(key: str) -> Option<Vec<u8>> fails { plugin.Error } {
-        if key == "notes/broken" { .Some([0xffu8]) } else { .None }
+        if key == "notes/broken" { return .Some([0xffu8]) }
+        if key == "daily/2026-01-01" { return .Some(std.bytes.of_str("notes/broken")) }
+        let active = note_key(false, 1000, "daily-2026-01-02")
+        let archived = note_key(true, 1000, "daily-2026-01-03")
+        if key == "daily/2026-01-02" { return .Some(std.bytes.of_str(active)) }
+        if key == "daily/2026-01-03" { return .Some(std.bytes.of_str(archived)) }
+        if key == active || key == archived { return .Some(encoded(fixture("Renamed\nBody").data)) }
+        .None
     }
     fn commit(_ops: Vec<plugin.StoreOp>, _expect_rev: Option<u64>) -> u64 fails { plugin.Error } {
         fail plugin.Error { kind: .Io }
@@ -126,5 +143,72 @@ test "stale records cannot overwrite a damaged entry" {
         let stale = fixture("Old text")
         stale.key = "notes/broken"
         assert write_note(.Some(stale), fixture("New text")) == .Err(CHANGED)
+    }
+}
+
+priv fn daily_context(day: str) -> plugin.InitContext {
+    plugin.InitContext {
+        trigger: .Command { name: "daily-note", arg: "" },
+        plugin: plugin.Info { slug: "notes", version: "0.1.0" },
+        env: plugin.Env { local_date: day.clone() },
+        now_ms: 2000_000,
+    }
+}
+
+test "local days require strict Gregorian dates" {
+    assert valid_day("2000-02-29") && valid_day("2028-02-29")
+    assert valid_day("2026-12-31")
+    for bad in ["", "2026/11/02", "1900-02-29", "2025-02-29", "2028-04-31",
+                "2026-00-12", "2026-13-01", "0000-01-01", "2027-01-00", "2026-12-3a", "2026-2-23"] {
+        assert !valid_day(bad)
+    }
+}
+
+test "daily drafts use the host date and protect user edits" {
+    provide { ReadOnly, Silent, FullBudget, std.sys.Random.Fixed } {
+        let s = init(daily_context("2026-12-30"))
+        assert s.screen is .Editor && s.draft == "2026-12-30\n\n"
+        assert !changed(s)
+        change_draft(mut s, "A thought")
+        back(mut s)
+        assert s.discard && s.draft == "A thought"
+        submit(mut s, [plugin.FieldEntry { id: "note", value: .Text("A thought") }])
+        assert s.error == WRITE_ERROR && s.draft == "A thought"
+        assert s.day == "2026-12-30" && s.screen is .Editor
+        let erased = init(daily_context("2026-12-29"))
+        change_draft(mut erased, "")
+        back(mut erased)
+        assert erased.discard && erased.screen is .Editor
+        let blank = init(daily_context("2026-12-29"))
+        back(mut blank)
+        assert blank.screen is .Browse && blank.day.is_empty()
+    }
+}
+
+test "the user can supply a date when the local clock is unavailable" {
+    provide { ReadOnly, Silent, FullBudget } {
+        let s = init(daily_context(""))
+        assert s.screen is .Date && s.error.contains("Local date unavailable")
+        assert draw(s) is .Form(f) && f.fields[0] is .Text { id, .. } && id == "date"
+        submit_date(mut s, [plugin.FieldEntry { id: "date", value: .Text("2026-02-29") }])
+        assert s.screen is .Date && s.current is .None && s.error.contains("valid local date")
+        submit_date(mut s, [plugin.FieldEntry { id: "date", value: .Text("2028-02-29") }])
+        assert s.screen is .Editor && s.draft == "2028-02-29\n\n" && s.error.is_empty()
+    }
+}
+
+test "daily notes survive title edits and archive moves without accepting corrupt references" {
+    provide { ReadOnly, Silent, FullBudget, std.sys.Random.Fixed } {
+        let s = init(daily_context("2026-01-02"))
+        assert s.screen is .Editor && s.draft == "Renamed\nBody" && !changed(s)
+        let .Ok(updated) = new_note(s.current, "Different title", 3000, s.day) else { assert false; return }
+        assert day_of(updated.key) == "2026-01-02" && updated.data.created == 900
+        assert write_note(.None, updated) == .Err(CHANGED)
+        let archived = init(daily_context("2026-01-03"))
+        assert archived.archived && archived.screen is .Reader
+        assert draw(archived) is .Detail(d) && d.actions[0].id == "restore"
+        let damaged = init(daily_context("2026-01-01"))
+        assert damaged.screen is .Date && damaged.error == DAILY_ERROR
+        assert damaged.current is .None
     }
 }

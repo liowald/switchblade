@@ -17,7 +17,18 @@ priv fn abbreviation(text: str, max_bytes: u64) -> str {
 priv fn title(text: str) -> str {
     let clean = std.text.trim(text)
     let end = std.text.find_sub_in(clean, 0, clean.len(), "\n") ?? clean.len()
-    abbreviation(std.text.trim(clean[0..end]), 88)
+    // Keep Markdown intact in the record, editor, search body and clipboard.
+    let line = std.text.trim(clean[0..end])
+    let hashes: u64 = 0
+    while hashes < line.len() && line.byte(hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes <= 6 && hashes < line.len() && line.byte(hashes) == ' ' {
+        line = std.text.trim(line[(hashes + 1)..line.len()])
+    }
+    if line.len() > 4 && line.starts_with("**") && line.ends_with("**") {
+        let inside = line[2..(line.len() - 2)]
+        if !inside.contains("**") && !std.text.trim(inside).is_empty() { line = std.text.trim(inside) }
+    }
+    abbreviation(line, 88)
 }
 
 priv fn note_actions(archived: bool, in_list: bool) -> Vec<plugin.Action> {
@@ -80,13 +91,23 @@ priv fn library(s: State) -> plugin.View {
 }
 
 pub fn draw(s: State) -> plugin.View {
+    if s.screen is .Date {
+        return plugin.form(
+            [.Text { id: "date", label: "Local date", value: s.day.clone(), placeholder: "YYYY-MM-DD", error: "" }],
+            title: "Open Daily Note",
+            submit_label: "Open Note",
+            error: s.error.clone(),
+            can_go_back: true,
+        )
+    }
     if s.screen is .Editor {
         return plugin.form(
             [.TextArea {
                 id: "note", label: "Note", value: s.draft.clone(),
                 placeholder: "First line becomes the title. Shift + Return adds a line.", error: "",
             }],
-            title: if s.current is .Some { "Edit Note" } else { "New Note" },
+            title: if !s.day.is_empty() { "Daily Note · ${s.day}" }
+                else if s.current is .Some { "Edit Note" } else { "New Note" },
             submit_label: "Save Note",
             error: s.error.clone(),
             can_go_back: true,

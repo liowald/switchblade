@@ -746,6 +746,7 @@ priv fn app_http_on_ready(mut st: LauncherState, mut vs: LauncherViewState, host
                 }
                 HttpOwner.Plugin { instance_id, plugin_req_id } => {
                     app_plugin_on_http(mut st, host, instance_id, plugin_req_id, events[i], now_ns)
+                    app_plugin_edit_response(mut st, host, instance_id, plugin_req_id, events[i], now_ns)
                 }
             }
         }

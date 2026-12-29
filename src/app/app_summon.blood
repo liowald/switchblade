@@ -3,6 +3,8 @@ namespace switchblade
 
 /// Stage cached state before `app_present`; refresh after frame 0 in `app_post_summon_refresh`.
 priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let review = app_plugin_resume_edit(mut st, host, now_ns)
+    if !st.visible { st.live.plugin_anchor = plugin_edit_anchor(st, host) }
     app_clear_root_back(mut st)
     st.rt.tz_offset_s = host_tz_offset_s()
     app_refresh_reduced_motion(mut st)
@@ -22,7 +24,9 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
     st.visible = true
     st.panel.pending_show = true
     st.panel.pending_summon_refresh = st.is_live()
-    if resume is ViewMode.Root {
+    if review {
+        app_enter_mode(mut st, mut vs, host, ViewMode.Plugin)
+    } else if resume is ViewMode.Root {
         app_enter_mode(mut st, mut vs, host, ViewMode.Root)
     } else {
         if resume is ViewMode.MenuItems { app_menu_items_resume(mut st, host, now_epoch_s()) }

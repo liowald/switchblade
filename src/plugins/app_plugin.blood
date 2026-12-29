@@ -17,6 +17,15 @@ priv fn plugin_abi_theme(st: LauncherState) -> plugin.Theme {
     if st.panel.system_dark { .Dark } else { .Light }
 }
 
+/// Resolve the offset for the same instant as now_ms, including DST. An
+/// unknown offset must not silently choose the wrong day near midnight.
+priv fn plugin_local_date(now_ms: i64) -> str needs { std.sys.Clock } {
+    let epoch_s = dt_floor_div(now_ms, 1000)
+    let offset = dt_local_offset_at(epoch_s, DT_DAY_S)
+    if offset <= -DT_DAY_S || offset >= DT_DAY_S { return "" }
+    dt_ymd(dt_floor_div(epoch_s + offset, DT_DAY_S))
+}
+
 priv fn plugin_make_turn(st: LauncherState, host: HostHandle, now_ns: u64) -> plugin.host.TurnInput needs { Clipboard, std.sys.Clock } {
     let now_ms: i64 = now_epoch_s() * 1000
     let mono_ms: u64 = now_ns / 1_000_000
@@ -185,7 +194,13 @@ priv fn app_launch_wasm_plugin(
         return ()
     }
     let pack = ext_pack_at(st.catalog.exts, cmd.pack_id)
-    let meta = PluginLaunchMeta {
+    let meta = plugin_command_meta(pack, cmd, command, no_view, arg)
+    app_plugin_cancel_edit(mut st, host)
+    app_plugin_load_meta(mut st, mut vs, host, meta, now_ns)
+}
+
+priv fn plugin_command_meta(pack: ExtPackSummary, cmd: ExtCmd, command: str, no_view: bool, arg: str) -> PluginLaunchMeta {
+    PluginLaunchMeta {
         slug: pack.slug.clone(),
         title: if cmd.title.len() > 0 { cmd.title.clone() } else { pack.title.clone() },
         version: pack.version.clone(),
@@ -197,11 +212,14 @@ priv fn app_launch_wasm_plugin(
         no_view,
         arg: arg.clone(),
     }
-    if pack.wasm_path.len() == 0 {
+}
+
+priv fn app_plugin_load_meta(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, meta: PluginLaunchMeta, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if meta.wasm_path.len() == 0 {
         app_plugin_fail_launch(mut st, mut vs, host, meta, "Plugin has no resolved .wasm module path", now_ns)
         return ()
     }
-    let bytes = Extensions.read_wasm(pack.wasm_path)
+    let bytes = Extensions.read_wasm(meta.wasm_path)
     if bytes.len() == 0 {
         app_plugin_fail_launch(mut st, mut vs, host, meta, "Could not read plugin module (missing, symlink, or over 16 MiB)", now_ns)
         return ()
@@ -249,6 +267,10 @@ priv fn app_plugin_spawn_bytes(
     wasm_bytes: [u8],
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
+    if !plugin_edit_manual_current(st, meta, wasm_bytes) {
+        app_plugin_fail_launch(mut st, mut vs, host, meta, "The installed plugin changed. Review its permissions before using it.", now_ns)
+        return ()
+    }
     let prev_trap: Option<plugin.TrapInfo> = if st.live.plugin.slug == meta.slug { st.live.plugin.last_trap.clone() } else { .None }
     app_plugin_close(mut st, host)
     let no_view = meta.no_view
@@ -256,14 +278,17 @@ priv fn app_plugin_spawn_bytes(
     let kv_path = if grants.store { plugin_kv_path(st.home, meta.slug) } else { "" }
     let kv = plugin_load_kv(kv_path)
     let secrets = if grants.secrets { plugin_load_kv(plugin_secrets_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
-    let prefill = plugin_launch_prefill(st, grants, no_view)
-    let sel: Option<str> = if grants.selection && prefill is .Idle {
+    let direct = plugin_edit_launch(st, meta)
+    let prefill = if meta.edit_input is .Some { PluginPrefill.Idle } else { plugin_launch_prefill(st, grants, no_view) }
+    let sel: Option<str> = if direct { meta.edit_input.clone() }
+    else if meta.edit_input is .None && grants.selection && prefill is .Idle {
         let s = app_script_selection(st)
         if s.len() > 0 { .Some(s) } else { .None }
     } else {
         .None
     }
     let instance_id = plugin_alloc_instance_id(mut st.live.plugin_root)
+    if direct { st.live.plugin_edit.instance_id = instance_id }
     st.live.plugin = PluginState {
         instance_id,
         slug: meta.slug.clone(),
@@ -283,9 +308,11 @@ priv fn app_plugin_spawn_bytes(
         trigger: .Command { name: meta.command.clone(), arg: meta.arg.clone() },
         plugin: plugin.Info { slug: meta.slug.clone(), version: meta.version.clone() },
         selection: sel,
+        edit_selection: direct,
         env: plugin.Env {
             platform: plugin_abi_platform(st.platform),
             theme: plugin_abi_theme(st),
+            local_date: plugin_local_date(turn.now_ms),
             reduced_motion: st.panel.reduced_motion,
         },
         now_ms: turn.now_ms,
@@ -307,6 +334,7 @@ priv fn app_plugin_spawn_bytes(
             if st.live.plugin.inst is .Some {
                 app_plugin_refresh_view(mut st, host, now_ns)
             }
+            if direct { return () }
             if !(st.mode is ViewMode.Plugin) {
                 app_enter_mode(mut st, mut vs, host, ViewMode.Plugin)
             } else {
@@ -350,6 +378,10 @@ priv fn app_plugin_apply_outcome(
     depth: u32,
 ) needs { AppServices, std.sys.Clock } {
     let follow_ups: Vec<plugin.Event> = []
+    if plugin_edit_owns(st) && !plugin_edit_safe_turn(st, outcome) {
+        app_plugin_edit_stop(mut st, host, "Unexpected tool response. Edit cancelled.")
+        return ()
+    }
     for eff in outcome.effects {
         match eff {
             .HttpSend(h) => {
@@ -620,6 +652,7 @@ priv fn app_plugin_on_escape(mut st: LauncherState, host: HostHandle, now_ns: u6
 
 priv fn app_plugin_fire_action(mut st: LauncherState, host: HostHandle, action_id: str, item_id: str, fallback_toast: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if st.live.plugin.inst is .Some {
+        if app_plugin_menu_edit(mut st, host, action_id, item_id, now_ns) { return () }
         app_plugin_send_event(mut st, host, .Action { id: action_id.clone(), item_id: item_id.clone() }, now_ns)
     } else {
         app_set_toast(mut st, fallback_toast, now_ns)
@@ -711,6 +744,7 @@ priv fn app_plugin_dispatch_action(
 /// Drain pending `YieldRequested` continuations and due plugin timers each frame.
 priv fn app_plugin_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     app_plugin_root_tick(mut st, host, now_ns)
+    if plugin_edit_owns(st) { return () }
     if st.live.plugin.inst is .None || st.live.plugin.suspended { return () }
     if st.live.plugin.yield_pending {
         st.live.plugin.yield_pending = false

@@ -235,6 +235,12 @@ priv fn ext_format_permissions(m: ExtManifest) -> str {
             buf.push_byte('\n')
         }
         if g.selection { any_cap = true; buf.push_str("  - selection: read selected text on launch\n") }
+        if !g.selection_edits.is_empty() {
+            any_cap = true
+            buf.push_str("  - selection_edits: replace the unchanged selection on explicit launch of ")
+            buf.push_str(std.text.join(g.selection_edits, ", "))
+            buf.push_byte('\n')
+        }
         if g.sensitive { any_cap = true; buf.push_str("  - sensitive: omit from history and frecency\n") }
         if !any_cap {
             buf.push_str("  - none (fully isolated)\n")

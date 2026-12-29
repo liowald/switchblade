@@ -1,0 +1,68 @@
+/// Synthetic source and response text only. No model or clipboard required.
+namespace text_tools
+
+test "repair JSON-escaped prose only when the original quote count matches and no backslash was present" {
+    let .Some(op) = operation("fix-spelling-and-grammar") else { assert false; return }
+    let escaped = "The file is \\\"ready\\\"."
+    assert cleaned(op, "the file is \"ready\".", escaped) == .Ok("The file is \"ready\".")
+    for original in ["the file is ready.", "two \"quoted\" \"words\"", "C:\\dir says \"ready\".", escaped.clone()] {
+        assert cleaned(op, original, escaped) == .Ok(escaped.clone())
+    }
+    assert cleaned(op, "\"ready\"", "\\\"Ready\\\"") == .Ok("\"Ready\"")
+}
+
+test "writing and prompt edits keep source quotation marks while summaries and actions drop model wrappers" {
+    for id in ["fix-spelling-and-grammar", "optimize-prompt", "optimize-opus-5-5-prompt", "optimize-fable-5-2-prompt"] {
+        let .Some(op) = operation(id) else { assert false; return }
+        assert cleaned(op, "\u{a0}“helo”\n", "“Hello”") == .Ok("\u{a0}“Hello”\n")
+        assert cleaned(op, "\"hello\"", "\"Hello\"") == .Ok("\"Hello\"")
+        assert cleaned(op, "helo", "\"\"\"Hello\"\"\"") == .Ok("Hello")
+        assert cleaned(op, "helo", "\"\"Hello\"\"") == .Ok("Hello")
+        assert cleaned(op, "helo", "“\u{3000}Hello\u{202f}”") == .Ok("Hello")
+        assert cleaned(op, "helo", "\"Hello") == .Ok("\"Hello")
+        assert cleaned(op, "helo", "\" \t\u{202f}\"") is .Err
+    }
+    let .Some(summary) = operation("summarize-to-bullets") else { assert false; return }
+    let .Some(actions) = operation("extract-action-items") else { assert false; return }
+    assert cleaned(summary, "\"Quoted source.\"", "\"- Summary.\"") == .Ok("- Summary.")
+    assert cleaned(actions, "“Send the notes.”", "“- [ ] Send the notes.”") == .Ok("- [ ] Send the notes.")
+    let .Some(ask) = operation("ask") else { assert false; return }
+    assert cleaned(ask, "What did they say?", "\"Hi\"") == .Ok("\"Hi\"")
+}
+
+test "Unicode boundaries round-trip without duplicating model indentation or splitting the last scalar" {
+    let .Some(op) = operation("optimize-prompt") else { assert false; return }
+    let input = "\u{a0}\u{2003}\tÄndere 🍎\u{202f}\u{2029}\r\n"
+    assert input_error(input).is_empty()
+    assert cleaned(op, input, "\u{3000}Ändere 🍏\u{2028} ") == .Ok("\u{a0}\u{2003}\tÄndere 🍏\u{202f}\u{2029}\r\n")
+    assert cleaned(op, "🍎", "🍏") == .Ok("🍏")
+    assert cleaned(op, "A", "\u{a0}\u{202f}\u{3000}") is .Err
+    assert !input_error("\u{a0}\u{2003}\t\u{2028}\u{3000}").is_empty()
+}
+
+test "CRLF travels intact through the request and response without enabling concealed controls" {
+    let .Some(op) = operation("fix-spelling-and-grammar") else { assert false; return }
+    let source = "\tA.\r\nB.\r\n"
+    assert input_error(source).is_empty()
+    let req = request(op, source, [])
+    let wire = std.json.decode<Completion>(std.text.from_utf8_lossy(req.body))?
+    assert std.json.decode<Source>(wire.messages[1].content)?.source_text == source
+    assert cleaned(op, source, "\r\nA.\r\nBee.\n") == .Ok("\tA.\r\nBee.\r\n")
+    assert fits_request(std.text.repeat("\r\n", MAX_ENCODED_INPUT / 8))
+    assert !fits_request(std.text.repeat("\r\n", MAX_ENCODED_INPUT / 8 + 1))
+    for bad in ["one\rtwo", "one\r\r\ntwo", "a\r\n\u{200b}b", "a\u{202e}b"] {
+        assert !input_error(bad).is_empty()
+        assert cleaned(op, source, bad) is .Err
+    }
+}
+
+test "reject returned transport objects after trimming and unwrapping unless the original had that field" {
+    let .Some(op) = operation("optimize-prompt") else { assert false; return }
+    let envelope = "{\u{a0}\"source_text\"\t: \"answer\"}"
+    assert cleaned(op, "plain", envelope) is .Err
+    assert cleaned(op, "plain", "“$envelope”") is .Err
+    assert cleaned(op, "{\"source_text\":\"draft\"}", envelope) == .Ok(envelope)
+    assert !looks_like_envelope("{\"source_text\"}")
+    assert !looks_like_envelope("{")
+    assert !looks_like_envelope("{\"source_text\" ")
+}

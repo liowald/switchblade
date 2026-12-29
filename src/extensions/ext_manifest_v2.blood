@@ -165,6 +165,10 @@ priv fn ext_apply_v2_caps_kv(
         seen.v2_caps.push((line, key.clone()))
         if ext_expect_bool(val, line, key, mut diags) is .Some(b) { grants.selection = b }
         true
+    } else if key == "selection_edits" {
+        seen.v2_caps.push((line, key.clone()))
+        if ext_expect_str_list(val, line, key, mut diags) is .Some(xs) { grants.selection_edits = xs }
+        true
     } else if key == "selection_field" {
         seen.v2_caps.push((line, key.clone()))
         if ext_expect_str(val, line, key, mut diags) is .Some(id) {
@@ -206,6 +210,39 @@ priv fn ext_apply_widget_kv(
     }
 }
 
+/// A background edit can send only to one literal loopback origin. The plugin
+/// host separately enforces the exact grant on each request and blocks redirects.
+priv fn ext_edit_grants_ok(g: plugin.Grants) -> bool {
+    if !g.selection || !g.sensitive || g.selection_field.is_empty() || g.http.len() != 1 ||
+        g.clipboard is .ReadWrite || g.store || g.secrets || !g.open_schemes.is_empty() { return false }
+    let base = "http://127.0.0.1:"
+    let origin = g.http[0]
+    if !origin.starts_with(base) { return false }
+    let port = std.num.parse_u64(origin[base.len()..origin.len()]) ?? return false
+    port > 0 && port <= 65535 && origin == "$base$port"
+}
+
+priv fn ext_validate_selection_edits(m: ExtManifest, line: u32, mut diags: Vec<ExtDiagnostic>) {
+    let edits = m.wasm_grants.selection_edits
+    if edits.is_empty() || edits.len() > 32 || !ext_edit_grants_ok(m.wasm_grants) {
+        ext_push_err(mut diags, line, "ext.manifest.invalid_capability", "selection_edits requires 1–32 commands, sensitive selection input, one HTTP loopback port, no storage, open schemes or clipboard reads")
+        return ()
+    }
+    for i in 0..edits.len() {
+        let found = false
+        for c in m.commands {
+            if c.name == edits[i] && c.args.is_empty() && ext_command_exec(c, !m.wasm.is_empty()) is .Some(.Wasm { no_view: false, inline: false, .. }) {
+                found = true
+            }
+        }
+        for j in 0..i { if edits[i] == edits[j] { found = false } }
+        if !found {
+            ext_push_err(mut diags, line, "ext.manifest.invalid_capability", "selection_edits must name distinct WASM view commands without arguments")
+            return ()
+        }
+    }
+}
+
 /// Validate `schema = 2` keys and `[[widgets]]` against the resolved `m.schema`.
 priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut diags: Vec<ExtDiagnostic>) {
     if !seen.has_schema && !seen.has_legacy_ext {
@@ -234,6 +271,9 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
                 ext_push_err(mut diags, ln, "ext.manifest.invalid_capability", "selection_field requires selection = true and sensitive = true")
             }
         }
+    }
+    for (ln, key) in seen.v2_caps {
+        if key == "selection_edits" { ext_validate_selection_edits(m, ln, mut diags) }
     }
     if seen.has_wasm && !ext_wasm_rel_valid(m.wasm) {
         ext_push_err(mut diags, seen.wasm_line, "ext.manifest.invalid_wasm", "invalid wasm path '${m.wasm}' (expected a relative .wasm path without '..')")

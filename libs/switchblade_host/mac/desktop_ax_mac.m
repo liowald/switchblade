@@ -8,6 +8,7 @@
 
 @implementation SBAXSelection
 @end
+static void ax_replace_reset(void);
 static void ax_open_dialog_clear(SwitchbladeDesktop *d);
 static void ax_probe_open_dialog(SwitchbladeDesktop *d, pid_t pid, uint64_t my_seq);
 #include <stdio.h>
@@ -79,6 +80,7 @@ uint64_t ax_capture_metadata(SwitchbladeDesktop *d) {
         atomic_store(&d->last_external_pid, (int32_t)pid);
     }
     pthread_mutex_lock(&d->ax_mu);
+    if (d->ax.seq == 0) ax_replace_reset();
     uint64_t seq = d->ax.seq + 1uLL;
     if (d->ax.selection) CFRelease(d->ax.selection);
     memset(&d->ax, 0, sizeof(d->ax));
@@ -224,6 +226,8 @@ static AxResult ax_sample(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, SBAXSe
     if (valid != AxReady) probe->stage = "foreground";
     return valid == AxReady ? result : valid;
 }
+
+#include "desktop_ax_replace.h"
 
 static bool ax_capture_phase1(SwitchbladeDesktop *d, uint64_t my_seq) {
     pthread_mutex_lock(&d->ax_mu);

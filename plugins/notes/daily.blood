@@ -1,0 +1,78 @@
+/// The host resolves local civil time at launch. Older hosts supply no date.
+/// Never substitute a UTC day or infer the date from a note's editable title.
+namespace notes
+
+priv const DAILY_ERROR: str = "This daily note couldn’t be read. Check local storage."
+
+priv fn valid_day(day: str) -> bool {
+    if day.len() != 10 { return false }
+    for i in 0..day.len() {
+        if i == 4 || i == 7 {
+            if day.byte(i) != '-' { return false }
+        } else if !std.text.is_ascii_digit(day.byte(i)) {
+            return false
+        }
+    }
+    let y = std.text.parse_u64(day[0..4]) ?? return false
+    let m = std.text.parse_u64(day[5..7]) ?? return false
+    let d = std.text.parse_u64(day[8..10]) ?? return false
+    if y == 0 || m < 1 || m > 12 || d == 0 { return false }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    if m == 2 { return d <= (if leap { 29 } else { 28 }) }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return d <= 30 }
+    d <= 31
+}
+
+/// The suffix survives title edits and archive moves. A companion pointer
+/// allows a direct lookup without scanning every note on the launcher's thread.
+priv fn day_of(key: str) -> str {
+    if !key.contains("/daily-") { return "" }
+    let parts = std.text.split(key, "/")
+    if parts.len() != 3 || (parts[0] != "notes" && parts[0] != "archive") { return "" }
+    let date = std.text.strip_prefix(parts[2], "daily-") ?? return ""
+    if valid_day(date) { date } else { "" }
+}
+
+priv fn read_daily(day: str) -> Result<Option<Note>, str> needs { plugin.Store } {
+    let entry = (try plugin.Store.get("daily/$day")).ok() ?? return .Err(READ_ERROR)
+    let raw = entry ?? return .Ok(.None)
+    // The longest valid link has the archive prefix and a 20-digit sort key.
+    if raw.len() > note_key(true, 0, "daily-$day").len() { return .Err(DAILY_ERROR) }
+    let key = (try std.text.from_utf8(raw)).ok() ?? return .Err(DAILY_ERROR)
+    if day_of(key) != day { return .Err(DAILY_ERROR) }
+    let bytes = (try plugin.Store.get(key)).ok() ?? return .Err(READ_ERROR)
+    let stored = bytes ?? return .Err(DAILY_ERROR)
+    let data = decoded(stored) ?? return .Err(DAILY_ERROR)
+    if note_key(key.starts_with(folder(true)), data.updated, "daily-$day") != key { return .Err(DAILY_ERROR) }
+    .Ok(.Some(Note { key: move key, data: move data }))
+}
+
+priv fn open_daily(mut s: State, day: str) needs { plugin.Store } {
+    s.screen = .Date
+    if !valid_day(day) {
+        s.error = if day.is_empty() { "Local date unavailable. Enter YYYY-MM-DD." }
+            else { "Enter a valid local date in YYYY-MM-DD format." }
+        return
+    }
+    s.day = day.clone()
+    match read_daily(day) {
+        .Err(message) => s.error = message,
+        .Ok(.None) => {
+            edit(mut s)
+            s.day = day.clone()
+            s.draft = "$day\n\n"
+        }
+        .Ok(.Some(note)) => {
+            s.error = ""
+            s.archived = note.key.starts_with(folder(true))
+            s.current = .Some(move note)
+            if s.archived { s.screen = .Reader } else { edit(mut s) }
+        }
+    }
+}
+
+priv fn submit_date(mut s: State, fields: Vec<plugin.FieldEntry>) needs { plugin.Store } {
+    if fields.len() == 1 && fields[0].id == "date" && fields[0].value is .Text(value) {
+        open_daily(mut s, std.text.trim(value))
+    }
+}

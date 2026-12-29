@@ -698,6 +698,20 @@ test "dispatch enforces HTTP allowlist, secret injection, 16 in-flight cap, and 
     }
 }
 
+test "sensitive guests cannot persist selections through diagnostic logs" {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
+        for sensitive in [false, true] {
+            let grants = plugin.Grants { sensitive, selection: true }
+            let .Ok(inst) = spawn_minimal(grants, PluginKv.new()) else { assert false; return }
+            let outcome = TurnOutcome { dirty: false, effects: [], pending_events: [] }
+            let reply = dispatch_host_call(mut inst, .LogWrite { level: .Info, message: "synthetic draft" }, sample_turn(), false, mut outcome)
+            assert reply is .Ok && outcome.effects.is_empty()
+            assert inst.logs().len() == (if sensitive { 0 } else { 1 })
+            inst.close()
+        }
+    }
+}
+
 test "dispatch enforces ClipPaste user gesture, ShellOpenUrl schemes, and RandomBytes" {
     provide { Entropy.Deterministic, KvWriter.Memory } {
         let grants = plugin.Grants {

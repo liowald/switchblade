@@ -1,0 +1,229 @@
+/// No desktop, clipboard, user files, network or model access.
+namespace switchblade
+
+priv const EDIT_FIXTURE: str = """
+schema = 2
+abi = 1
+slug = "writer"
+title = "Writer"
+wasm = "plugin.wasm"
+
+[capabilities]
+selection = true
+sensitive = true
+selection_field = "source"
+selection_edits = ["fix"]
+http = ["http://127.0.0.1:1234"]
+clipboard = "write"
+
+[[commands]]
+name = "fix"
+title = "Fix"
+mode = "view"
+"""
+
+priv const EDIT_ORIGIN: str = "http://127.0.0.1:1234"
+priv const EDIT_URI: str = "ext:writer/fix"
+
+pub layer Store.EditFixture: Store {
+    fn read_private_checked(path: str) -> ConfigRead {
+        let digest = std.text.repeat("0", 64)
+        if path.ends_with("/selection-edits.tsv") { .Text { text: "$EDIT_URI\t$EDIT_ORIGIN\t$digest\t$digest\n" } }
+        else { .Missing }
+    }
+    fn write_config(_home: str, _name: str, _text: str) -> bool { false }
+    fn read_private(_path: str) -> str { "" }
+    fn write_private(_path: str, _text: str) -> bool { false }
+    fn unlink(_path: str) {}
+}
+
+priv fn edit_fixture_state() -> LauncherState {
+    let parsed = parse_ext_manifest(EDIT_FIXTURE, true)
+    let st = test_launcher(ViewMode.Root, false)
+    st.home = "/fixture"
+    st.platform = .MacOS
+    st.visible = true
+    let seen: Map<str, bool> = Map.new()
+    let _ = ExtRegistry.register_manifest(mut st.catalog.exts, mut seen, parsed.manifest, .UserExt, "/fixture/writer/switchblade.toml", "", "")
+    st
+}
+
+test "selection edits require explicit view commands and exactly one literal local HTTP origin" {
+    assert parse_ext_manifest(EDIT_FIXTURE, true).ok
+    for other in ["", "http://localhost:1234", "http://127.0.0.1:01234", "http://127.0.0.1:0",
+                  "http://127.0.0.1:65536", "http://127.0.0.1:1234@other", "http://127.0.0.1:1234/path",
+                  "https://example.com", "http://127.0.0.1:1234\", \"https://example.com"] {
+        assert !parse_ext_manifest(EDIT_FIXTURE.replace(EDIT_ORIGIN, other), true).ok
+    }
+    for (key, value) in [
+        ("selection = true", "selection = false"), ("sensitive = true", "sensitive = false"),
+        ("selection_field", "missing_field"), ("[\"fix\"]", "[]"),
+        ("[\"fix\"]", "[\"fix\", \"fix\"]"), ("[\"fix\"]", "[\"typo\"]"),
+        ("mode = \"view\"", "mode = \"no-view\""), ("clipboard = \"write\"", "clipboard = \"read_write\""),
+        ("clipboard = \"write\"", "store = true"), ("clipboard = \"write\"", "secrets = true"),
+    ] { assert !parse_ext_manifest(EDIT_FIXTURE.replace(key, value), true).ok }
+}
+
+test "a manifest alone cannot authorize a write and grants bind both command and port" {
+    provide { Store.None } {
+        assert plugin_edit_approval("/fixture", EDIT_URI, EDIT_ORIGIN) is .None
+    }
+    provide { Store.EditFixture } {
+        assert plugin_edit_approval("/fixture", EDIT_URI, EDIT_ORIGIN) is .Some
+        assert plugin_edit_approval("/fixture", EDIT_URI, "http://127.0.0.1:1235") is .None
+        assert plugin_edit_approval("/fixture", "ext:other/fix", EDIT_ORIGIN) is .None
+        assert plugin_edit_approval("", EDIT_URI, EDIT_ORIGIN) is .None
+    }
+}
+
+test "replacing either the guest or its manifest invalidates the host approval" {
+    let old = std.bytes.of_str("abc")
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let approval = "$EDIT_URI\t$EDIT_ORIGIN\t$digest\t$digest"
+    assert plugin_edit_bytes_match(approval, EDIT_URI, EDIT_ORIGIN, old.view_of(), "abc")
+    assert !plugin_edit_bytes_match(approval, EDIT_URI, EDIT_ORIGIN, std.bytes.of_str("abC").view_of(), "abc")
+    assert !plugin_edit_bytes_match(approval, EDIT_URI, EDIT_ORIGIN, old.view_of(), "abc\n")
+    assert !plugin_edit_bytes_match(approval, EDIT_URI, "http://127.0.0.1:9999", old.view_of(), "abc")
+}
+
+test "direct edits reject switched off commands, headless runs and external providers" {
+    provide { Extensions.Demo } {
+        let st = edit_fixture_state()
+        let .Some(cmd) = ExtRegistry.find_uri(st.catalog.exts, EDIT_URI) else { assert false; return }
+        assert plugin_edit_target(st, cmd) is .Some
+        st.headless = true
+        assert plugin_edit_target(st, cmd) is .None
+        st.headless = false
+        st.rt.ctl_running_row = true
+        assert plugin_edit_target(st, cmd) is .None
+        st.rt.ctl_running_row = false
+        st.demo = true
+        assert plugin_edit_target(st, cmd) is .None
+        st.demo = false
+        st.platform = .Windows
+        assert plugin_edit_target(st, cmd) is .None
+        st.platform = .Linux
+        assert plugin_edit_target(st, cmd) is .Some
+        st.catalog.exts.packs[0].source = .AppBundle
+        assert plugin_edit_target(st, cmd) is .None
+        st.catalog.exts.packs[0].source = .UserExt
+        assert OverrideStore.set_ext_on(mut st.overrides, "ext:writer", false)
+        assert plugin_edit_target(st, cmd) is .None
+    }
+}
+
+test "the Mac reports Accessibility trust without exposing the editor or selection" {
+    provide { std.sys.Host, AppTest } {
+        let st = edit_fixture_state()
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.input.context_sel = "SYNTHETIC_SELECTION"
+        let status = "{\"op\":\"status\"}"
+        let reply = ctl_dispatch_live(mut st, mut vs, host, status, 0)
+        assert reply.contains("\"accessibility_trusted\":true") && !reply.contains("SYNTHETIC_SELECTION")
+        provide { Input.Untrusted } {
+            assert ctl_dispatch_live(mut st, mut vs, host, status, 1).contains("\"accessibility_trusted\":false")
+        }
+        st.headless = true
+        assert ctl_dispatch_live(mut st, mut vs, host, status, 2).contains("\"accessibility_trusted\":null")
+    }
+}
+
+test "only an unmodified, complete, fresh desktop snapshot can reach a direct command" {
+    let ctx = ContextAttachment { capture_seq: 9, attached: true, status: .Ready, selected_text: "Grüße!\r\n🌍", app_name: "Example" }
+    assert plugin_edit_source_ok(ctx, 9)
+    assert !plugin_edit_source_ok(ctx, 8) && !plugin_edit_source_ok(ctx, 0)
+    ctx.from_clipboard = true
+    assert !plugin_edit_source_ok(ctx, 9)
+    ctx.from_clipboard = false
+    ctx.bundle_id = "com.apple.Terminal"
+    assert !plugin_edit_source_ok(ctx, 9)
+    ctx.bundle_id = "example.editor"
+    for status in [AxStatus.Pending, AxStatus.Changed, AxStatus.NoFocus, AxStatus.ExcludedSecure, AxStatus.TimedOut, AxStatus.Incomplete, AxStatus.TooLarge] {
+        ctx.status = status
+        assert !plugin_edit_source_ok(ctx, 9)
+    }
+    ctx.status = .Ready
+    ctx.selected_text = "a\rb"
+    assert !plugin_edit_source_ok(ctx, 9)
+}
+
+test "an edit can send once, without secondary effects or follow-up grants" {
+    let st = test_launcher(ViewMode.Root, false)
+    st.visible = false
+    st.live.plugin_edit = PluginEdit { stage: .Generating, origin: EDIT_ORIGIN }
+    let req = plugin.host.OutboundHttp {
+        req_id: plugin.ReqId { raw: 5 }, method: "POST", url: "$EDIT_ORIGIN/v1/chat/completions",
+        headers: [], body: [], stream: false, timeout_ms: 90_000,
+    }
+    let turn = plugin.host.TurnOutcome { dirty: true, effects: [.HttpSend(req.clone())], pending_events: [] }
+    assert plugin_edit_safe_turn(st, turn)
+    st.live.plugin_edit.request_id = .Some(5)
+    assert !plugin_edit_safe_turn(st, turn)
+    st.live.plugin_edit.request_id = .None
+    turn.effects.push(.ClosePanel)
+    assert !plugin_edit_safe_turn(st, turn)
+    turn.effects = [.Toast { message: "echo" }]
+    assert !plugin_edit_safe_turn(st, turn)
+    req.stream = true
+    turn.effects = [.HttpSend(req.clone())]
+    assert !plugin_edit_safe_turn(st, turn)
+    req.stream = false
+    req.url = "$EDIT_ORIGIN/other"
+    turn.effects = [.HttpSend(req)]
+    assert !plugin_edit_safe_turn(st, turn)
+    turn.effects = []
+    turn.pending_events.push(.Back)
+    assert !plugin_edit_safe_turn(st, turn)
+}
+
+test "selection results preserve CRLF, reject mixed endings, loading and review views" {
+    let answer = plugin.detail("One\nTwo", selection_result: true)
+    assert plugin_edit_result(answer, "one\r\ntwo") == .Some("One\r\nTwo")
+    assert plugin_edit_result(answer, "one\ntwo") == .Some("One\nTwo")
+    assert plugin_edit_result(answer, "one\ntwo\r\n") is .None
+    assert plugin_edit_result(plugin.detail("Review"), "source") is .None
+    assert plugin_edit_result(plugin.detail("Wait", selection_result: true, loading: true), "source") is .None
+    assert plugin_edit_result(plugin.detail("Partial", selection_result: true, error: "Oops"), "source") is .None
+    assert plugin_edit_result(plugin.detail(" ", selection_result: true), "source") is .None
+}
+
+test "Linux without a pre-show anchor cannot use a new focus and a summon cancels the request" {
+    provide { std.sys.Host, AppTest } { provide { Store.EditFixture, Clipboard.None } {
+        let st = edit_fixture_state()
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.platform = .Linux
+        app_run_ext_hotkey(mut st, mut vs, host, EDIT_URI, 10)
+        assert !st.visible && st.live.plugin_edit.stage is .Capturing && st.live.plugin_edit.seq == 0
+        assert plugin_edit_due(st.live.plugin_edit, 11)
+        app_summon(mut st, mut vs, host, 12)
+        assert st.visible && st.live.plugin_edit.stage is .Idle
+        app_plugin_edit_tick(mut st, mut vs, host, EDIT_CAPTURE_NS)
+        assert st.visible && st.live.plugin.inst is .None
+    } }
+}
+
+test "stale completions and replacement acknowledgements cannot reuse or overwrite another request" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Root, false)
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        st.visible = false
+        st.live.plugin_edit = PluginEdit { stage: .Capturing, seq: 13, deadline_ns: 999 }
+        app_plugin_edit_captured(mut st, mut vs, host, ContextAttachment { capture_seq: 12, status: .Ready }, 10)
+        assert st.live.plugin_edit.stage is .Capturing
+        app_plugin_edit_captured(mut st, mut vs, host, ContextAttachment { capture_seq: 13, status: .Pending }, 20)
+        assert st.live.plugin_edit.stage is .Capturing
+        app_plugin_edit_captured(mut st, mut vs, host, ContextAttachment { capture_seq: 14, status: .Ready }, 30)
+        assert st.live.plugin_edit.stage is .Idle
+        st.live.plugin_edit = PluginEdit { stage: .Generating, instance_id: 53, request_id: .Some(6), seq: 14, source: "source", deadline_ns: 999 }
+        let ev = HttpEvent { kind: .Response, status: 200 }
+        app_plugin_edit_response(mut st, host, 54, 6, ev, 40)
+        app_plugin_edit_response(mut st, host, 53, 5, ev, 41)
+        app_plugin_edit_status(mut st, host, 2, 42)
+        assert st.live.plugin_edit.stage is .Generating
+        app_plugin_edit_tick(mut st, mut vs, host, 1000)
+        assert st.live.plugin_edit.stage is .Idle && st.live.plugin_edit.source.is_empty()
+    }
+}
