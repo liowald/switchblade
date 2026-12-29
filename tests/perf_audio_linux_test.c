@@ -24,8 +24,8 @@
     } \
 } while (0)
 
-// Minimal stubs for shell/wm/http symbols referenced by os_linux*.c.
-bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return true; }
+// Handle 1 represents a live window backed only by the fake clipboard tools.
+bool gui2_linux_shell_is_headless(uint64_t host) { return host != 1u; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }
@@ -361,7 +361,8 @@ static void test_clip_gen_gate(const char *root) {
              "  *) printf '%%s' \"$SB_TEXT\" ;;\n"
              "esac\n", logp, png);
     write_script(bin, "wl-paste", script);
-    write_script(bin, "wl-copy", "#!/bin/sh\n/bin/cat >/dev/null\n");
+    snprintf(script, sizeof(script), "#!/bin/sh\necho copy >> '%s'\n/bin/cat >/dev/null\n", logp);
+    write_script(bin, "wl-copy", script);
 
     setenv("PATH", bin, 1);
     setenv("WAYLAND_DISPLAY", "wayland-test", 1);
@@ -371,6 +372,20 @@ static void test_clip_gen_gate(const char *root) {
     setenv("SB_TEXT", "alpha", 1);
 
     uint8_t buf[256], out[512];
+
+    // No clipboard backend may run for an invalid or headless window, even
+    // before the watcher knows whether this compositor supports data control.
+    for (uint64_t host = 0; host <= 2; host += 2) {
+        CHECK(switchblade_mac_clipboard_sync(host) == 0u);
+        CHECK(switchblade_mac_read_clipboard(host, buf, sizeof(buf)) == 0u);
+        CHECK(switchblade_mac_clipboard_poll(host, buf, sizeof(buf)) == 0u);
+        CHECK(switchblade_mac_clipboard_poll_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+        CHECK(switchblade_mac_write_clipboard(host, (const uint8_t *)"test", 4u) == 0u);
+        CHECK(switchblade_mac_write_clipboard_image(host, (const uint8_t *)png, strlen(png)) == 0u);
+        CHECK(switchblade_mac_write_clipboard_file(host, (const uint8_t *)png, strlen(png)) == 0u);
+        CHECK(count_lines(logp) == 0);
+    }
+    printf("PASS test_headless_clipboard (no tool calls)\n");
 
     // Baseline (no watcher: gen = 0): 5 idle ticks spaced past the 120ms inspect cache TTL.
     g_test_gen = 0; g_test_exact = false;
@@ -412,6 +427,9 @@ static void test_clip_gen_gate(const char *root) {
     // Self-write suppression (gen = 3): suppressed, then 0 spawns on subsequent ticks.
     setenv("SB_TEXT", "self-val", 1);
     CHECK(switchblade_mac_write_clipboard(1, (const uint8_t *)"self-val", 8u) == 1u);
+    // The writer detaches after accepting the input pipe. Wait for its actual exec.
+    for (int i = 0; i < 100 && count_lines(logp) == 0; i++) sleep_ms(5);
+    CHECK(count_lines(logp) == 1);
     g_test_gen = 3;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     unlink(logp);

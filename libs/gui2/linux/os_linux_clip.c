@@ -248,7 +248,7 @@ static uint64_t linux_read_clipboard_text(uint8_t *buf, uint64_t cap, bool *out_
 }
 
 uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap) {
-    (void)host;
+    if (gui2_linux_shell_is_headless(host)) return 0;
     return linux_read_clipboard_text(buf, cap, NULL);
 }
 
@@ -323,7 +323,7 @@ static uint8_t *linux_read_clipboard_png(ClipBackend be, size_t *out_len, bool *
 }
 
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len) {
-    (void)host;
+    if (gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_write_backend();
     if (be == CLIP_BACKEND_NONE) return 0;
     char *argv_wl[] = { (char *)"wl-copy", NULL };
@@ -344,6 +344,7 @@ uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uin
 }
 
 uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
+    if (gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_read_backend();
     g_last_clip_hash = 0;
     g_last_img_hash = 0;
@@ -375,7 +376,7 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
 }
 
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap) {
-    if (!buf || cap == 0) return 0;
+    if (!buf || cap == 0 || gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_read_backend();
     uint64_t gen = 0;
     if (be == CLIP_BACKEND_NONE || linux_clip_begin_poll(be, false, &gen)) return 0;
@@ -410,7 +411,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
 }
 
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *d, uint64_t dl, uint8_t *o, uint64_t oc) {
-    if (!d || dl == 0 || !o || oc == 0) return 0;
+    if (!d || dl == 0 || !o || oc == 0 || gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_read_backend();
     uint64_t gen = 0;
     if ((be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) || linux_clip_begin_poll(be, true, &gen)) return 0;
@@ -490,7 +491,7 @@ uint64_t switchblade_mac_clipboard_source(uint64_t host, uint8_t *o, uint64_t oc
 }
 
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *p, uint64_t pl) {
-    (void)host;
+    if (gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_write_backend();
     if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
     char path[1024]; os_lin_cstr_from_slice(path, sizeof(path), p, pl);
@@ -535,8 +536,7 @@ uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *p, 
 }
 
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *p, uint64_t pl) {
-    (void)host;
-    if (!p || pl == 0 || pl >= 2048u) return 0;
+    if (!p || pl == 0 || pl >= 2048u || gui2_linux_shell_is_headless(host)) return 0;
     ClipBackend be = pick_clip_write_backend();
     if (be != CLIP_BACKEND_WL && be != CLIP_BACKEND_XCLIP) return 0;
     char raw_path[2048];

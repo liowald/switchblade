@@ -54,10 +54,8 @@ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len
 }
 
 uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
-    if (gui2_linux_shell_is_headless(host)) return 0;
     return switchblade_mac_read_clipboard(host, out, cap);
 }
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
-    if (gui2_linux_shell_is_headless(host)) return 0;
     return switchblade_mac_write_clipboard(host, text, len);
 }
