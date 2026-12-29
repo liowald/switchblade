@@ -1,0 +1,27 @@
+schema = 2
+abi = 1
+slug = "text-actions"
+title = "Text Actions"
+version = "0.1.0"
+icon = "textformat"
+tint = "purple"
+wasm = "plugin.wasm"
+
+[capabilities]
+selection = true
+selection_field = "source"
+sensitive = true
+clipboard = "write"
+notify = true
+
+[[commands]]
+name = "change-case"
+title = "Change Case"
+mode = "view"
+keywords = ["capital", "camel", "snake", "kebab", "pascal", "upper", "lower", "sentence", "title", "dot", "path", "header", "constant", "swap", "alternating", "random"]
+
+[[commands]]
+name = "clean-links"
+title = "Clean Links"
+mode = "view"
+keywords = ["url", "link cleaner", "utm", "strip tracking", "remove trackers"]

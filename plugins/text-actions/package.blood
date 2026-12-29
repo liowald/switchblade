@@ -1,0 +1,5 @@
+Package {
+    name: "text_actions"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

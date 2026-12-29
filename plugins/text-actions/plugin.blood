@@ -1,0 +1,154 @@
+/// Offline text utilities. A selection preloads the command. Only a deliberate
+/// Copy action changes the clipboard, and no text is stored between sessions.
+namespace text_actions
+
+priv const MAX_INPUT: u64 = 4096
+priv const MAX_PREVIEW: u64 = 48
+
+priv enum Stage {
+    Edit
+    Choices
+    Result { title: str, text: str }
+}
+
+pub struct State {
+    links: bool
+    source: str = ""
+    seed: u64
+    stage: Stage = .Edit
+    previews: Vec<str> = []
+    error: str = ""
+}
+
+priv fn input_error(s: str) -> str {
+    if s.len() > MAX_INPUT { return "Choose a shorter selection (4 KiB maximum)." }
+    if std.text.trim(s).is_empty() { return "Type or paste text to continue." }
+    let normalized = if s.contains("\r") { s.replace("\r\n", "\n") } else { s.clone() }
+    if plugin.sanitize_text(normalized, true) != normalized { return "Remove invisible control characters before converting." }
+    ""
+}
+
+priv fn display_sample(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() && at < MAX_PREVIEW {
+        let end = std.text.next_grapheme(s, at)
+        if end > MAX_PREVIEW { break }
+        at = end
+    }
+    s[0..at].clone()
+}
+
+priv fn prepare(mut st: State, s: str) {
+    st.error = input_error(s)
+    if !st.error.is_empty() { return }
+    st.source = s.clone()
+    if st.links {
+        let r = clean_links(s)
+        let title = if r.removed == 0 { "No trackers removed" }
+            else if r.removed == 1 { "Removed 1 tracker" }
+            else { "Removed ${r.removed} trackers" }
+        if r.protected == 1 { title.push(" · Skipped 1 link") }
+        else if r.protected > 1 { title.push(" · Skipped ${r.protected} links") }
+        st.stage = .Result { title, text: r.text }
+        return
+    }
+    // Never transform the whole input 21 times. Cache only short previews,
+    // then compute the exact full result on action with the same random seed.
+    let sample = display_sample(s)
+    st.seed += 1
+    st.previews.clear()
+    for (style, _) in STYLES {
+        let preview = convert(sample, style, st.seed).replace("\n", " ").replace("\t", " ")
+        if sample.len() < s.len() { preview.push("…") }
+        st.previews.push(move preview)
+    }
+    st.stage = .Choices
+}
+
+pub fn init(ctx: plugin.InitContext) -> State {
+    let links = ctx.trigger is .Command { name, .. } && name == "clean-links"
+    let st = State { links, seed: ctx.mono_ms }
+    if ctx.selection is .Some(s) && !s.is_empty() { prepare(mut st, s) }
+    st
+}
+
+priv fn copy_result(text: str) needs { plugin.Clipboard, plugin.Notify } {
+    match try plugin.Clipboard.copy(text) {
+        .Ok(_) => plugin.Notify.toast("Copied")
+        .Err(_) => plugin.Notify.toast("Could not copy the result")
+    }
+}
+
+priv fn action(mut st: State, id: str, item: str) needs { plugin.Clipboard, plugin.Notify } {
+    if id == "edit" {
+        st.stage = .Edit
+        return
+    }
+    if st.stage is .Result { text, .. } {
+        if id == "copy" { copy_result(text) }
+        return
+    }
+    if !(st.stage is .Choices) || (id != "copy" && id != "preview") { return }
+    for (style, title) in STYLES {
+        if item != style { continue }
+        let output = convert(st.source, style, st.seed)
+        if id == "copy" {
+            copy_result(output)
+        } else {
+            st.stage = .Result { title: title.clone(), text: move output }
+        }
+        return
+    }
+}
+
+pub fn on(mut st: State, ev: plugin.Event) needs { plugin.Clipboard, plugin.Notify } {
+    match ev {
+        .FieldChange { id, .. } => if id == "source" { st.error = "" }
+        .Submit { fields } => {
+            if !(st.stage is .Edit) || fields.len() != 1 || fields[0].id != "source" { return }
+            if fields[0].value is .Text(text) { prepare(mut st, text) }
+        }
+        .Back => st.stage = if !st.links && st.stage is .Result { .Choices } else { .Edit }
+        .Action { id, item_id } => action(mut st, id, item_id)
+        _ => ()
+    }
+}
+
+priv fn edit_action() -> plugin.Action {
+    plugin.action("edit", "Edit Input", icon: "pencil", shortcut: "primary+e")
+}
+
+priv fn copy_action() -> plugin.Action {
+    plugin.action("copy", "Copy Result", icon: "doc.on.doc", shortcut: "primary+c")
+}
+
+priv fn choices(st: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = Vec.with_capacity<plugin.ListItem>(STYLES.len())
+    for i in 0..STYLES.len() {
+        let (id, label) = STYLES[i]
+        items.push(plugin.item(id, label, icon: "textformat", subtitle: st.previews[i].clone(),
+            keywords: [id.clone()], actions: [
+                copy_action(),
+                plugin.action("preview", "View Full Result", icon: "eye", shortcut: "primary+p"),
+            ]))
+    }
+    plugin.list(
+        items: move items, filter: .Host, placeholder: "Filter case styles…",
+        can_go_back: true, actions: [edit_action()],
+        empty: .Some(plugin.empty("No matching style", message: "Try snake, title or camel.")),
+    )
+}
+
+pub fn draw(st: State) -> plugin.View {
+    match st.stage {
+        .Edit => plugin.form([
+            .TextArea { id: "source", label: "Source text", value: st.source.clone(), error: "",
+                placeholder: "Type or paste text · Shift-Return for a new line" }
+        ], title: if st.links { "Clean Links" } else { "Change Case" },
+            submit_label: if st.links { "Preview Clean Links" } else { "Choose Case" },
+            error: st.error.clone())
+        .Choices => choices(st)
+        .Result { title, text } => plugin.detail(text, title: title.clone(), can_go_back: true,
+            actions: [copy_action(), edit_action()])
+    }
+}
