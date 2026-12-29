@@ -11,6 +11,10 @@ priv const MAX_BODY: u64 = 32_768
 priv const INVALID: str = "Qwen returned an invalid response. Try again."
 priv const TOO_LONG: str = "Select a shorter passage (8 KiB maximum)."
 
+/// Keep input and output distinct. Qwen can otherwise echo the input envelope,
+/// even for a simple spelling correction. Only direct edits require a schema.
+priv const EDIT_FORMAT: str = "{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"selection_edit\",\"strict\":true,\"schema\":{\"type\":\"object\",\"properties\":{\"edited_text\":{\"type\":\"string\"}},\"required\":[\"edited_text\"],\"additionalProperties\":false}}}"
+
 @derive(std.Json)
 priv struct Message {
     role: str
@@ -85,17 +89,26 @@ priv fn input_error(source: str) -> str {
     ""
 }
 
-priv fn request(op: Operation, source: str, history: Vec<Message>) -> plugin.HttpRequest {
+priv fn request(op: Operation, source: str, history: Vec<Message>, direct: bool) -> plugin.HttpRequest {
     let messages: Vec<Message> = Vec.with_capacity<Message>(history.len() + 2)
-    messages.push(Message { role: "system", content: instructions(op) })
+    messages.push(Message { role: "system", content: instructions(op, direct) })
     if op.kind is .Ask {
         for m in history { messages.push(m.clone()) }
         messages.push(Message { role: "user", content: source.clone() })
     } else {
-        let content = std.json.encode<Source>(Source { source_text: source.clone() })
+        // A trailing newline can make a sentence look like a list item. Reattach
+        // the exact boundary whitespace locally. Preserve indentation in blocks.
+        let (start, end) = content_bounds(source)
+        let line = source[start..end]
+        let input = if direct && !line.contains("\n") { line.clone() } else { source.clone() }
+        let content = std.json.encode<Source>(Source { source_text: move input })
         messages.push(Message { role: "user", content: move content })
     }
     let json = std.json.encode<Completion>(Completion { model: MODEL, messages: move messages })
+    if direct {
+        // The schema is constant. All input, including quoted source, goes through the JSON encoder.
+        json = "{\"response_format\":$EDIT_FORMAT,${json[1..json.len()]}"
+    }
     plugin.HttpRequest {
         method: "POST",
         url: ENDPOINT,
@@ -130,10 +143,12 @@ priv fn unquote(move raw: str) -> str {
 priv fn looks_like_envelope(text: str) -> bool {
     if !std.text.starts_with(text, "{") { return false }
     let pos = skip_space(text, 1)
-    let field = "\"source_text\""
-    if !std.text.matches_at(text, pos, field) { return false }
-    let colon = skip_space(text, pos + field.len())
-    colon < text.len() && text.byte(colon) == ':'
+    for field in ["\"source_text\"", "\"edited_text\""] {
+        if !std.text.matches_at(text, pos, field) { continue }
+        let colon = skip_space(text, pos + field.len())
+        return colon < text.len() && text.byte(colon) == ':'
+    }
+    false
 }
 
 /// Qwen sometimes copies JSON escapes into plain prose. Never guess for
@@ -165,7 +180,18 @@ priv fn cleaned(op: Operation, source: str, raw: str) -> Result<str, str> {
     .Ok("${source[0..before]}$answer${source[after..source.len()]}")
 }
 
-priv fn parse_response(op: Operation, source: str, response: plugin.HttpResponse) -> Result<str, str> {
+/// Validate the actual reply even when the server advertises schema support.
+/// Never unwrap the input field or silently accept an extra alternative.
+priv fn direct_result(content: str) -> Result<str, str> {
+    let bytes = std.bytes.of_str(content)
+    let obj = (try std.json.decode_value_bytes(bytes.view_of(), 2)).ok() ?? return .Err(INVALID)
+    let std.json.Value.Object { keys, values } = obj else { return .Err(INVALID) }
+    if keys.len() != 1 || keys[0] != "edited_text" { return .Err(INVALID) }
+    let std.json.Value.Str { value } = values[0] else { return .Err(INVALID) }
+    .Ok(value.clone())
+}
+
+priv fn parse_response(op: Operation, source: str, response: plugin.HttpResponse, direct: bool) -> Result<str, str> {
     if response.status != 200 { return .Err("Local AI returned HTTP ${response.status}. Check the model server.") }
     if response.body.len() > MAX_BODY { return .Err("The reply was too large. Try a shorter passage.") }
     let root = (try std.json.decode_value_bytes(response.body, 16)).ok() ?? return .Err(INVALID)
@@ -179,5 +205,10 @@ priv fn parse_response(op: Operation, source: str, response: plugin.HttpResponse
     }
     let message = (try choice.get("message")).ok() ?? return .Err(INVALID)
     if string_field(message, "role") != "assistant" { return .Err(INVALID) }
-    cleaned(op, source, string_field(message, "content"))
+    let content = string_field(message, "content")
+    if !direct { return cleaned(op, source, content) }
+    match direct_result(content) {
+        .Ok(value) => cleaned(op, source, value)
+        .Err(msg) => .Err(msg)
+    }
 }

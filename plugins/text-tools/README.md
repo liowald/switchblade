@@ -21,6 +21,13 @@ The plugin never reads the clipboard, logs text, saves conversations or retries 
 
 ## Enable direct edits
 
+For direct edits the local server must support a strict JSON schema in
+`response_format`. The request contains `source_text`. The reply must contain
+exactly one `edited_text` string. The plugin rejects echoed requests, extra
+fields, incomplete output and hidden control characters. It passes only the
+decoded text through the normal review checks. Manual drafts still use plain
+text. If you see **Review needed**, reopen the launcher to inspect the reason.
+
 Select text in an editor and run **Fix Spelling and Grammar**, **Optimize Prompt** or another approved writing command. The launcher hides, runs the command once, and updates the selection if it still matches. To start with a draft instead, open **AI Text Tools** and choose **Review Input First** from Actions. Ask and Translate always open drafts.
 
 Direct edits require the matching fork build and a host-owned file named `selection-edits.tsv` alongside the plugin stores in the Switchblade data directory. Create it with mode 0600. Each line holds the command ID, loopback origin, Wasm SHA-256 and manifest SHA-256 in that order, separated by literal tabs. Only approve commands and builds you trust.

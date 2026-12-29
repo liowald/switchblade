@@ -44,7 +44,7 @@ test "CRLF travels intact through the request and response without enabling conc
     let .Some(op) = operation("fix-spelling-and-grammar") else { assert false; return }
     let source = "\tA.\r\nB.\r\n"
     assert input_error(source).is_empty()
-    let req = request(op, source, [])
+    let req = request(op, source, [], false)
     let wire = std.json.decode<Completion>(std.text.from_utf8_lossy(req.body))?
     assert std.json.decode<Source>(wire.messages[1].content)?.source_text == source
     assert cleaned(op, source, "\r\nA.\r\nBee.\n") == .Ok("\tA.\r\nBee.\r\n")
@@ -65,4 +65,57 @@ test "reject returned transport objects after trimming and unwrapping unless the
     assert !looks_like_envelope("{\"source_text\"}")
     assert !looks_like_envelope("{")
     assert !looks_like_envelope("{\"source_text\" ")
+}
+
+test "direct edits constrain Qwen to a single answer distinct from the quoted input" {
+    let source = "this is teh test sentense"
+    for name in ["fix-spelling-and-grammar", "optimize-prompt"] {
+        let .Some(op) = operation(name) else { assert false; return }
+        let req = request(op, source, [], true)
+        let .Ok(root) = try std.json.decode_value_bytes(req.body, 12) else { assert false; return }
+        let .Ok(format) = try root.get("response_format") else { assert false; return }
+        assert string_field(format, "type") == "json_schema"
+        let .Ok(schema) = try format.get("json_schema") else { assert false; return }
+        assert string_field(schema, "name") == "selection_edit"
+        assert std.text.from_utf8_lossy(req.body).contains("\"required\":[\"edited_text\"],\"additionalProperties\":false")
+        let draft = request(op, source, [], false)
+        assert !std.text.from_utf8_lossy(draft.body).contains("response_format")
+        let padded = "\t$source \r\n"
+        assert request(op, padded, [], true).body == req.body
+        assert parse_response(op, padded, edit_success("Corrected."), true) == .Ok("\tCorrected. \r\n")
+        let block = "  first line\n  next line\n"
+        let block_req = request(op, block, [], true)
+        let block_wire = std.json.decode<Completion>(std.text.from_utf8_lossy(block_req.body))?
+        assert std.json.decode<Source>(block_wire.messages[1].content)?.source_text == block
+        assert parse_response(op, source, edit_success("This is the test sentence."), true) == .Ok("This is the test sentence.")
+        let quoted = "\tShe said \"hi\".\nNext 🦊\n"
+        assert parse_response(op, quoted, edit_success(quoted), true) == .Ok(quoted)
+    }
+}
+
+test "direct edits refuse ambiguous, truncated, echoed and unsafe replies" {
+    let .Some(op) = operation("fix-spelling-and-grammar") else { assert false; return }
+    for bad in [
+        "plain", "{}", "{\"source_text\":\"answer\"}", "{\"edited_text\":null}", "{\"edited_text\":[\"text\"]}",
+        "{\"edited_text\":\"one\",\"other\":true}", "{\"edited_text\":\"one\",\"edited_text\":\"two\"}",
+        "{\"edited_text\":\"x\"} trailing", "{\"edited_text\":\"x\"", "{\"edited_text\":\" \\n \"}",
+        "{\"edited_text\":\"a\\u202eb\"}", "{\"edited_text\":\"a\\u0000b\"}",
+    ] {
+        assert parse_response(op, "draft", success(bad), true) is .Err
+    }
+    for field in ["source_text", "edited_text"] {
+        assert parse_response(op, "draft", edit_success("{\"$field\":\"wrapped\"}"), true) is .Err
+    }
+    let valid = std.text.from_utf8_lossy(edit_success("Done.").body)
+    assert parse_response(op, "draft", response(std.text.replace(valid, "stop", "length")), true) is .Err
+}
+
+test "the structured result still passes the review for key details before replacement" {
+    provide { Offline } {
+        let st = direct_fixture("fix-spelling-and-grammar", "Ship 7 boxs.")
+        let .Waiting(id) = st.stage else { assert false; return }
+        complete(mut st, id, .Ok(edit_success("Ship 8 boxes.")))
+        assert st.stage is .Compare { reason, .. } && reason == "numbers"
+        assert draw(st) is .Detail(d) && !d.selection_result
+    }
 }

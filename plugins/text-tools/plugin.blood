@@ -47,7 +47,7 @@ priv fn edit(mut st: State) needs { plugin.Http } {
 priv fn send(mut st: State) needs { plugin.Http } {
     let op = st.op ?? return
     // Direct launches and explicit form submissions both use the validated snapshot.
-    match try plugin.Http.send(request(op, st.source, st.history)) {
+    match try plugin.Http.send(request(op, st.source, st.history, st.direct)) {
         .Ok(id) => st.stage = .Waiting(id)
         .Err(_) => {
             st.direct = false
@@ -80,7 +80,7 @@ priv fn complete(mut st: State, id: plugin.ReqId, result: Result<plugin.HttpResp
     if active != id { return }
     let op = st.op ?? return
     let reply: Result<str, str> = match result {
-        .Ok(response) => parse_response(op, st.source, response)
+        .Ok(response) => parse_response(op, st.source, response, st.direct)
         .Err(err) => if err.kind is .Timeout { .Err("No answer within 90 seconds. Try again.") }
             else { .Err("Cannot reach Qwen. Check the local server on port 1234.") }
     }

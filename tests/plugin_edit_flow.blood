@@ -107,7 +107,9 @@ priv fn flow_state(p: Platform) -> LauncherState needs { std.sys.Fs } {
 }
 
 priv fn flow_reply(id: u64, answer: str) -> HttpEvent {
-    let body = "{\"model\":\"qwen/qwen3.5-9b\",\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"$answer\"}}]}"
+    let encoded = std.json.encode<str>(answer)
+    let content = std.json.encode<str>("{\"edited_text\":$encoded}")
+    let body = "{\"model\":\"qwen/qwen3.5-9b\",\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":$content}}]}"
     sim_http_resp(id, 200, body, 0)
 }
 
