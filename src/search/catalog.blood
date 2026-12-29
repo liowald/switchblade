@@ -32,6 +32,22 @@ pub struct CatalogIndex {
 priv const FINDER_PATH: str = "/System/Library/CoreServices/Finder.app"
 priv const FINDER_LOCATIONS: str = "/System/Library/CoreServices/Finder.app/Contents/Applications"
 
+/// Finder destinations are named actions. Match a complete name before learned
+/// alternatives, allowing spaces at existing word starts ("Air Drop" for AirDrop).
+@budget(max_heap_allocs: 0)
+priv fn cat_finder_destination_match(app: AppRecord, q_low: str, terms: Vec<str>) -> bool {
+    if app.parent_dir != FINDER_LOCATIONS { return false }
+    if app.title_lower == q_low { return true }
+    if terms.len() < 2 { return false }
+    let offset: u64 = 0
+    for term in terms {
+        while offset < app.title_lower.len() && app.title_lower.byte(offset) == ' ' { offset = offset + 1 }
+        if !m_bit_set(app.ws_mask, offset) || find_sub_from(app.title_lower, term, offset) != .Some(offset) { return false }
+        offset = offset + term.len()
+    }
+    offset == app.title_lower.len()
+}
+
 /// Root application directories whose names are obvious, so rows carry no redundant parent label.
 priv fn path_dir_is_system_apps(dir: str) -> bool {
     if dir == "/Applications"
@@ -157,7 +173,7 @@ priv fn cat_finalize_dedupe(raw_apps: Vec<AppRecord>, home: str) -> CatalogIndex
         counts.insert(a.title_lower.clone(), prev + 1)
     }
     for i: u64 in 0..deduped.len() {
-        if (counts.get(deduped[i].title_lower) ?? 0) > 1 {
+        if deduped[i].dir_display.len() == 0 && (counts.get(deduped[i].title_lower) ?? 0) > 1 {
             deduped[i].dir_display = format_dir_display(deduped[i].parent_dir, home)
         }
     }

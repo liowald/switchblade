@@ -88,6 +88,9 @@ static void test_finder_catalog(NSString *tmp_root) {
                            airdrop, airCanon, locations];
     for (int pass = 0; pass < 3; pass++) {
         if (pass == 1) {
+            // A link sorted before the real bundle must not consume the canonical path.
+            SEC_CHECK([fm createSymbolicLinkAtPath:[locations stringByAppendingPathComponent:@"A Link.app"]
+                               withDestinationPath:airdrop error:nil]);
             SEC_CHECK([fm createSymbolicLinkAtPath:[apps stringByAppendingPathComponent:@"AirDrop Link.app"]
                                withDestinationPath:airdrop error:nil]);
         }
