@@ -223,16 +223,17 @@ priv fn snippet_encode_expander_tsv(store: SnippetStore) -> str {
     bytes_into_str(buf)
 }
 
-/// Parse a native auto-expand candidate (`<keyword_len>\n<template>`) and expand it through the shared
-/// placeholder grammar. None when the header is malformed or the template is empty.
-priv fn snippet_pending_expand(payload: str, ctx: SnippetExpandContext) -> Option<SnippetExpanded> {
-    let nl = (try std.text.find(payload, "\n")).ok() ?? return Option<SnippetExpanded>.None
-    if nl == 0 || nl > 2 || nl + 1 >= payload.len() { return Option<SnippetExpanded>.None }
-    let kw_len = std.num.parse_u64(payload[0..nl]) ?? return Option<SnippetExpanded>.None
-    if kw_len < 2 || kw_len > SNIPPET_MAX_KEYWORD_UTF16 { return Option<SnippetExpanded>.None }
+/// Validate a native auto-expand candidate (`<keyword_len>\n<template>`) before reading any context.
+/// Return the template and whether its expansion needs the clipboard.
+priv fn snippet_pending_template(payload: str) -> Option<(str, bool)> {
+    let nl = (try std.text.find(payload, "\n")).ok() ?? return .None
+    if nl == 0 || nl > 2 || nl + 1 >= payload.len() { return .None }
+    let kw_len = std.num.parse_u64(payload[0..nl]) ?? return .None
+    if kw_len < 2 || kw_len > SNIPPET_MAX_KEYWORD_UTF16 { return .None }
     let tpl = payload[nl + 1..payload.len()].clone()
-    if tpl_has_args(tpl) { return Option<SnippetExpanded>.None }
-    Option<SnippetExpanded>.Some(snippet_expand_with_cursor(tpl, ctx))
+    let (has_args, read_clip) = tpl_expansion_inputs(tpl)
+    if has_args { return .None }
+    .Some((tpl, read_clip))
 }
 
 /// Parse `encode_tsv` output. The header, blank and `#` lines are skipped, a line without a name is

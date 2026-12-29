@@ -20,6 +20,14 @@ priv fn snip_plain_ctx() -> SnippetExpandContext {
     SnippetExpandContext { now_s: 0, tz_offset_s: 0 }
 }
 
+/// Model the native path with a synthetic clipboard, unavailable unless the template requests it.
+priv fn snippet_pending_expand(payload: str, ctx: SnippetExpandContext) -> Option<SnippetExpanded> {
+    let (tpl, read_clip) = snippet_pending_template(payload) ?? return .None
+    let supplied = ctx.clone()
+    if !read_clip { supplied.clipboard = "" }
+    .Some(snippet_expand_with_cursor(tpl, supplied))
+}
+
 test "date, time and day expand on the local clock" {
     assert snippet_expand("{date}", snip_test_ctx()) == "2026-11-28"
     assert snippet_expand("{time}", snip_test_ctx()) == "09:05"
@@ -37,6 +45,37 @@ test "clipboard and selection expand, unknown braces stay as written" {
     assert snippet_expand("> {selection}", snip_test_ctx()) == "> picked words"
     assert snippet_expand("{nope} {clipboard}{", snip_test_ctx()) == "{nope} hello clip{"
     assert snippet_expand("plain", snip_test_ctx()) == "plain"
+}
+
+test "clipboard trim applies to one substitution and never rescans copied text" {
+    let ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: " \tA  B\n  {cursor}\r\n" }
+    let exp = snippet_expand_with_cursor(" {clipboard | trim} / {clipboard} ", ctx)
+    assert exp.text == " A  B\n  {cursor} /  \tA  B\n  {cursor}\r\n "
+    assert exp.cursor_back == 0
+    let blank = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: " \n\t " }
+    assert snippet_expand("<{clipboard | trim}>", blank) == "<>"
+    assert snippet_expand("<{clipboard | trim}>", snip_plain_ctx()) == "<>"
+    let tokens = snippet_tokens("{clipboard | trim} {clipboard}")
+    assert tokens.len() == 1 && tokens[0] == "{clipboard}"
+}
+
+test "global expansion reads only for supported clipboard tokens and counts the trimmed text" {
+    let payload = "4\n{cursor}{clipboard | trim}!"
+    assert snippet_pending_template("4\n{clipboard}") == .Some(("{clipboard}", true))
+    let quoted = "{date format=\"'{clipboard | trim}'\"}"
+    assert snippet_pending_template("4\n$quoted") == .Some((quoted, false))
+    assert snippet_pending_template("4\n{clipboard | trim} {argument name=\"Who\"}") is .None
+    assert snippet_pending_template("1\n{clipboard | trim}") is .None
+    let ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "  🙂\n" }
+    if snippet_pending_expand(payload, ctx) is .Some(exp) {
+        assert exp.text == "🙂!" && exp.cursor_back == 2
+    } else {
+        assert false
+    }
+    for token in ["{clipboard | trim | uppercase}", "{clipboard | trimLeft}", "{clipboard offset=1}", "{clipboard | trim"] {
+        assert snippet_pending_template("4\n$token") == .Some((token.clone(), false))
+        assert snippet_expand(token, ctx) == token
+    }
 }
 
 test "snippet_tokens lists placeholders in a fixed order" {
@@ -493,7 +532,7 @@ test "macOS global snippet expansion routes through the pending/take/apply ABI w
         assert !nat.contains("icucore")
         let app: str = std.sys.Fs.read_text("src/snippets/app_snippets.blood")?
         assert app.contains("if !host_snippets_pending(host) { return }")
-        assert app.contains("host_snippets_take") && app.contains("snippet_pending_expand") && app.contains("host_snippets_apply")
-        assert app.contains("std.text.contains(payload, \"{clipboard}\")")
+        assert app.contains("host_snippets_take") && app.contains("snippet_pending_template(payload)") && app.contains("host_snippets_apply")
+        assert app.contains("app_snippet_global_ctx(mut st, host, read_clip)") && app.contains("snippet_expand_with_cursor(tpl, ctx)")
     }
 }

@@ -222,6 +222,7 @@ in manually entered snippets. The importer flags unsupported placeholders for re
 | `{date format="…"}`, `{time format="…"}` | Same | Unicode (UTS #35) pattern letters `y M d E H h m s a`; quote text with `'…'` |
 | `{date offset="+3d"}` | Same | `+`/`-`, 1–6 digits, then `m`, `h`, `d`, `w`, `M` (months) or `y`, case-sensitive; quotes optional; combines with `format` |
 | `{clipboard}` | `{clipboard}` | Latest clip only: `{clipboard offset=1}` stays literal, so report it |
+| `{clipboard \| trim}` | Same | Removes leading and trailing whitespace from the clipboard text and preserves spacing inside it. |
 | `{selection}` | `{selection}` | Text selected in the frontmost app, empty if none |
 | `{cursor}` | `{cursor}` | The caret lands there after expansion; only the first one counts |
 | `{uuid}` | *(delete)* | Keep Raycast for generated values |

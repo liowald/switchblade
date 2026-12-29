@@ -136,16 +136,18 @@ priv fn tpl_find_field(fields: Vec<TemplateField>, name: str) -> Option<u64> {
     .None
 }
 
-/// True when `content` contains at least one valid `{argument ...}` placeholder outside built-in
-/// snippet placeholders. Used to exclude interactive templates from global auto-expansion.
-priv fn tpl_has_args(content: str) -> bool {
+/// Return (has_args, read_clip) for automatic expansion. An interactive field rules out
+/// automatic expansion, and quoted text inside date formats is never an input.
+priv fn tpl_expansion_inputs(content: str) -> (bool, bool) {
     let i: u64 = 0
+    let read_clip = false
     while i < content.len() {
         if content.byte(i) == '{' {
             if snippet_parse_placeholder(content, i) is .Some(p) {
+                if p.kind is SnippetTokenKind.Clipboard { read_clip = true }
                 i = p.end
             } else if tpl_parse_arg(content, i) is .Some {
-                return true
+                return (true, false)
             } else {
                 i = i + 1
             }
@@ -153,7 +155,13 @@ priv fn tpl_has_args(content: str) -> bool {
             i = i + 1
         }
     }
-    false
+    (false, read_clip)
+}
+
+/// True for a valid `{argument ...}` placeholder outside built-in snippet placeholders.
+priv fn tpl_has_args(content: str) -> bool {
+    let (has_args, _) = tpl_expansion_inputs(content)
+    has_args
 }
 
 /// Collect up to `TPL_MAX_FIELDS` distinct named fields in first-appearance order.

@@ -1,4 +1,4 @@
-/// Snippet placeholder grammar: `{cursor}`, `{clipboard}`, `{selection}`, and `{date}`/`{time}`/`{day}`
+/// Snippet placeholder grammar: `{cursor}`, `{clipboard}`, `{clipboard | trim}`, `{selection}`, and `{date}`/`{time}`/`{day}`
 /// with a `format="…"` pattern and a case-sensitive `offset=±N[mhdwMy]` shift on the local clock.
 namespace switchblade
 
@@ -16,6 +16,7 @@ pub enum SnippetTokenKind {
 /// second and calendar-month shifts, and the byte just past its closing brace.
 pub struct SnippetPlaceholder {
     pub kind: SnippetTokenKind
+    pub trim_clipboard: bool = false
     pub format: str = ""
     pub has_format: bool = false
     pub offset_secs: i64 = 0
@@ -33,6 +34,7 @@ pub struct SnippetExpanded {
 priv const SNIP_DATE_DEFAULT: str = "yyyy-MM-dd"
 priv const SNIP_TIME_DEFAULT: str = "HH:mm"
 priv const SNIP_DAY_DEFAULT: str = "EEEE"
+priv const SNIP_TRIM_CLIPBOARD: str = "{clipboard | trim}"
 
 @budget(max_heap_allocs: 0)
 priv fn snip_hspace(b: u8) -> bool {
@@ -164,6 +166,9 @@ priv fn snippet_parse_placeholder(content: str, at: u64) -> Option<SnippetPlaceh
     }
     if snip_tag_at(content, at, "{clipboard}") {
         return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Clipboard, end: at + 11 })
+    }
+    if snip_tag_at(content, at, SNIP_TRIM_CLIPBOARD) {
+        return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Clipboard, trim_clipboard: true, end: at + SNIP_TRIM_CLIPBOARD.len() })
     }
     if snip_tag_at(content, at, "{selection}") {
         return .Some(SnippetPlaceholder { kind: SnippetTokenKind.Selection, end: at + 11 })
@@ -319,7 +324,8 @@ priv fn snippet_expand_with_args(content: str, ctx: SnippetExpandContext, fields
                     cursor_byte = buf.len()
                 }
             } else if kind is SnippetTokenKind.Clipboard {
-                buf.push_str(clip[0..clip.len()])
+                if p.trim_clipboard { buf.push_str(std.text.trim(clip)) }
+                else { buf.push_str(clip[0..clip.len()]) }
             } else if kind is SnippetTokenKind.Selection {
                 buf.push_str(sel[0..sel.len()])
             } else {

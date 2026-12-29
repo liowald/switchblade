@@ -328,6 +328,9 @@ test "multiline clicks and arrow keys preserve scalar boundaries and selection" 
 }
 
 test "placeholder preview uses sample values and masks clipboard and selection" {
+    assert snippet_editor_placeholder_issue("{clipboard | trim}") == ""
+    assert snippet_editor_compute_preview("<{clipboard | trim}>", "") == "Preview: <[clipboard]>"
+    assert snippet_editor_placeholder_issue("{clipboard | trimLeft}").contains("won't expand")
     let line = snippet_editor_preview_line("Hi {clipboard} / {selection} / {date} {time} {day} {date format=\"EEE, MMM d\" offset=+1w}")
     assert line == "Preview: Hi [clipboard] / [selection] / 2026-01-15 14:05 Thursday Thu, Jan 22"
     assert snippet_editor_preview_line("a\nb {cursor}").contains("a ↵ b")

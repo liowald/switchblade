@@ -39,7 +39,7 @@ priv fn app_snippet_live_ctx(mut st: LauncherState, host: HostHandle) -> Snippet
 }
 
 /// Context for a global (typed-keyword) expansion: current clipboard (read only when the template
-/// references `{clipboard}` so lazy-promised pasteboards stay untouched), local clock, and empty
+/// uses a clipboard placeholder so lazy-promised pasteboards stay untouched), local clock, and empty
 /// selection. Both the macOS tap and Windows UIA listener match at a collapsed caret.
 priv fn app_snippet_global_ctx(mut st: LauncherState, host: HostHandle, read_clip: bool) -> SnippetExpandContext needs { AppServices, std.sys.Clock } {
     if read_clip { app_snippets_refresh_clip(mut st, host) }
@@ -85,8 +85,9 @@ priv fn app_poll_snippet_candidate(mut st: LauncherState, host: HostHandle) need
         let n = host_snippets_take(host, mut buf)
         if n == 0 { return }
         let payload = host_bytes_to_str(buf, n, false)
-        let ctx = app_snippet_global_ctx(mut st, host, std.text.contains(payload, "{clipboard}"))
-        if snippet_pending_expand(payload, ctx) is .Some(exp) {
+        if snippet_pending_template(payload) is .Some((tpl, read_clip)) {
+            let ctx = app_snippet_global_ctx(mut st, host, read_clip)
+            let exp = snippet_expand_with_cursor(tpl, ctx)
             let _ = host_snippets_apply(host, exp.text, exp.cursor_back)
         }
     }

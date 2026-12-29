@@ -8,8 +8,8 @@
 //   or keeps general typed text.
 // - Skips Switchblade itself, password managers, password/read-only/unknown fields, non-editors and
 //   headless runs; re-checks foreground focus and the caret selection immediately before replacing.
-// - Hands the matched template to Blood (snippets_take -> snippet_pending_expand -> snippets_apply),
-//   so placeholder, date/time and {cursor} formatting stay in src/snippet_format.blood.
+// - Blood validates the matched template with snippet_pending_template before reading any inputs.
+//   Placeholder, date/time and {cursor} formatting stay in src/snippets/snippet_format.blood.
 // - Types the expansion with SendInput Unicode, so the real clipboard is never written or snapped.
 #ifndef WINVER
 #define WINVER 0x0A00

@@ -188,6 +188,16 @@ test "migration_parse preserves named Quicklink fields and flags unsupported opt
     assert w[8].value == "https://example.com/?q={snippet name=\"sig\"}" && mig_t_warn_has(w[8], "unsupported placeholder")
 }
 
+test "Raycast clipboard trim imports as an expandable snippet but stays unsupported in Quicklinks" {
+    let raw = "{\"name\":\"Trimmed\",\"keyword\":\";trim\",\"text\":\"Before {clipboard | trim} after\"}"
+    let plan = import_plan(migration_parse(raw), true, "")
+    assert plan.ready == 1 && plan.triggers == 1 && plan.skipped == 0
+    assert SnippetStore.decode_tsv(plan.after).items[0].content == "Before {clipboard | trim} after"
+    let url = "https://example.com/?q={clipboard | trim}"
+    let links = migration_parse(mig_t_link_json("Private", url))
+    assert links.len() == 1 && links[0].value == url && mig_t_warn_has(links[0], "unsupported placeholder")
+}
+
 test "migration_parse keeps supported snippet placeholders, ignores code braces, and flags unsupported ones" {
     let dl: str = mig_t_dollar()
     let shell_snip: str = "echo ${dl}{HOME}"
@@ -215,6 +225,7 @@ test "migration_parse keeps supported snippet placeholders, ignores code braces,
         "{clipboard offset=1}",
         "{clipboard:1}",
         "{clipboard | uppercase}",
+        "{clipboard | trim | uppercase}",
         "{date:short}",
         "{date +1d}",
         "{date style=\"short\"}",
