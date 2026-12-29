@@ -274,6 +274,7 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         st.dirty = true
     } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.SystemMonitor | ViewMode.Speedtest) {
         st.live.strip_sel = .None
+        if st.mode is ViewMode.Plugin && (st.live.plugin.pending_confirm is .Some || (!plugin_is_form(st.live.plugin) && !plugin_has_search(st.live.plugin))) { return true }
         let pasted = host_read_paste_line(host)
         if pasted.len() > 0 {
             if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
@@ -435,6 +436,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else if st.mode is ViewMode.Uninstall {
         if key == KEY_ESCAPE { app_back_to_root(mut st, mut vs, host) } else { app_handle_mode_nav(mut st, mut vs, host, key, m, now_ns) }
     } else if st.mode is ViewMode.Translate && app_tr_editor_key(mut st, mut vs, host, key, m) {
+        ()
+    } else if st.mode is ViewMode.Plugin && app_plugin_area_key(mut st, host, key, m, now_ns) {
         ()
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && (key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_ESCAPE) {
         app_back_storage(mut st, mut vs, host)

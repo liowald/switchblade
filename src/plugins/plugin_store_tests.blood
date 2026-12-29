@@ -1,7 +1,7 @@
 /// Regression tests for plugin store fail-closed loading (#117) and cross-instance KV sync (#118).
 namespace switchblade
 
-priv fn pst_spawn_noop(slug: str, kv: plugin.host.PluginKv, secrets: plugin.host.PluginKv) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy } {
+priv fn pst_spawn_noop(slug: str, kv: plugin.host.PluginKv, secrets: plugin.host.PluginKv) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy, plugin.host.KvWriter } {
     let wasm = pt_build_wasm([0x42, 0x01], [0x41, 0x00], [])
     let grants = plugin.Grants { store: true, secrets: true }
     let ctx = plugin.InitContext {

@@ -507,6 +507,9 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     let parsed = ContextAttachment.parse_wire(raw)
     let keep = if st.mode is ViewMode.Root { app_capture_root_action_target(st) } else { RootActionTarget.Inactive }
     st.input.context_sel = if (parsed.status is AxStatus.Ready) && !parsed.from_clipboard { parsed.selected_text.clone() } else { "" }
+    if st.live.plugin.prefill is .Waiting && !(parsed.status is AxStatus.Pending) && !st.panel.pending_show {
+        app_plugin_selection_ready(mut st, host, parsed, now_ns)
+    }
     // An empty payload clears the previous selection as well. Explicit clipboard attachments
     // and an open AI result own their context independently of the frontmost application.
     if !(st.chat.ctx.attached && st.chat.ctx.from_clipboard) && !app_ai_result_open(st) && !ChatState.is_adopted(st.chat) {

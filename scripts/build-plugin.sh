@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a Switchblade WebAssembly plugin in an isolated staged workspace.
 #
-#   scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev]
+#   scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev] [--test]
 #
 # Plugins only need `deps: [Dep { name: "plugin" }]` (no `ffi` and no `@export`).
 # Unless the plugin exports `plugin_abi_version` itself, this script generates a
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev]" >&2
+  echo "usage: scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev] [--test]" >&2
 }
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,6 +23,7 @@ CALLER_PWD="$(pwd)"
 PLUGIN_ARG=""
 OUT_ARG=""
 PROFILE_FLAG="--release"
+RUN_GUEST_TESTS=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,6 +35,10 @@ while [ $# -gt 0 ]; do
       fi
       OUT_ARG="$2"
       shift 2
+      ;;
+    --test)
+      RUN_GUEST_TESTS=1
+      shift
       ;;
     --dev)
       PROFILE_FLAG="--dev"
@@ -532,5 +537,16 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 cd "$STAGE"
+if [ "$RUN_GUEST_TESTS" = 1 ]; then
+  TESTS=()
+  while IFS= read -r f; do
+    TESTS+=("$f")
+  done < <(find guest -type f -name '*_tests.blood' | sort)
+  if [ "${#TESTS[@]}" -eq 0 ]; then
+    echo "build-plugin.sh: --test requires at least one guest *_tests.blood file" >&2
+    exit 1
+  fi
+  "$BLOOD" --db "$STAGE/.blood/store" test "${TESTS[@]}" "$PROFILE_FLAG"
+fi
 env -u BLOOD_CPU "$BLOOD" --db "$STAGE/.blood/store" build "$TARGET_PKG" \
   --target wasm32-unknown-unknown --emit cdylib -o "$OUT" "$PROFILE_FLAG"

@@ -10,6 +10,18 @@ pub struct PendingPluginConfirm {
     pub prompt: str
 }
 
+/// Host-side TextArea. The measured rows and UTF-8 offsets refer to pane.key_text.
+pub struct PluginArea {
+    pub id: str
+    pub pane: TrPane
+    pub visible_lines: u64
+    pub caret_row: u64 = 0
+    pub cursor: u64 = 0
+    pub anchor: u64 = 0
+    pub upstream: bool = false
+    pub goal_x: f32 = -1.0
+}
+
 /// Runtime state for the currently loaded WASM plugin instance and its rendered view.
 pub struct PluginState {
     pub inst: Option<plugin.host.PluginInstance> = .None
@@ -35,6 +47,8 @@ pub struct PluginState {
     /// and cleared on submit, suspend, view exit, or close.
     pub form_secrets: Vec<(str, str)> = []
     pub form_values: Vec<(str, plugin.FieldValue)> = []
+    pub form_areas: Vec<PluginArea> = []
+    pub prefill: PluginPrefill = .Idle
     /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this instance.
     pub req_map: Vec<(u64, u64)> = []
     pub last_trap: Option<plugin.TrapInfo> = .None
@@ -385,19 +399,51 @@ priv fn plugin_detail_scroll_by(mut ps: PluginState, delta: i64) -> bool {
     next != prev
 }
 
-/// Sync host-side `form_values` with a newly rendered `FormView`, keeping in-progress user edits
-/// and clearing `form_secrets` whenever the view is no longer a form.
-priv fn plugin_sync_form(mut ps: PluginState) {
+/// Preserve edits across refreshes, but never reuse a value from a different field type or page.
+priv fn plugin_form_keeps(fv: plugin.FormView, key: str, val: plugin.FieldValue) -> bool {
+    for f in fv.fields {
+        match f {
+            .Text { id, .. } => if key == id { return val is .Text(_) }
+            .Checkbox { id, .. } => if key == id { return val is .Bool(_) }
+            .Dropdown { id, .. } => if key == id { return val is .Choice(_) }
+            _ => ()
+        }
+    }
+    false
+}
+
+priv fn plugin_sync_form(mut ps: PluginState) needs { TextMeasure } {
     match ps.view {
         .Form(fv) => {
+            ps.form_values.retain(|v: (str, plugin.FieldValue)| -> bool { plugin_form_keeps(fv, v.0, v.1) })
+            ps.form_areas.retain(|a: PluginArea| -> bool {
+                for field in fv.fields {
+                    if field is .TextArea { id, .. } && id == a.id { return true }
+                }
+                false
+            })
             if fv.fields.len() == 0 {
                 ps.form_focus = 0
             } else if ps.form_focus >= fv.fields.len() {
                 ps.form_focus = fv.fields.len() - 1
             }
-            for f in fv.fields {
+            for i: u64 in 0..fv.fields.len() {
+                let f = fv.fields[i]
                 match f {
-                    .Text { id, value, .. } | .TextArea { id, value, .. } => {
+                    .TextArea { id, value, .. } => {
+                        if value.len() > PLUGIN_AREA_MAX_BYTES {
+                            ps.error_msg = "Text field exceeds the 16 KiB limit"
+                            return ()
+                        }
+                        let viewport = plugin_area_viewport(plugin_form_box(fv, plugin_form_rect(fv, i, i)))
+                        let shown = (viewport.h / TR_LINE_H).to_u64()
+                        if plugin_area_index(ps, id) is .Some(idx) {
+                            plugin_area_resize(mut ps.form_areas[idx], viewport.w, shown)
+                        } else {
+                            ps.form_areas.push(plugin_area_new(id, value, viewport.w, shown))
+                        }
+                    }
+                    .Text { id, value, .. } => {
                         if plugin_form_get_value(ps, id) is .None {
                             ps.form_values.push((id.clone(), .Text(value.clone())))
                         }
@@ -416,14 +462,14 @@ priv fn plugin_sync_form(mut ps: PluginState) {
                     .Secret { .. } => ()
                 }
             }
-            let fv_copy = fv.clone()
-            plugin_form_ensure_visible(mut ps, fv_copy)
+            plugin_form_ensure_visible(mut ps)
         }
         _ => {
             ps.form_focus = 0
             ps.form_first = 0
             ps.form_values.clear()
             ps.form_secrets.clear()
+            ps.form_areas.clear()
         }
     }
 }
@@ -431,6 +477,9 @@ priv fn plugin_sync_form(mut ps: PluginState) {
 priv fn plugin_form_get_value(ps: PluginState, id: str) -> Option<plugin.FieldValue> {
     for i: u64 in 0..ps.form_values.len() {
         if ps.form_values[i].0 == id { return .Some(ps.form_values[i].1.clone()) }
+    }
+    if plugin_area_index(ps, id) is .Some(idx) {
+        return .Some(.Text(ps.form_areas[idx].pane.key_text.clone()))
     }
     .None
 }

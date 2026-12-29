@@ -3,7 +3,7 @@
 namespace switchblade
 
 /// Default test wiring for `AppServices`: offline demo/no-op host services + deterministic `TextMeasure.Fixed`.
-pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, plugin.host.Entropy.Deterministic }
+pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, plugin.host.Entropy.Deterministic, plugin.host.KvWriter.Memory }
 
 /// No-op `Clipboard` layer that refuses every write/paste and returns empty reads/polls.
 pub layer Clipboard.None: Clipboard {
@@ -171,7 +171,11 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
     fn write_image(host: HostHandle, path: str) -> bool { let _ = host; if path.len() == 0 { false } else { ClipboardSimControl.record_write("image", path, false, "", "") } }
     fn write_file(host: HostHandle, path: str) -> bool { let _ = host; if path.len() == 0 { false } else { ClipboardSimControl.record_write("file", path, false, "", "") } }
     fn sync(host: HostHandle) { let _ = host; ClipboardSimControl.record_sync() }
-    fn read_paste_line(host: HostHandle) -> str { let _ = host; ClipboardSimControl.read_text() }
+    fn read_paste_line(host: HostHandle) -> str {
+        let _ = host
+        let bytes = std.bytes.of_str(ClipboardSimControl.read_text())
+        host_bytes_to_str(bytes.view_of(), 4096, true)
+    }
     fn read_context(host: HostHandle) -> str { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES).0 }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES) }
     fn read_script(host: HostHandle) -> str { let _ = host; ClipboardSimControl.read_text() }

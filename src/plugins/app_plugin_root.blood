@@ -51,7 +51,8 @@ priv fn plugin_root_spawn(
     if wasm_path.len() == 0 { return .None }
     let bytes = Extensions.read_wasm(wasm_path)
     if bytes.len() == 0 { return .None }
-    let kv = if grants.store { plugin_load_kv(plugin_kv_path(st.home, slug)) } else { plugin.host.PluginKv.new() }
+    let kv_path = if grants.store { plugin_kv_path(st.home, slug) } else { "" }
+    let kv = plugin_load_kv(kv_path)
     let secrets = if grants.secrets { plugin_load_kv(plugin_secrets_path(st.home, slug)) } else { plugin.host.PluginKv.new() }
     let turn = plugin_root_make_turn(st, host, grants, now_ns)
     let init_ctx = plugin.InitContext {
@@ -67,7 +68,7 @@ priv fn plugin_root_spawn(
         mono_ms: turn.mono_ms,
         last_trap: .None,
     }
-    let cfg = plugin.host.Config {}
+    let cfg = plugin.host.Config { kv_path }
     match plugin.host.PluginInstance.spawn(bytes.view_of(), grants, cfg, kv, secrets, init_ctx, turn) {
         .Ok(pair) => .Some(pair)
         .Err(_) => .None

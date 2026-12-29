@@ -88,6 +88,8 @@ pub struct Grants {
     pub notify: bool = false
     pub open_schemes: Vec<str> = []
     pub selection: bool = false
+    /// Optional TextArea to prefill when a desktop selection arrives after launch.
+    pub selection_field: str = ""
     pub sensitive: bool = false
     pub memory_mb: u32 = 16
 }

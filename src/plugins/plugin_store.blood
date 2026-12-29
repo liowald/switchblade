@@ -23,6 +23,27 @@ priv fn plugin_load_kv(path: str) -> plugin.host.PluginKv needs { Store } {
     }
 }
 
+/// Check the file the instance was loaded from before replacing it. A previous
+/// guest can have trapped after committing but before publishing to its siblings.
+pub layer PluginKvDisk: plugin.host.KvWriter needs { Store } {
+    fn save(path: str, previous: plugin.host.PluginKv, next: plugin.host.PluginKv) -> Result<(), plugin.Error> {
+        if path.len() == 0 || previous.is_corrupt() || next.is_corrupt() {
+            return .Err(plugin.Error { kind: .Io, detail: "Plugin store is unavailable" })
+        }
+        let saved = plugin_load_kv(path)
+        if saved.is_corrupt() {
+            return .Err(plugin.Error { kind: .Io, detail: "Cannot read plugin data" })
+        }
+        if saved != previous {
+            return .Err(plugin.Error { kind: .Conflict, detail: "Data changed. Reload the plugin before saving." })
+        }
+        if !Store.write_private(path, next.encode_text()) {
+            return .Err(plugin.Error { kind: .Io, detail: "Could not save plugin data. Try again." })
+        }
+        .Ok(())
+    }
+}
+
 priv fn plugin_has_sibling_instance(st: LauncherState, slug: str, source_instance_id: u64) -> bool {
     if st.live.plugin.slug == slug && st.live.plugin.instance_id != source_instance_id && st.live.plugin.inst is .Some {
         return true
@@ -80,7 +101,8 @@ priv fn plugin_sync_live_kv(
     }
 }
 
-/// Persist `inst`'s KV or secrets store (refusing to overwrite a corrupt load) and sync sibling instances.
+/// Publish a committed store to siblings. Secrets and unbacked instances
+/// retain their deferred writer. Never publish a failed KV write.
 priv fn plugin_persist_kv(
     mut st: LauncherState,
     slug: str,
@@ -92,10 +114,12 @@ priv fn plugin_persist_kv(
     let corrupt = if is_secrets { inst.secrets_is_corrupt() } else { inst.kv_is_corrupt() }
     if corrupt { return () }
     if st.home.len() > 0 {
-        let path = if is_secrets { plugin_secrets_path(st.home, slug) } else { plugin_kv_path(st.home, slug) }
-        if path.len() > 0 {
-            let text = if is_secrets { inst.secrets_text() } else { inst.kv_text() }
-            let _ = Store.write_private(path, text)
+        if is_secrets {
+            let path = plugin_secrets_path(st.home, slug)
+            if path.len() > 0 { let _ = Store.write_private(path, inst.secrets_text()) }
+        } else if !inst.kv_has_backing() {
+            let path = plugin_kv_path(st.home, slug)
+            if path.len() == 0 || !Store.write_private(path, inst.kv_text()) { return () }
         }
     }
     if plugin_has_sibling_instance(st, slug, source_instance_id) {

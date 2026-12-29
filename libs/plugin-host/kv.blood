@@ -82,6 +82,17 @@ pub fn PluginKv.commit(
     ops: Vec<plugin.StoreOp>,
     expect_rev: Option<u64>,
 ) -> Result<u64, plugin.Error> {
+    let next = stage_kv_commit(kv, ops, expect_rev)?
+    kv = move next
+    .Ok(kv.rev)
+}
+
+/// Build the candidate once. The host can persist it before changing the live revision.
+priv fn stage_kv_commit(
+    kv: PluginKv,
+    ops: Vec<plugin.StoreOp>,
+    expect_rev: Option<u64>,
+) -> Result<PluginKv, plugin.Error> {
     if kv.is_corrupt() {
         return .Err(plugin.Error {
             kind: .Io,
@@ -171,10 +182,13 @@ pub fn PluginKv.commit(
         })
     }
 
-    kv.entries = move next_entries
-    kv.used_bytes = next_used
-    kv.rev = next_rev
-    .Ok(kv.rev)
+    .Ok(PluginKv {
+        entries: move next_entries,
+        used_bytes: next_used,
+        rev: next_rev,
+        limit_bytes: kv.limit_bytes,
+        load_error: "",
+    })
 }
 
 /// Return entries whose keys start with `prefix` and are strictly greater than `after` (when
@@ -216,9 +230,12 @@ pub fn PluginKv.scan(kv: PluginKv, prefix: str, after: str, limit: u32) -> Vec<p
 /// Increments `rev` only when at least one entry was removed, and returns the current `rev`.
 /// Leaves a corrupt store untouched.
 pub fn PluginKv.clear_prefix(mut kv: PluginKv, prefix: str) -> u64 {
-    if kv.is_corrupt() {
-        return kv.rev
-    }
+    if stage_kv_clear_prefix(kv, prefix) is .Some(next) { kv = move next }
+    kv.rev
+}
+
+priv fn stage_kv_clear_prefix(kv: PluginKv, prefix: str) -> Option<PluginKv> {
+    if kv.is_corrupt() || kv.rev == std.u64.MAX { return .None }
     let kept: Vec<plugin.StoreEntry> = Vec.with_capacity<plugin.StoreEntry>(kv.entries.len())
     let kept_bytes: u64 = 0
     let removed: bool = false
@@ -234,12 +251,14 @@ pub fn PluginKv.clear_prefix(mut kv: PluginKv, prefix: str) -> u64 {
             })
         }
     }
-    if removed {
-        kv.entries = move kept
-        kv.used_bytes = kept_bytes
-        kv.rev += 1
-    }
-    kv.rev
+    if !removed { return .None }
+    .Some(PluginKv {
+        entries: move kept,
+        used_bytes: kept_bytes,
+        rev: kv.rev + 1,
+        limit_bytes: kv.limit_bytes,
+        load_error: "",
+    })
 }
 
 /// Return `(used_bytes, limit_bytes)`.

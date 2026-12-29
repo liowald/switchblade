@@ -1,0 +1,246 @@
+/// Plugin fields use the same UTF-8 cursor movement and measured line wrapping as Translate.
+/// Keep the text and layout together. Scrolling, pointer placement and paint never rewrap.
+namespace switchblade
+
+/// The full field crosses the metered guest boundary on every edit. Refuse oversize
+/// edits before mutating the host selection or delivering a partial FieldChange.
+priv const PLUGIN_AREA_MAX_BYTES: u64 = 16_384
+priv const PLUGIN_AREA_LIMIT_MESSAGE: str = "Text exceeds 16 KiB. No changes made."
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_area_index(ps: PluginState, id: str) -> Option<u64> {
+    for i: u64 in 0..ps.form_areas.len() {
+        if ps.form_areas[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_focused_area(ps: PluginState) -> Option<u64> {
+    if !plugin_is_form(ps) || ps.pending_confirm is .Some { return .None }
+    if ps.view is .Form(fv) && ps.form_focus < fv.fields.len() && fv.fields[ps.form_focus] is .TextArea { id, .. } {
+        return plugin_area_index(ps, id)
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_area_viewport(box: ui.Rect) -> ui.Rect {
+    let r = box.inset_xy(10.0, 8.0)
+    let h = (r.h / TR_LINE_H).floor() * TR_LINE_H
+    r.offset(0.0, (r.h - h) * 0.5).with_h(h)
+}
+
+priv fn plugin_area_new(id: str, value: str, width: f32, shown: u64) -> PluginArea needs { TextMeasure } {
+    let text = tr_normalize(value)
+    let end = text.len()
+    let lines = tr_wrap(text, width - 2.0)
+    let area = PluginArea {
+        id: id.clone(), visible_lines: shown, cursor: end, anchor: end,
+        pane: TrPane { key_text: text, key_width: width - 2.0, lines },
+    }
+    plugin_area_reveal(mut area)
+    area
+}
+
+priv fn plugin_area_resize(mut area: PluginArea, width: f32, shown: u64) needs { TextMeasure } {
+    if area.pane.key_width == width - 2.0 && area.visible_lines == shown { return () }
+    area.pane.key_width = width - 2.0
+    area.pane.lines = tr_wrap(area.pane.key_text, area.pane.key_width)
+    area.visible_lines = shown
+    plugin_area_reveal(mut area)
+}
+
+priv fn plugin_area_reveal(mut area: PluginArea) {
+    let row = area.pane.row(area.cursor, area.upstream)
+    area.caret_row = row
+    let min_row = row + 1 - std.num.min(area.visible_lines, row + 1)
+    let max_row = std.num.min(row, plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines))
+    area.pane.scroll = std.num.clamp(area.pane.first_line(), min_row, max_row).to_f32() * TR_LINE_H
+}
+
+priv fn plugin_area_scroll(mut area: PluginArea, dy: f32) -> bool {
+    let max_y = plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines).to_f32() * TR_LINE_H
+    let next = std.num.clamp(area.pane.scroll - dy, 0.0, max_y)
+    if next == area.pane.scroll { return false }
+    area.pane.scroll = next
+    true
+}
+
+priv fn plugin_render_area(mut vs: LauncherViewState, area: PluginArea, box: ui.Rect, placeholder: str, focused: bool, clip: ui.Rect) needs { TextMeasure } {
+    let r = plugin_area_viewport(box)
+    let row: Option<u64> = if focused { .Some(area.caret_row) } else { .None }
+    let anchor = if focused { area.anchor } else { area.cursor }
+    if area.pane.key_text.len() == 0 {
+        view_text(mut vs, r.with_h(TR_LINE_H), clip, placeholder, size: TYPE_HEADLINE, ink: Ink.Faint)
+    }
+    view_emit_editor_rows(mut vs, area.pane, area.pane.key_text, r, area.cursor, anchor, row, Ink.Title, clip)
+    let max_y = plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines).to_f32() * TR_LINE_H
+    if max_y > 0.0 {
+        view_emit_overlay_scrollbar(mut vs, r.right() + 3.0, r.y, r.h, area.pane.scroll, max_y, r.h / (r.h + max_y), 1.0, clip)
+    }
+}
+
+priv fn plugin_area_place(mut area: PluginArea, pos: u64, extend: bool, upstream: bool) {
+    area.cursor = ti_clamp(area.pane.key_text, pos)
+    if !extend { area.anchor = area.cursor }
+    area.upstream = upstream
+    area.goal_x = -1.0
+    plugin_area_reveal(mut area)
+}
+
+priv fn plugin_area_click(mut area: PluginArea, r: ui.Rect, x: f32, y: f32) needs { TextMeasure } {
+    if !hit_test_rect(r, 0.0, x, y) { return () }
+    let offset = std.num.min(area.visible_lines - 1, ((y - r.y) / TR_LINE_H).to_u64())
+    let i = area.pane.first_line() + offset
+    if i >= area.pane.lines.len() {
+        plugin_area_place(mut area, area.pane.key_text.len(), false, false)
+        return ()
+    }
+    let line = area.pane.lines[i]
+    let pos = line.nearest(area.pane.key_text, x - r.x)
+    plugin_area_place(mut area, pos, false, pos == line.end)
+}
+
+priv fn plugin_area_navigate(mut area: PluginArea, key: u32, m: KeyMods, win: bool) needs { TextMeasure } {
+    let row = area.caret_row
+    let line = area.pane.lines[row]
+    let end = area.pane.key_text.len()
+    if key == KEY_LEFT || key == KEY_RIGHT || key == KEY_HOME || key == KEY_END {
+        let right = key == KEY_RIGHT || key == KEY_END
+        let by_line = key == KEY_HOME || key == KEY_END || (m.cmd && !win)
+        let by_word = m.alt || (win && m.cmd)
+        let (lo, hi) = ti_sel_range(area.pane.key_text, area.cursor, area.anchor)
+        let target = if by_line && m.cmd && (key == KEY_HOME || key == KEY_END) { if right { end } else { 0 } }
+            else if by_line { if right { line.end } else { line.start } }
+            else if by_word { if right { ti_next_word(area.pane.key_text, area.cursor) } else { ti_prev_word(area.pane.key_text, area.cursor) } }
+            else if !m.shift && hi > lo { if right { hi } else { lo } }
+            else if right { ti_next_char(area.pane.key_text, area.cursor) }
+            else { ti_prev_char(area.pane.key_text, area.cursor) }
+        plugin_area_place(mut area, target, m.shift, by_line && right)
+        return ()
+    }
+    let down = key == KEY_DOWN || key == KEY_PAGEDOWN
+    let last = area.pane.lines.len() - 1
+    if m.cmd || (down && row == last) || (!down && row == 0) {
+        plugin_area_place(mut area, if down { end } else { 0 }, m.shift, false)
+        return ()
+    }
+    let step: u64 = if key == KEY_PAGEUP || key == KEY_PAGEDOWN { area.visible_lines } else { 1 }
+    let next = if down { std.num.min(last, row + step) } else { row - std.num.min(step, row) }
+    let x = if area.goal_x < 0.0 { line.width_to(area.pane.key_text, area.cursor) } else { area.goal_x }
+    let next_line = area.pane.lines[next]
+    let pos = next_line.nearest(area.pane.key_text, x)
+    plugin_area_place(mut area, pos, m.shift, next_line.end == pos)
+    area.goal_x = x
+}
+
+/// A hard newline isolates wrapping on either side. Re-measure only the edited
+/// paragraphs and shift untouched line offsets by the change in byte length.
+priv fn plugin_area_reflow(pane: TrPane, lo: u64, hi: u64, edited: str) -> Vec<TrLine> needs { TextMeasure } {
+    let first = pane.row(lo, false)
+    let last = pane.row(hi, false)
+    while first > 0 && pane.lines[first - 1].end == pane.lines[first].start { first -= 1 }
+    while last + 1 < pane.lines.len() && pane.lines[last].end == pane.lines[last + 1].start { last += 1 }
+    if first == 0 && last + 1 == pane.lines.len() { return tr_wrap(edited, pane.key_width) }
+    let start = pane.lines[first].start
+    let old_end = pane.lines[last].end
+    let new_end = edited.len() - (pane.key_text.len() - old_end)
+    let middle = tr_wrap(edited[start..new_end], pane.key_width)
+    let lines = Vec.with_capacity<TrLine>(first + middle.len() + (pane.lines.len() - last - 1))
+    for i: u64 in 0..first { lines.push(pane.lines[i]) }
+    for line in middle {
+        lines.push(TrLine { start: start + line.start, end: start + line.end })
+    }
+    for i: u64 in (last + 1)..pane.lines.len() {
+        let line = pane.lines[i]
+        lines.push(TrLine { start: line.start - old_end + new_end, end: line.end - old_end + new_end })
+    }
+    lines
+}
+
+priv fn plugin_area_replace(mut area: PluginArea, text: str) needs { TextMeasure } {
+    let (lo, hi) = ti_sel_range(area.pane.key_text, area.cursor, area.anchor)
+    let (edited, cursor, anchor) = ti_replace_sel(area.pane.key_text, area.cursor, area.anchor, text)
+    area.pane.lines = plugin_area_reflow(area.pane, lo, hi, edited)
+    area.pane.key_text = edited
+    area.cursor = cursor
+    area.anchor = anchor
+    area.goal_x = -1.0
+    area.upstream = false
+    plugin_area_reveal(mut area)
+}
+
+priv fn app_plugin_area_replace(mut st: LauncherState, host: HostHandle, idx: u64, text: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.live.plugin.prefill = .Idle
+    let area = st.live.plugin.form_areas[idx]
+    let (lo, hi) = ti_sel_range(area.pane.key_text, area.cursor, area.anchor)
+    if area.pane.key_text.len() - (hi - lo) + text.len() > PLUGIN_AREA_MAX_BYTES {
+        app_set_toast(mut st, PLUGIN_AREA_LIMIT_MESSAGE, now_ns)
+        return ()
+    }
+    app_clear_toast(mut st)
+    plugin_area_replace(mut st.live.plugin.form_areas[idx], text)
+    plugin_form_ensure_visible(mut st.live.plugin)
+    st.dirty = true
+    if st.live.plugin.inst is .Some {
+        let id = st.live.plugin.form_areas[idx].id.clone()
+        let value = st.live.plugin.form_areas[idx].pane.key_text.clone()
+        app_plugin_send_event(mut st, host, .FieldChange { id, value: .Text(value) }, now_ns)
+    }
+}
+
+priv fn plugin_area_delete_select(mut area: PluginArea, key: u32, m: KeyMods, win: bool) -> bool {
+    if area.cursor != area.anchor { return true }
+    let word = m.alt || m.ctrl || (m.cmd && win)
+    let pos = area.cursor
+    area.anchor = if key == KEY_DELETE {
+        if word { ti_next_word(area.pane.key_text, pos) } else { ti_next_char(area.pane.key_text, pos) }
+    } else if m.cmd && !win {
+        area.pane.lines[area.caret_row].start
+    } else if word { ti_prev_word(area.pane.key_text, pos) }
+    else { ti_prev_char(area.pane.key_text, pos) }
+    area.cursor != area.anchor
+}
+
+/// Only an explicit paste into the focused editor may read multiline clipboard context.
+priv fn app_plugin_area_key(mut st: LauncherState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    let idx = plugin_focused_area(st.live.plugin) ?? return false
+    let win = st.platform.is_windows()
+    if m.only_cmd() && key == 'v' {
+        if st.demo { return true }
+        let (text, truncated) = Clipboard.read_context_checked(host)
+        // Normalizing CRLF can halve the input length, but cannot shrink it further.
+        if truncated || text.len() > PLUGIN_AREA_MAX_BYTES * 2 {
+            app_set_toast(mut st, PLUGIN_AREA_LIMIT_MESSAGE, now_ns)
+        } else if text.len() > 0 {
+            app_plugin_area_replace(mut st, host, idx, tr_normalize(text), now_ns)
+        }
+    } else if m.only_cmd() && key == 'a' {
+        st.live.plugin.form_areas[idx].anchor = 0
+        let end = st.live.plugin.form_areas[idx].pane.key_text.len()
+        plugin_area_place(mut st.live.plugin.form_areas[idx], end, true, false)
+    } else if m.only_cmd() && (key == 'c' || key == 'x') {
+        if st.demo { return true }
+        let area = st.live.plugin.form_areas[idx]
+        let selected = ti_selected_text(area.pane.key_text, area.cursor, area.anchor)
+        if selected.len() > 0 {
+            if !host_write_clipboard_as(host, selected, .Standard) {
+                app_set_toast(mut st, "Couldn't copy selection", now_ns)
+            } else if key == 'x' {
+                app_plugin_area_replace(mut st, host, idx, "", now_ns)
+            }
+        }
+    } else if key == KEY_BACKSPACE || key == KEY_DELETE {
+        if plugin_area_delete_select(mut st.live.plugin.form_areas[idx], key, m, win) {
+            app_plugin_area_replace(mut st, host, idx, "", now_ns)
+        }
+    } else if key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN || key == KEY_HOME || key == KEY_END || key == KEY_PAGEUP || key == KEY_PAGEDOWN {
+        plugin_area_navigate(mut st.live.plugin.form_areas[idx], key, m, win)
+    } else {
+        return false
+    }
+    plugin_form_ensure_visible(mut st.live.plugin)
+    st.dirty = true
+    true
+}

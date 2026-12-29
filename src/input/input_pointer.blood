@@ -158,6 +158,11 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
     }
     match st.mode {
         ViewMode.Camera => return false
+        ViewMode.Plugin => if label == "New Line" && plugin_focused_area(st.live.plugin) is .Some
+            && st.live.plugin.view is .Form(fv) && fv.submit_label != label {
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_SHIFT, now_ns)
+            return true
+        }
         ViewMode.Windows => if label == "Cancel" && st.live.windows.cmd_tab_hold {
             app_cmd_tab_cancel(mut st, host)
             return true

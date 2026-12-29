@@ -135,6 +135,19 @@ priv fn dispatch_http_send(
     .Req(req_id)
 }
 
+/// A rejected disk write leaves the live store and revision intact, so the guest
+/// can retry the same operation and no sibling sees an uncommitted snapshot.
+priv fn publish_kv(mut inst: PluginInstance, move next: PluginKv, mut outcome: TurnOutcome) -> plugin.HostReply needs { KvWriter } {
+    match KvWriter.save(inst.config.kv_path, inst.kv, next) {
+        .Err(error) => .Err(move error),
+        .Ok(_) => {
+            inst.kv = move next
+            outcome.effects.push(.StoreDirty)
+            .Rev(inst.kv.rev())
+        },
+    }
+}
+
 /// Execute a decoded `HostCall` against `inst`, enforcing capability grants and recording effects.
 priv fn dispatch_host_call(
     mut inst: PluginInstance,
@@ -142,7 +155,7 @@ priv fn dispatch_host_call(
     turn: TurnInput,
     user_gesture: bool,
     mut outcome: TurnOutcome,
-) -> plugin.HostReply needs { Entropy } {
+) -> plugin.HostReply needs { Entropy, KvWriter } {
     match call {
         .HttpSend(request) => dispatch_http_send(mut inst, request, mut outcome),
         .HttpCancel(req_id) => {
@@ -197,11 +210,8 @@ priv fn dispatch_host_call(
             if !inst.grants.store {
                 return err_reply(.Denied, "store capability not granted")
             }
-            match inst.kv.commit(ops, expect_rev) {
-                .Ok(rev) => {
-                    outcome.effects.push(.StoreDirty)
-                    .Rev(rev)
-                },
+            match stage_kv_commit(inst.kv, ops, expect_rev) {
+                .Ok(next) => publish_kv(mut inst, move next, mut outcome),
                 .Err(error) => .Err(move error),
             }
         },
@@ -221,12 +231,13 @@ priv fn dispatch_host_call(
             if inst.kv.is_corrupt() {
                 return err_reply(.Io, inst.kv.load_error())
             }
-            let previous: u64 = inst.kv.rev()
-            let updated: u64 = inst.kv.clear_prefix(prefix)
-            if updated != previous {
-                outcome.effects.push(.StoreDirty)
+            if inst.kv.rev() == std.u64.MAX {
+                return err_reply(.Quota, "store revision overflow")
             }
-            .Rev(updated)
+            match stage_kv_clear_prefix(inst.kv, prefix) {
+                .Some(next) => publish_kv(mut inst, move next, mut outcome),
+                .None => .Rev(inst.kv.rev()),
+            }
         },
         .StoreUsage => {
             if !inst.grants.store {

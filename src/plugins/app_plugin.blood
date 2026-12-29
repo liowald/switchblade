@@ -102,6 +102,7 @@ priv fn plugin_remove_req(mut req_map: Vec<(u64, u64)>, plugin_req_id: u64) -> O
 priv fn app_plugin_close(mut st: LauncherState, host: HostHandle) needs { Http, Store } {
     app_plugin_cancel_all_http(mut st, host)
     st.live.plugin.instance_id = 0
+    st.live.plugin.prefill = .Idle
     st.live.plugin.form_secrets.clear()
     st.live.plugin.pending_confirm = .None
     st.live.plugin.yield_pending = false
@@ -127,6 +128,7 @@ priv fn app_plugin_record_trap(mut st: LauncherState, host: HostHandle, trap: pl
 /// Suspend the active plugin when the panel hides or leaves `ViewMode.Plugin`.
 /// Clears masked `Secret` field buffers and flushes retained logs.
 priv fn app_plugin_suspend(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.live.plugin.prefill = .Idle
     st.live.plugin.form_secrets.clear()
     st.live.plugin.pending_confirm = .None
     if st.live.plugin.suspended || st.live.plugin.inst is .None { return () }
@@ -251,9 +253,11 @@ priv fn app_plugin_spawn_bytes(
     app_plugin_close(mut st, host)
     let no_view = meta.no_view
     let grants = meta.grants.clone()
-    let kv = if grants.store { plugin_load_kv(plugin_kv_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
+    let kv_path = if grants.store { plugin_kv_path(st.home, meta.slug) } else { "" }
+    let kv = plugin_load_kv(kv_path)
     let secrets = if grants.secrets { plugin_load_kv(plugin_secrets_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
-    let sel: Option<str> = if grants.selection {
+    let prefill = plugin_launch_prefill(st, grants, no_view)
+    let sel: Option<str> = if grants.selection && prefill is .Idle {
         let s = app_script_selection(st)
         if s.len() > 0 { .Some(s) } else { .None }
     } else {
@@ -268,6 +272,7 @@ priv fn app_plugin_spawn_bytes(
         command: meta.command.clone(),
         wasm_path: meta.wasm_path.clone(),
         grants: grants.clone(),
+        prefill,
         symbol: meta.symbol.clone(),
         tint: meta.tint,
         no_view,
@@ -287,7 +292,7 @@ priv fn app_plugin_spawn_bytes(
         mono_ms: turn.mono_ms,
         last_trap: prev_trap,
     }
-    let cfg = plugin.host.Config {}
+    let cfg = plugin.host.Config { kv_path }
     match plugin.host.PluginInstance.spawn(wasm_bytes, grants, cfg, kv, secrets, init_ctx, turn) {
         .Ok((inst, outcome)) => {
             st.live.plugin.next_timer_ms = inst.next_timer_ms()
@@ -453,11 +458,13 @@ priv fn app_plugin_send_event_depth(
 }
 
 priv fn app_plugin_send_event(mut st: LauncherState, host: HostHandle, event: plugin.Event, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if event is .FieldChange || event is .Submit || event is .Back { st.live.plugin.prefill = .Idle }
     app_plugin_send_event_depth(mut st, host, event, now_ns, 0)
+    if event is .Action { app_plugin_try_prefill(mut st, host, now_ns) }
 }
 
 /// Re-invoke `plugin_view(SLOT_MAIN)`, rebuild flat lists, sync form state, and preserve selection by ID.
-priv fn app_plugin_refresh_view(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store, Notify, std.sys.Clock } {
+priv fn app_plugin_refresh_view(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store, Notify, TextMeasure, std.sys.Clock } {
     let prev_id = plugin_selected_id(st.live.plugin, st.selected)
     let now_ms: i64 = now_epoch_s() * 1000
     let taken = std.mem.replace(mut st.live.plugin.inst, Option<plugin.host.PluginInstance>.None)
@@ -603,7 +610,6 @@ priv fn app_plugin_on_escape(mut st: LauncherState, host: HostHandle, now_ns: u6
     }
     if plugin_can_go_back(st.live.plugin) && st.live.plugin.inst is .Some {
         st.live.plugin.form_secrets.clear()
-        st.live.plugin.form_values.clear()
         app_plugin_send_event(mut st, host, .Back, now_ns)
         true
     } else {

@@ -131,6 +131,15 @@ test "ext_icons includes newspaper and arrow.triangle.branch" {
     assert ext_icon_known("arrow.triangle.branch")
 }
 
+test "Plugin colour swatches require square.fill and an exact six-digit sRGB tint" {
+    assert plugin_item_swatch("square.fill", "#00aB7F") == .Some(color_from_srgb_u8(0, 171, 127, 1.0))
+    assert plugin_item_swatch("square.fill", "#ffffff") == .Some(color_from_srgb_u8(255, 255, 255, 1.0))
+    assert plugin_item_swatch("star", "#112233") is .None
+    for invalid in ["blue", "#FFF", "#11223344", "#1122gg", "x11FF00"] {
+        assert plugin_item_swatch("square.fill", invalid) is .None
+    }
+}
+
 test "parse_ext_manifest accepts schema = 2 uuid, hackernews, and github manifests" {
     let uuid_toml = """
 schema = 2

@@ -1,0 +1,215 @@
+/// Exercise keyboard dispatch with a private simulated clipboard.
+namespace switchblade
+
+priv fn area_fixture(value: str, demo: bool) -> LauncherState needs { TextMeasure } {
+    let st = test_launcher(ViewMode.Plugin, demo)
+    st.visible = true
+    st.live.plugin.view = .Form(plugin.FormView {
+        title: "Edit", submit_label: "Save",
+        fields: [
+            .TextArea { id: "body", label: "Body", placeholder: "Start writing", value: value.clone(), error: "" },
+            .Text { id: "name", label: "Name", placeholder: "", value: "", error: "" },
+            .Secret { id: "key", label: "Secret", placeholder: "", error: "" },
+        ],
+    })
+    plugin_sync_form(mut st.live.plugin)
+    st
+}
+
+test "TextArea pastes all lines and Return submits them, while Text and Secret read one line" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let st = area_fixture("", false)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let middle = clip_test_repeat_ascii(5000)
+            let expected = "Hello\n$middle\n\nGrüße 🏡\n"
+            assert ClipboardSimControl.record_write("text", "Hello\r\n$middle\r\rGrüße 🏡\n", false, "", "")
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 100)
+            assert plugin_form_get_value(st.live.plugin, "body") == .Some(.Text(expected.clone()))
+            assert st.query.len() == 0
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 200)
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 300)
+            assert plugin_form_get_value(st.live.plugin, "name") == .Some(.Text("Hello"))
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 400)
+            assert ClipboardSimControl.record_write("text", "hidden key\nignored", false, "", "")
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 500)
+            assert plugin_form_get_secret(st.live.plugin, "key") == "hidden key"
+            let (rendered, _) = pt_render_text(st)
+            assert !rendered.contains("hidden key") && !rendered.contains("ignored")
+            app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 600)
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_SHIFT, 700)
+            assert app_handle_footer_hint_click(mut st, mut vs, host, "New Line", 710)
+            assert st.live.plugin.form_secrets.len() == 1
+            let fields = plugin_form_submission(st.live.plugin)
+            assert fields.len() == 3 && fields[0].id == "body" && fields[0].value == .Text("$expected\n\n")
+            assert fields[2].value == .Text("hidden key")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 800)
+            assert st.live.plugin.form_secrets.len() == 0
+            assert plugin_form_submission(st.live.plugin)[0] == fields[0]
+        }
+    }
+}
+
+test "TextArea refuses oversized inserts without losing a selection or dispatching a prefix" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let st = area_fixture("draft", false)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let full = clip_test_repeat_ascii(PLUGIN_AREA_MAX_BYTES)
+            assert ClipboardSimControl.record_write("text", full, false, "", "")
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 1)
+            assert st.overlay.toast.contains("16 KiB") && st.live.plugin.form_areas[0].pane.key_text == "draft"
+            app_handle_key(mut st, mut vs, host, 'a', MOD_CMD, 2)
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 3)
+            assert st.overlay.toast.len() == 0 && st.live.plugin.form_areas[0].pane.key_text == full
+            app_handle_text(mut st, mut vs, host, 'x', 4)
+            assert st.overlay.toast.contains("16 KiB") && st.live.plugin.form_areas[0].pane.key_text == full
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 5)
+            let over = clip_test_repeat_ascii(CLIP_MAX_BYTES + 1)
+            assert ClipboardSimControl.record_write("text", over, false, "", "")
+            app_clear_toast(mut st)
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 6)
+            assert st.overlay.toast.contains("16 KiB") && st.live.plugin.form_areas[0].pane.key_text == full
+            app_handle_text(mut st, mut vs, host, 'b', 7)
+            assert st.live.plugin.form_areas[0].pane.key_text.ends_with("ab")
+            assert st.live.plugin.form_areas[0].pane.key_text.len() == PLUGIN_AREA_MAX_BYTES
+            assert st.live.plugin.form_values.len() == 1
+        }
+    }
+}
+
+test "TextArea caret follows wrapped text, pointer, keyboard selection and scrolling" {
+    provide { std.sys.Host, AppTest } {
+        let middle = std.text.repeat("middle\n", 30)
+        let st = area_fixture("first\n$middle last", true)
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let .Form(fv) = st.live.plugin.view.clone() else { assert false; return }
+        let rect = plugin_form_rect(fv, 0, 0)
+        let r = plugin_area_viewport(plugin_form_box(fv, rect))
+        let x = r.x + 0.1
+        let y = r.y + TR_LINE_H + 2.0
+        let (tail, _) = pt_render_text(st)
+        assert tail.contains("last") && tail.contains("middle") && !tail.contains("first")
+        assert hit_test_plugin_row(st.live.plugin, 0.0, x, r.bottom() - 1.0) == .Some(0)
+        assert plugin_form_rect(fv, 0, 1).y > rect.bottom()
+        assert app_plugin_handle_scroll(mut st, 5000.0, 1)
+        let (top, _) = pt_render_text(st)
+        assert top.contains("first") && top.contains("middle") && !top.contains("last")
+        app_plugin_handle_click(mut st, host, x, y, 2)
+        assert st.live.plugin.form_areas[0].cursor == 6
+        app_handle_key(mut st, mut vs, host, KEY_UP, 0, 3)
+        assert st.live.plugin.form_areas[0].cursor == 0
+        app_handle_key(mut st, mut vs, host, KEY_END, MOD_SHIFT, 4)
+        app_handle_text(mut st, mut vs, host, 'é', 5)
+        assert st.live.plugin.form_areas[0].pane.key_text.starts_with("é\nmiddle")
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 6)
+        assert st.live.plugin.form_areas[0].pane.key_text.starts_with("\nmiddle")
+        app_handle_key(mut st, mut vs, host, KEY_DELETE, 0, 7)
+        assert st.live.plugin.form_areas[0].pane.key_text.starts_with("middle")
+        app_handle_key(mut st, mut vs, host, KEY_PAGEDOWN, 0, 8)
+        assert st.live.plugin.form_areas[0].pane.first_line() > 0
+        app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 9)
+        assert st.live.plugin.form_areas[0].cursor == st.live.plugin.form_areas[0].pane.key_text.len()
+        let area = plugin_area_new("body", std.text.repeat("abc def ", 20), r.w, 2)
+        assert area.pane.lines.len() > 1 && area.pane.lines[1].start == area.pane.lines[0].end
+        plugin_area_navigate(mut area, KEY_HOME, KeyMods { cmd: true }, false)
+        plugin_area_navigate(mut area, KEY_END, KeyMods {}, false)
+        assert area.upstream && area.cursor == area.pane.lines[0].end
+        assert area.pane.row(area.cursor, area.upstream) == 0
+    }
+}
+
+test "TextArea ignores paste during confirmation and demo, discards values on changing field type" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let st = area_fixture("draft", true)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            assert ClipboardSimControl.record_write("text", "ignored", false, "", "")
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 1)
+            assert st.live.plugin.form_areas[0].pane.key_text == "draft"
+            st.demo = false
+            st.live.plugin.pending_confirm = .Some(PendingPluginConfirm { action_id: "archive", item_id: "", title: "Archive", prompt: "Confirm" })
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 2)
+            assert st.live.plugin.form_areas[0].pane.key_text == "draft"
+            st.live.plugin.pending_confirm = .None
+            app_handle_text(mut st, mut vs, host, '!', 3)
+            plugin_sync_form(mut st.live.plugin)
+            assert st.live.plugin.form_areas[0].pane.key_text == "draft!"
+            st.live.plugin.view = .Form(plugin.FormView { fields: [.Text { id: "body", label: "Label", value: "new", placeholder: "", error: "" }] })
+            plugin_sync_form(mut st.live.plugin)
+            assert st.live.plugin.form_areas.len() == 0
+            assert plugin_form_get_value(st.live.plugin, "body") == .Some(.Text("new"))
+        }
+    }
+}
+
+test "TextArea incremental reflow agrees with a fresh measure around soft wraps, hard breaks and Unicode" {
+    provide { std.sys.Host, AppTest } {
+        let body = "One\nzwei 元\n\nthree and four\n"
+        let base = plugin_area_new("text", body, 43.0, 3)
+        for i: u64 in 0..(body.len() + 1) {
+            if ti_clamp(body, i) != i { continue }
+            for j: u64 in i..(body.len() + 1) {
+                if ti_clamp(body, j) != j { continue }
+                for insert in ["", "\n", "↗\n🌲"] {
+                    let (edited, _, _) = ti_replace_sel(body, i, j, insert)
+                    assert plugin_area_reflow(base.pane, i, j, edited) == tr_wrap(edited, base.pane.key_width)
+                }
+            }
+        }
+    }
+}
+
+test "TextArea cut keeps selected text if copying fails and respects UTF-8 when replacing it" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } {
+        provide { Clipboard.Sim } {
+            let st = area_fixture("grün 🌱", false)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            app_handle_key(mut st, mut vs, host, KEY_LEFT, MOD_SHIFT, 1)
+            ClipboardSimControl.set_reject_writes(true)
+            app_handle_key(mut st, mut vs, host, 'x', MOD_CMD, 2)
+            assert st.live.plugin.form_areas[0].pane.key_text == "grün 🌱"
+            ClipboardSimControl.set_reject_writes(false)
+            app_handle_key(mut st, mut vs, host, 'x', MOD_CMD, 3)
+            assert ClipboardSimControl.read_text() == "🌱"
+            assert st.live.plugin.form_areas[0].pane.key_text == "grün "
+            app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 4)
+            assert st.live.plugin.form_areas[0].pane.key_text == "grün 🌱"
+        }
+    }
+}
+
+test "TextArea fields share the form viewport and recover focus after scrolling and resizing" {
+    provide { std.sys.Host, AppTest } {
+        let st = area_fixture("start", true)
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let fields: Vec<plugin.FormField> = []
+        for i: u64 in 0..3 {
+            fields.push(.TextArea { id: "body$i", label: "Field $i", value: "", placeholder: "", error: "" })
+        }
+        st.live.plugin.view = .Form(plugin.FormView { fields })
+        plugin_sync_form(mut st.live.plugin)
+        assert st.live.plugin.form_areas.len() == 3
+        app_handle_key(mut st, mut vs, host, KEY_TAB, MOD_SHIFT, 1)
+        assert st.live.plugin.form_first == 1 && st.live.plugin.form_focus == 2
+        let narrow = st.live.plugin.form_areas[2].pane.key_width
+        assert app_plugin_handle_scroll(mut st, 100.0, 2)
+        assert st.live.plugin.form_first == 0
+        app_handle_text(mut st, mut vs, host, 'Q', 3)
+        assert st.live.plugin.form_first == 1
+        st.live.plugin.view = .Form(plugin.FormView { fields: [
+            .TextArea { id: "body2", label: "Field", value: "", placeholder: "", error: "" },
+        ] })
+        plugin_sync_form(mut st.live.plugin)
+        assert st.live.plugin.form_areas.len() == 1
+        assert st.live.plugin.form_areas[0].pane.key_text == "Q"
+        assert st.live.plugin.form_areas[0].pane.key_width > narrow
+        assert st.live.plugin.form_first == 0 && st.live.plugin.form_focus == 0
+    }
+}

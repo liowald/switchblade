@@ -8,6 +8,7 @@ priv const PLUGIN_GRID_GAP: f32 = 8.0
 priv const PLUGIN_FORM_ROW_H: f32 = 56.0
 priv const PLUGIN_FORM_TOP: f32 = LIST_TOP + 10.0
 priv const PLUGIN_FORM_BOTTOM_PAD: f32 = 22.0
+priv const PLUGIN_FORM_LABEL_W: f32 = 160.0
 priv const PLUGIN_DETAIL_LINE_H: f32 = 18.0
 priv const PLUGIN_DETAIL_MAX_LINES: u64 = 4096
 priv const PLUGIN_DETAIL_PAGE_STEP: i64 = 8
@@ -59,20 +60,72 @@ priv fn plugin_form_visible_count() -> u64 {
     std.num.max(1, count)
 }
 
+/// Text areas take three slots, or the remaining space in a short form with a single editor.
+@budget(max_heap_allocs: 0)
+priv fn plugin_area_slots(fv: plugin.FormView) -> u64 {
+    let n = fv.fields.len()
+    if n == 0 || n > 3 { return 3 }
+    let count: u64 = 0
+    for f in fv.fields { if f is .TextArea { .. } { count += 1 } }
+    if count == 1 { plugin_form_visible_count() - n + 1 } else { 3 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_form_slots(fv: plugin.FormView, i: u64) -> u64 {
+    if fv.fields[i] is .TextArea { .. } { plugin_area_slots(fv) } else { 1 }
+}
+
+/// Shared by rendering, pointer input and the semantic snapshot.
+@budget(max_heap_allocs: 0)
+priv fn plugin_form_rect(fv: plugin.FormView, first: u64, i: u64) -> ui.Rect {
+    let slot: u64 = 0
+    for j: u64 in first..i { slot += plugin_form_slots(fv, j) }
+    let r = plugin_form_field_rect(slot)
+    r.with_h(r.h + (plugin_form_slots(fv, i) - 1).to_f32() * PLUGIN_FORM_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_single_area(fv: plugin.FormView) -> bool {
+    fv.fields.len() == 1 && fv.fields[0] is .TextArea { .. }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_form_box(fv: plugin.FormView, r: ui.Rect) -> ui.Rect {
+    if plugin_single_area(fv) { return r.offset(0.0, 24.0).with_h(r.h - 40.0) }
+    let offset = PLUGIN_FORM_LABEL_W + 14.0
+    ui.Rect { x: r.x + offset, y: r.y, w: r.w - offset, h: r.h - 16.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_form_last_first(fv: plugin.FormView) -> u64 {
+    let left = plugin_form_visible_count()
+    let first = fv.fields.len()
+    while first > 0 {
+        let span = plugin_form_slots(fv, first - 1)
+        if span > left { break }
+        left -= span
+        first -= 1
+    }
+    first
+}
+
 /// Adjust `ps.form_first` so `ps.form_focus` fits inside the rendered `FormView` viewport.
-priv fn plugin_form_ensure_visible(mut ps: PluginState, fv: plugin.FormView) {
+priv fn plugin_form_ensure_visible(mut ps: PluginState) {
+    let .Form(fv) = ps.view else { return () }
     let count = fv.fields.len()
     if count == 0 {
         ps.form_first = 0
         return ()
     }
     if ps.form_focus >= count { ps.form_focus = count - 1 }
-    if ps.form_first >= count { ps.form_first = count - 1 }
+    ps.form_first = std.num.min(ps.form_first, plugin_form_last_first(fv))
     if ps.form_focus < ps.form_first {
         ps.form_first = ps.form_focus
     }
     let limit = plugin_form_bottom_limit()
-    while ps.form_first < ps.form_focus && plugin_form_field_rect(ps.form_focus - ps.form_first).bottom() > limit {
+    let vis = plugin_form_visible_count()
+    if ps.form_focus >= vis { ps.form_first = std.num.max(ps.form_first, ps.form_focus + 1 - vis) }
+    while ps.form_first < ps.form_focus && plugin_form_rect(fv, ps.form_first, ps.form_focus).bottom() > limit {
         ps.form_first += 1
     }
 }
@@ -126,7 +179,7 @@ priv fn hit_test_plugin_row(ps: PluginState, scroll_y: f32, x: f32, y: f32) -> O
             let first = std.num.min(ps.form_first, fv.fields.len())
             let limit = plugin_form_bottom_limit()
             for i: u64 in first..fv.fields.len() {
-                let r = plugin_form_field_rect(i - first)
+                let r = plugin_form_rect(fv, first, i)
                 if r.bottom() > limit { break () }
                 if hit_test_rect(r, 0.0, x, y) { return .Some(i) }
             }
@@ -146,6 +199,28 @@ priv fn plugin_pick_tint(raw: str, fallback: ExtTint) -> ExtTint {
     if raw.len() == 0 { fallback } else { ext_tint_parse(raw) ?? fallback }
 }
 
+/// A square with an explicit six-digit sRGB tint is a swatch. Preserve named theme
+/// tints and all other icons, including the fallback for malformed colour strings.
+@budget(max_heap_allocs: 0)
+priv fn plugin_item_swatch(icon: str, tint: str) -> Option<ui.Color> {
+    if icon != "square.fill" || tint.len() != 7 || tint.byte(0) != '#' { return .None }
+    let rgb: [u8; 3] = [0, 0, 0]
+    for i: u64 in 0..3 {
+        let hi = hex_nibble(tint.byte(1 + 2 * i)) ?? return .None
+        let lo = hex_nibble(tint.byte(2 + 2 * i)) ?? return .None
+        rgb[i] = hi * 16 + lo
+    }
+    .Some(color_from_srgb_u8(rgb[0], rgb[1], rgb[2], 1.0))
+}
+
+priv fn plugin_emit_item_icon(mut vs: LauncherViewState, ps: PluginState, r: ui.Rect, clip: ui.Rect, icon: str, tint: str, selected: bool) {
+    if plugin_item_swatch(icon, tint) is .Some(color) {
+        view_box(mut vs, r, clip, RADIUS_ICON, RULE_W, color, vs.th.border(Border.Subtle, State.Rest))
+    } else {
+        view_emit_ext_icon(mut vs, r, clip, "", plugin_pick_symbol(icon, ps.symbol), plugin_pick_tint(tint, ps.tint), ExtIconOptions { selected })
+    }
+}
+
 priv fn plugin_emit_title_header(mut vs: LauncherViewState, title: str, clip: ui.Rect) {
     view_emit_back_btn(mut vs, clip)
     let w = PANEL_W - SPINE_X - MODE_SEARCH_X
@@ -161,9 +236,7 @@ priv fn plugin_emit_list_row(
     is_sel: bool,
     clip: ui.Rect,
 ) {
-    let sym = plugin_pick_symbol(it.icon, ps.symbol)
-    let tint = plugin_pick_tint(it.tint, ps.tint)
-    view_emit_ext_icon(mut vs, row_icon_rect(ry), clip, "", sym, tint, ExtIconOptions { selected: is_sel })
+    plugin_emit_item_icon(mut vs, ps, row_icon_rect(ry), clip, it.icon, it.tint, is_sel)
     let acc_w: f32 = if it.accessory.len() > 0 {
         std.num.clamp(it.accessory.len().to_f32() * 7.2 + 8.0, 24.0, 120.0)
     } else {
@@ -317,7 +390,7 @@ priv fn plugin_render_grid(
             view_box(mut vs, r, grid_clip, RADIUS_PILL, RULE_W, fill, rim)
             let it = ps.flat_grid[i]
             let icon_r = ui.Rect { x: r.x + (r.w - 28.0) * 0.5, y: r.y + 10.0, w: 28.0, h: 28.0 }
-            view_emit_ext_icon(mut vs, icon_r, grid_clip, "", plugin_pick_symbol(it.icon, ps.symbol), plugin_pick_tint(it.tint, ps.tint), ExtIconOptions { selected: is_sel })
+            plugin_emit_item_icon(mut vs, ps, icon_r, grid_clip, it.icon, it.tint, is_sel)
             if it.title.len() > 0 {
                 view_ink_text(mut vs, ui.Rect { x: r.x + 6.0, y: r.y + 42.0, w: r.w - 12.0, h: 16.0 }, grid_clip, it.title, TYPE_CHIP, 1, 1, if is_sel { Ink.Title } else { Ink.Text }, if is_sel { State.Selected } else { State.Rest })
             }
@@ -367,21 +440,21 @@ priv fn plugin_render_detail(mut vs: LauncherViewState, ps: PluginState, dv: plu
     }
 }
 
-priv fn plugin_render_form(mut vs: LauncherViewState, ps: PluginState, fv: plugin.FormView, full_clip: ui.Rect) {
+priv fn plugin_render_form(mut vs: LauncherViewState, ps: PluginState, fv: plugin.FormView, full_clip: ui.Rect) needs { TextMeasure } {
     let hdr = if fv.title.len() > 0 { fv.title.clone() } else if ps.title.len() > 0 { ps.title.clone() } else { "Form" }
     plugin_emit_title_header(mut vs, hdr, full_clip)
     let form_clip = full_clip
-    let label_w: f32 = 160.0
     let first = std.num.min(ps.form_first, fv.fields.len())
     let limit = plugin_form_bottom_limit()
     let drawn_end = first
     for i: u64 in first..fv.fields.len() {
-        let r = plugin_form_field_rect(i - first)
+        let r = plugin_form_rect(fv, first, i)
         if r.bottom() > limit { break () }
         drawn_end = i + 1
         let focused = i == ps.form_focus
         let (label, display, is_ph, err) = match fv.fields[i] {
-            .Text { id, label, placeholder, value, error } | .TextArea { id, label, placeholder, value, error } => {
+            .TextArea { label, placeholder, error, .. } => (label.clone(), placeholder.clone(), true, error.clone())
+            .Text { id, label, placeholder, value, error } => {
                 let cur = match plugin_form_get_value(ps, id) { .Some(.Text(s)) => s, _ => value.clone() }
                 let shown = std.text.replace(cur, "\n", " ↵ ")
                 if shown.len() > 0 { (label.clone(), shown, false, error.clone()) } else { (label.clone(), placeholder.clone(), true, error.clone()) }
@@ -403,12 +476,21 @@ priv fn plugin_render_form(mut vs: LauncherViewState, ps: PluginState, fv: plugi
                 (label.clone(), "‹ $chosen ›", false, error.clone())
             }
         }
-        view_ink_text(mut vs, ui.Rect { x: r.x, y: r.y + 7.0, w: label_w, h: 18.0 }, form_clip, label, TYPE_LABEL, 1, 2, if focused { Ink.Title } else { Ink.Quiet }, State.Rest)
-        let box_r = ui.Rect { x: r.x + label_w + 14.0, y: r.y, w: r.w - label_w - 14.0, h: 32.0 }
+        if plugin_single_area(fv) {
+            view_ink_text(mut vs, r.with_h(18.0), form_clip, label, TYPE_LABEL, 1, 0, Ink.Quiet, State.Rest)
+        } else {
+            view_ink_text(mut vs, ui.Rect { x: r.x, y: r.y + 7.0, w: PLUGIN_FORM_LABEL_W, h: 18.0 }, form_clip, label, TYPE_LABEL, 1, 2, if focused { Ink.Title } else { Ink.Quiet }, State.Rest)
+        }
+        let box_r = plugin_form_box(fv, r)
         let fill = view_glass_themed(vs.th, if focused { GlassTone.CardActive } else { GlassTone.Control })
         let rim = view_glass_themed(vs.th, if focused { GlassTone.AccentRim } else { GlassTone.ControlRim })
-        view_box(mut vs, box_r, form_clip, RADIUS_PILL, RULE_W, fill, rim)
-        view_ink_text(mut vs, ui.Rect { x: box_r.x + 10.0, y: box_r.y + 7.0, w: box_r.w - 20.0, h: 18.0 }, form_clip, display, TYPE_UI, 0, 0, if is_ph { Ink.Faint } else { Ink.Title }, State.Rest)
+        if fv.fields[i] is .TextArea { id, .. } && plugin_area_index(ps, id) is .Some(idx) {
+            view_box(mut vs, box_r, form_clip, RADIUS_CONTROL, RULE_W, fill, rim)
+            plugin_render_area(mut vs, ps.form_areas[idx], box_r, display, focused, form_clip)
+        } else {
+            view_box(mut vs, box_r, form_clip, RADIUS_PILL, RULE_W, fill, rim)
+            view_ink_text(mut vs, ui.Rect { x: box_r.x + 10.0, y: box_r.y + 7.0, w: box_r.w - 20.0, h: 18.0 }, form_clip, display, TYPE_UI, 0, 0, if is_ph { Ink.Faint } else { Ink.Title }, State.Rest)
+        }
         if err.len() > 0 {
             view_ink_text(mut vs, ui.Rect { x: box_r.x + 4.0, y: box_r.bottom() + 2.0, w: box_r.w - 8.0, h: 14.0 }, form_clip, err, TYPE_MICRO, 0, 0, Ink.Danger, State.Rest)
         }
@@ -416,8 +498,8 @@ priv fn plugin_render_form(mut vs: LauncherViewState, ps: PluginState, fv: plugi
     let total = fv.fields.len()
     let below = if total > drawn_end { total - drawn_end } else { 0 }
     if first > 0 || below > 0 {
-        let vis = plugin_form_visible_count()
-        let max_first = if total > vis { total - vis } else { 0 }
+        let max_first = plugin_form_last_first(fv)
+        let vis = total - max_first
         let alpha = std.num.max(vs.sb_alpha, 0.45)
         view_emit_overlay_scrollbar(mut vs, PANEL_W - SCROLLBAR_X_INSET, PLUGIN_FORM_TOP, limit - PLUGIN_FORM_TOP, first.to_f32(), max_first.to_f32(), vis.to_f32() / total.to_f32(), alpha, form_clip)
     }
@@ -499,6 +581,7 @@ priv fn render_plugin_view(
             .Form(fv) => {
                 plugin_render_form(mut vs, ps, fv, full_clip)
                 if fv.can_go_back { hints.push(FooterHint { label: "Back", keys: ["⎋"] }) }
+                if fv.submit_label != "New Line" && plugin_focused_area(ps) is .Some { hints.push(FooterHint { label: "New Line", keys: ["⇧", "↵"] }) }
                 let submit = if fv.submit_label.len() > 0 { fv.submit_label.clone() } else { "Submit" }
                 hints.push(FooterHint { label: submit, keys: ["↵"], primary: true })
                 hints.push(footer_actions_hint_for(platform))
@@ -562,7 +645,7 @@ priv fn ui_emit_plugin(st: LauncherState, vs: LauncherViewState, crisp_vp: ui.Re
             let first = std.num.min(ps.form_first, fv.fields.len())
             let limit = plugin_form_bottom_limit()
             for i: u64 in first..fv.fields.len() {
-                let r = plugin_form_field_rect(i - first)
+                let r = plugin_form_rect(fv, first, i)
                 if r.bottom() > limit { break () }
                 let lbl = match fv.fields[i] {
                     .Text { label, .. } | .Secret { label, .. } | .TextArea { label, .. } | .Checkbox { label, .. } | .Dropdown { label, .. } => label.clone()

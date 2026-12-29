@@ -163,6 +163,16 @@ priv fn ext_apply_v2_caps_kv(
         seen.v2_caps.push((line, key.clone()))
         if ext_expect_bool(val, line, key, mut diags) is .Some(b) { grants.selection = b }
         true
+    } else if key == "selection_field" {
+        seen.v2_caps.push((line, key.clone()))
+        if ext_expect_str(val, line, key, mut diags) is .Some(id) {
+            if std.text.trim(id).len() == 0 || id.len() > 64 {
+                ext_push_err(mut diags, line, "ext.manifest.invalid_capability", "selection_field requires a field ID (1–64 bytes)")
+            } else {
+                grants.selection_field = id.clone()
+            }
+        }
+        true
     } else {
         false
     }
@@ -212,6 +222,13 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
             ext_push_unknown_key(mut diags, strict, ln, "[capabilities]", k)
         }
         return ()
+    }
+    if m.wasm_grants.selection_field.len() > 0 && (!m.wasm_grants.selection || !m.wasm_grants.sensitive) {
+        for (ln, key) in seen.v2_caps {
+            if key == "selection_field" {
+                ext_push_err(mut diags, ln, "ext.manifest.invalid_capability", "selection_field requires selection = true and sensitive = true")
+            }
+        }
     }
     if seen.has_wasm && !ext_wasm_rel_valid(m.wasm) {
         ext_push_err(mut diags, seen.wasm_line, "ext.manifest.invalid_wasm", "invalid wasm path '${m.wasm}' (expected a relative .wasm path without '..')")
