@@ -298,18 +298,22 @@ test "proc_is_protected guards pid <= 1 and local OpenCode server on port 4096 w
         command: "",
         command_lower: "",
     }
+    let oc_v2 = proc_test_entry(2913, "opencode-cli", 8, 220, 49374u16, "opencode-cli serve --service")
     let oc_worker = proc_test_entry(3100, "opencode", 10, 90, 0u16, "opencode run")
     let oc_other_port = proc_test_entry(3101, "opencode-cli", 10, 90, 4097u16, "opencode-cli serve --port 4097")
     let node_4096 = proc_test_entry(4100, "node", 20, 150, 4096u16, "node server.js")
+    let node_49374 = proc_test_entry(4101, "node", 20, 150, 49374u16, "node server.js")
 
     assert proc_is_protected(pid0) && proc_protected_toast(pid0) == "Protected system process"
     assert proc_is_protected(pid1) && proc_protected_toast(pid1) == "Protected system process"
     assert proc_is_protected(oc_srv) && proc_protected_toast(oc_srv) == "Protected process (OpenCode server)"
     assert proc_is_protected(oc_cli) && proc_protected_toast(oc_cli) == "Protected process (OpenCode server)"
     assert proc_is_protected(oc_cap) && proc_protected_toast(oc_cap) == "Protected process (OpenCode server)"
+    assert proc_is_protected(oc_v2) && proc_protected_toast(oc_v2) == "Protected process (OpenCode server)"
     assert !proc_is_protected(oc_worker)
     assert !proc_is_protected(oc_other_port)
     assert !proc_is_protected(node_4096)
+    assert !proc_is_protected(node_49374)
 
     provide { std.sys.Host } {
         provide { AppTest } {

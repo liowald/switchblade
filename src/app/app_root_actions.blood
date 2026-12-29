@@ -13,9 +13,14 @@ priv fn root_copy_haptic(mut st: LauncherState, host: HostHandle, text: str, msg
 }
 
 priv fn root_copy_secret_haptic(mut st: LauncherState, host: HostHandle, text: str, msg: str, now_ns: u64) needs { AppServices } {
-    let _ = host_clipboard_set_secret(host, text)
-    host_haptic(host, HapticKind.Alignment)
-    app_set_toast(mut st, msg, now_ns)
+    if host_clipboard_set_secret(host, text) {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, msg, now_ns)
+    } else if std.os.linux() {
+        app_set_toast(mut st, "Couldn't copy password safely (needs wl-clipboard 2.3+ on Wayland)", now_ns)
+    } else {
+        app_set_toast(mut st, "Couldn't copy password safely", now_ns)
+    }
 }
 
 priv fn app_record_and_hide(mut st: LauncherState, host: HostHandle, uri: str, reset_root: bool) needs { AppServices, std.sys.Clock } {

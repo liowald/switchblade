@@ -125,6 +125,7 @@ void     switchblade_post_oc_ready(void *host_ctx, int32_t menu_a);
 
 // Global snippet auto-expansion (snippets_mac.m) & shared desktop paste helpers (desktop_mac.m).
 bool switchblade_desktop_is_headless(void);
+bool ax_can_post_events(void);
 bool ax_is_password_manager_bundle(NSString *bid);
 void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger backspace_utf16_count, NSString *expanded_text, uint64_t cursor_back);
 void switchblade_snippets_on_panel_visible(bool visible);
@@ -132,6 +133,7 @@ void switchblade_snippets_shutdown(void);
 
 // Summon key capture (summon_keys_mac.m): main thread only.
 void switchblade_summon_keys_on_visible(bool visible);
+void switchblade_summon_keys_on_trust(bool trusted);
 void switchblade_summon_keys_shutdown(void);
 // HID worker: request the tap separately from consuming F18. No waiting under the core lock.
 void switchblade_summon_keys_request_hyper(bool on);

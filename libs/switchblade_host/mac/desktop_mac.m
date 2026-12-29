@@ -157,7 +157,8 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
     switchblade_url_attach(host);
 
     @autoreleasepool {
-        ax_init_global_timeout();
+        dispatch_async(ax_serial_queue(), ^{ ax_init_global_timeout(); });
+        ax_access_watch(d);
         d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount;
 
         NSRect wf = win.frame;
@@ -190,6 +191,7 @@ uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, 
                                       queue:[NSOperationQueue mainQueue]
                                  usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
+            ax_access_on_key();
             atomic_store(&g_ax_perm_prompt_active, false);
             if (desktop_current() == d && !d->headless && atomic_load(&d->visible)) {
                 switchblade_contacts_on_focus(d->host);
@@ -377,6 +379,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     if (atomic_load(&g_active_host) == d->host) atomic_store(&g_active_host, 0uLL);
 
     if (!d->headless) {
+        ax_access_unwatch(d);
         switchblade_url_detach(host);
         @autoreleasepool {
             (void)switchblade_mac_set_menu_bar_visible(host, 0uLL);
@@ -439,7 +442,7 @@ uint64_t switchblade_mac_should_suppress_blur(uint64_t host) {
     if (gui2_sys_schedule_perm_prompt_active() || gui2_notify_perm_prompt_active() || gui2_contacts_perm_prompt_active()) return 1uLL;
     if (gui2_bluetooth_perm_prompt_active() || gui2_tabs_perm_prompt_active()) return 1uLL;
     if (atomic_load(&g_ax_perm_prompt_active)) {
-        if (!AXIsProcessTrusted()) return 1uLL;
+        if (!switchblade_mac_ax_is_trusted()) return 1uLL;
         atomic_store(&g_ax_perm_prompt_active, false);
     }
     uint64_t now = desktop_now_ns(d);
@@ -612,9 +615,8 @@ bool desktop_prepare_paste_target(
         fprintf(stderr, "switchblade: paste_back skipped (secure_event_input=1)\n");
         return false;
     }
-    if (!AXIsProcessTrusted() || !CGPreflightPostEventAccess()) {
-        fprintf(stderr, "switchblade: paste_back skipped (ax=%d post_event=%d)\n",
-                AXIsProcessTrusted() ? 1 : 0, CGPreflightPostEventAccess() ? 1 : 0);
+    if (!ax_can_post_events()) {
+        fprintf(stderr, "switchblade: paste_back skipped (posting unavailable)\n");
         return false;
     }
 

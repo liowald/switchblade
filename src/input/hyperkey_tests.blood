@@ -201,7 +201,7 @@ test "the native remap guards headless, keeps its undo private, unpacks quick-pr
         let tap: str = std.sys.Fs.read_text("libs/switchblade_host/mac/summon_keys_mac.m")?
         assert tap.contains("switchblade_hyperkey_on_tap(true);") && tap.contains("switchblade_hyperkey_on_tap(false);")
         assert tap.contains("bool needed = g_sk.armed || g_sk.cmd_tab_enabled || g_sk.hyper_on;")
-        assert tap.contains("maybe_hotkey || maybe_cmd_tab || maybe_hyper) && IsSecureEventInputEnabled()")
+        assert tap.contains("in.t_ns >= atomic_load(&g_sk_safe_until)") && tap.contains("IsSecureEventInputEnabled()")
     }
 }
 

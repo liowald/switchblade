@@ -108,6 +108,7 @@ typedef struct LinuxShell {
     xcb_atom_t        xcb_net_active;
     xcb_atom_t        xcb_xkb_rules_atom;
     uint8_t           xcb_xkb_event_base;
+    uint8_t           xcb_randr_event_base;
     uint8_t           xcb_xkb_group;
     uint16_t          xcb_xkb_rules_len;
     char              xcb_xkb_rules_cache[512];

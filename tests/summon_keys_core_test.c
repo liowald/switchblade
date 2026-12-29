@@ -2,6 +2,7 @@
 // against a reference model, and a two-thread run (tap thread vs main thread) for TSan.
 // Run with scripts/test-summon-keys.sh.
 #include "../libs/switchblade_host/mac/summon_keys_core.h"
+#include "../libs/switchblade_host/mac/tap_guard.h"
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -942,7 +943,18 @@ static void test_hyper_chord_arms_summon_capture_and_skips_cmd_tab(void) {
     CHECK(tb.v == SK_PASS && (tb.fx & SK_FX_CMD_TAB_SWALLOW) == 0u && (tb.fx & SK_FX_HYPER_MODS));
 }
 
+static void test_disabled_tap_cannot_spin(void) {
+    uint64_t first = tap_retry_deadline(0, 1, true);
+    CHECK(first == 1 + TAP_COOLDOWN_NS);
+    CHECK(tap_retry_deadline(first, 2, true) == UINT64_MAX);
+    CHECK(tap_retry_deadline(first, first + MS, true) == UINT64_MAX);
+    CHECK(tap_retry_deadline(first, first + TAP_HEALTHY_NS, true) > first + TAP_HEALTHY_NS);
+    CHECK(tap_retry_deadline(0, 1, false) == UINT64_MAX);
+    CHECK(tap_retry_deadline(UINT64_MAX, first + TAP_HEALTHY_NS, true) == UINT64_MAX);
+}
+
 int main(void) {
+    test_disabled_tap_cannot_spin();
     test_slow_activation_keeps_every_key_in_order();
     test_hotkey_and_modifiers_always_pass();
     test_no_capture_when_idle_or_disarmed_or_visible_or_secure();

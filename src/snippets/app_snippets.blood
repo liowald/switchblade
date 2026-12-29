@@ -39,7 +39,7 @@ priv fn app_snippet_live_ctx(mut st: LauncherState, host: HostHandle) -> Snippet
 }
 
 /// Context for a global (typed-keyword) expansion: current clipboard (read only when the template
-/// references `{clipboard}` so lazy-promised pasteboards stay untouched), local clock, and empty
+/// references a clipboard placeholder so lazy-promised pasteboards stay untouched), local clock, and empty
 /// selection. Both the macOS tap and Windows UIA listener match at a collapsed caret.
 priv fn app_snippet_global_ctx(mut st: LauncherState, host: HostHandle, read_clip: bool) -> SnippetExpandContext needs { AppServices, std.sys.Clock } {
     if read_clip { app_snippets_refresh_clip(mut st, host) }
@@ -70,9 +70,17 @@ priv fn app_toggle_snippets_auto_expand(mut st: LauncherState, host: HostHandle,
 priv fn app_sync_snippet_expander(st: LauncherState, host: HostHandle) needs { Input } {
     if st.platform.is_macos() || st.platform.is_windows() {
         let enabled = snippet_auto_expand_enabled(st.platform, st.overrides)
+            && (!st.platform.is_macos() || !st.is_live() || st.panel.ax_trusted)
         let tsv = if enabled { snippet_encode_expander_tsv(st.catalog.snippets) } else { "" }
         let _ = host_snippets_sync(host, tsv)
     }
+}
+
+/// Expand a pending global snippet payload, reading the clipboard only when the template parses a
+/// clipboard placeholder.
+priv fn app_expand_pending_snippet(mut st: LauncherState, host: HostHandle, payload: str) -> Option<SnippetExpanded> needs { AppServices, std.sys.Clock } {
+    let ctx = app_snippet_global_ctx(mut st, host, snippet_uses_clipboard(payload))
+    snippet_pending_expand(payload, ctx)
 }
 
 /// Drain one pending global snippet candidate (macOS tap or Windows UIA; Linux stubs return 0),
@@ -85,8 +93,7 @@ priv fn app_poll_snippet_candidate(mut st: LauncherState, host: HostHandle) need
         let n = host_snippets_take(host, mut buf)
         if n == 0 { return }
         let payload = host_bytes_to_str(buf, n, false)
-        let ctx = app_snippet_global_ctx(mut st, host, std.text.contains(payload, "{clipboard}"))
-        if snippet_pending_expand(payload, ctx) is .Some(exp) {
+        if app_expand_pending_snippet(mut st, host, payload) is .Some(exp) {
             let _ = host_snippets_apply(host, exp.text, exp.cursor_back)
         }
     }

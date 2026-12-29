@@ -296,6 +296,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
+            AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
             AbiCode { name: "SWITCHBLADE_MENU_STORAGE_READY", code: MENU_STORAGE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_DISPATCHED", code: MENU_PASTE_DISPATCHED },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_PARTIAL", code: MENU_PASTE_PARTIAL },
@@ -303,6 +304,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY", code: switchblade_host.MENU_EMOJI_SEMANTIC_READY },
             AbiCode { name: "SWITCHBLADE_TICK_CAMERA_FRAME", code: TICK_CAMERA_FRAME },
             AbiCode { name: "SWITCHBLADE_TICK_ANIMATION", code: TICK_ANIMATION },
+            AbiCode { name: "SWITCHBLADE_TICK_AX_CHANGED", code: TICK_AX_CHANGED },
             AbiCode { name: "SWITCHBLADE_CAMERA_EXTERNAL_SLOT", code: switchblade_host.CAMERA_EXTERNAL_SLOT.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_MINI", code: switchblade_host.THUMB_MINI.to_i32() },
             AbiCode { name: "SWITCHBLADE_THUMB_FAVICON", code: switchblade_host.THUMB_FAVICON.to_i32() },
@@ -525,6 +527,7 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_SCHEDULE_CREATE_DONE, ..ev }) == HostMenuEvent.ScheduleCreateDone
     assert host_menu_event(ui.HostEvent { a: MENU_CONTACTS_READY, ..ev }) == HostMenuEvent.ContactsReady
     assert host_menu_event(ui.HostEvent { a: MENU_STORAGE_READY, ..ev }) == HostMenuEvent.StorageReady
+    assert host_menu_event(ui.HostEvent { a: MENU_AUDIO_READY, ..ev }) == HostMenuEvent.AudioReady
     assert host_menu_event(ui.HostEvent { a: MENU_MEDIA_READY, ..ev }) == HostMenuEvent.MediaReady
     assert host_menu_event(ui.HostEvent { a: MENU_APPS_READY, ..ev }) == HostMenuEvent.AppsReady
     assert host_menu_event(ui.HostEvent { a: MENU_SYSTEM_WAKE, ..ev }) == HostMenuEvent.SystemWake
@@ -747,5 +750,10 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
         let imp_m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/launcher_import.m")?
         assert imp_m.contains("O_NOFOLLOW") && imp_m.contains("NSModalPanelWindowLevel") && desktop.contains("launcher_import_panel_active()")
         for banned in ["popen(", "system(", "NSTask", "NSAppleScript", "/bin/sh"] { assert !imp_m.contains(banned) }
+        // Even diagnostics must go through the live Accessibility check.
+        for source in [desktop, snip_m] {
+            assert source.contains("ax_can_post_events()")
+            assert !source.contains("CGPreflightPostEventAccess(") && !source.contains("CGRequestPostEventAccess(")
+        }
     }
 }

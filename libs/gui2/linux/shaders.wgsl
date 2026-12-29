@@ -180,6 +180,21 @@ fn shadow_rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32, sigma: f32, sh
     return clamp(mix(base, arc, corner_w), 0.0, 1.0);
 }
 
+// Continuous corner SDF matching Metal's sdf_continuous (PANEL_CORNER = flag 2).
+fn sdf_continuous(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
+    let box_r = min(r * 1.241, min(half_size.x, half_size.y));
+    let q = abs(p) - (half_size - vec2<f32>(box_r));
+    let qp = max(q, vec2<f32>(0.0));
+    var outer: f32;
+    if (qp.x > 0.0 && qp.y > 0.0) {
+        let n = qp / max(box_r, 1e-4);
+        outer = pow(pow(n.x, 2.611) + pow(n.y, 2.611), 1.0 / 2.611) * box_r;
+    } else {
+        outer = length(qp);
+    }
+    return outer + min(max(q.x, q.y), 0.0) - box_r;
+}
+
 // Continuous Apple-style squircle SDF: gentle p=2.7 superellipse for cards/panes, blending
 // smoothly to a true circular arc (p=2.0) by rad >= 0.95 * min_half so pills/switches stay round.
 fn sdf_rrect(p: vec2<f32>, half_size: vec2<f32>, r: f32, squircle: bool) -> f32 {
@@ -332,7 +347,79 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let r4 = f16x4(q.radii);
     let rad = quad_corner_radius(p, r4);
     let max_rad = max(max(r4.x, r4.y), max(r4.z, r4.w));
-    let d = sdf_rrect(p, half_sz, rad, (q.flags & 1u) != 0u);
+    let cont = (q.flags & 2u) != 0u;
+    let squircle = (q.flags & 1u) != 0u;
+    var d: f32;
+    if (cont) {
+        d = sdf_continuous(p, half_sz, rad);
+    } else {
+        d = sdf_rrect(p, half_sz, rad, squircle);
+    }
+    // A window or floating sheet has a dark contact edge and a lighter inner lip (kind 6).
+    // Use a 1-pixel central difference instead of dpdx/dpdy so the gradient stays valid in
+    // non-uniform control flow after earlier clip/kind branches and keeps the stroke 1 px wide.
+    if (q.kind == 6u) {
+        let sc = max(u.scale, 0.25);
+        let eps = 0.5 / sc;
+        var dx: f32;
+        var dy: f32;
+        if (cont) {
+            dx = sdf_continuous(p + vec2<f32>(eps, 0.0), half_sz, rad)
+               - sdf_continuous(p - vec2<f32>(eps, 0.0), half_sz, rad);
+            dy = sdf_continuous(p + vec2<f32>(0.0, eps), half_sz, rad)
+               - sdf_continuous(p - vec2<f32>(0.0, eps), half_sz, rad);
+        } else {
+            dx = sdf_rrect(p + vec2<f32>(eps, 0.0), half_sz, rad, squircle)
+               - sdf_rrect(p - vec2<f32>(eps, 0.0), half_sz, rad, squircle);
+            dy = sdf_rrect(p + vec2<f32>(0.0, eps), half_sz, rad, squircle)
+               - sdf_rrect(p - vec2<f32>(0.0, eps), half_sz, rad, squircle);
+        }
+        let slope = vec2<f32>(dx, dy);
+        let mag = max(length(slope), 0.5 / sc);
+        let px = d / mag;
+        let cover = saturate(0.5 - px);
+        if (cover <= 0.0) { discard; }
+        var base = fill;
+        // PANEL_SOFT_TOP (128): follow the upward-facing curve, fading inward over 2 pt.
+        if ((q.flags & 128u) != 0u && px > -24.0 * sc) {
+            let depth = max(-px - 1.5, 0.0) / sc;
+            let facing = smoothstep(0.0, 1.0, -slope.y / mag);
+            base = mix(base, vec4<f32>(1.0), exp(-depth / 2.0) * facing * 0.005);
+        }
+        if (px <= -2.5) { return base * clip_cov; }
+
+        let brd = f16x4(q.border);
+        let side = 0.5 + 0.5 * slope.y / mag;
+        let gain = mix(brd.xz, brd.yw, side);
+        let key = f16x4(q.second_ink) * gain.x;
+        let lip = f16x4(q.shadow) * gain.y;
+        let outer = saturate(-0.5 - px);
+        let inside = saturate(0.5 - px - clamp(sc, 1.0, 2.0));
+        // At 1x the two inks share one pixel. At 2x each gets one.
+        let edge = key + base * (1.0 - key.a);
+        let face = lip + base * (1.0 - lip.a);
+        let single = mix(edge, face, 0.5);
+        let overlap = saturate(2.0 - sc);
+        var col = mix(edge, single, overlap) * (cover - outer)
+                + face * (outer - inside) + base * inside;
+        // Compositors receive encoded, premultiplied pixels; applying partial coverage in
+        // linear light would brighten light-panel corner fringes.
+        if (cover < 1.0 && (q.flags & 4u) == 0u) {
+            let rgb = max(col.rgb / cover, vec3<f32>(0.0));
+            let enc = select(
+                1.055 * pow(max(rgb, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055,
+                12.92 * rgb,
+                rgb <= vec3<f32>(0.0031308),
+            ) * cover;
+            let lin = select(
+                pow(max(enc + 0.055, vec3<f32>(0.09545)) / 1.055, vec3<f32>(2.4)),
+                enc / 12.92,
+                enc <= vec3<f32>(0.04045),
+            );
+            col = vec4<f32>(lin, col.a);
+        }
+        return col * clip_cov;
+    }
     // Sharp axis-aligned rectangles (panes, 1px hairlines, scrims) use exact coverage so adjacent
     // opaque panes keep alpha 1.0 with no translucent AA seams.
     var fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);

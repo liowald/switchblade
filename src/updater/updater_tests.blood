@@ -88,12 +88,16 @@ test "legacy ~/.config/knife/settings.toml [updates] parses automatic and channe
 }
 
 test "update_init_state gates on Anomaly Team ID, MDM policy, home dir, and demo/headless" {
+    let pending = parse_update_env("\t\t0\t0\t0\t\t\t0\t1")
+    let waiting = update_init_state(pending, "home", true, "dev", 12, 1000, .Live)
+    assert waiting.signing_pending && !waiting.enabled
+    assert !update_init_state(pending, "home", true, "dev", 12, 1000, .Demo).signing_pending
     let local_env = parse_update_env("LOCALDEV01\t/Applications/Switchblade.app\t0\t42\t1\t\t")
     assert !update_init_state(local_env, "/Users/test", true, "dev", 12, 1000, .Live).enabled
 
     let rel_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t0\t42\t1\t\t")
     let rel = update_init_state(rel_env, "/Users/test", true, "dev", 12, 1000, .Live)
-    assert rel.enabled && rel.status == UpdateStatus.Idle && rel.next_check_s == 1010
+    assert !rel.signing_pending && rel.enabled && rel.status == UpdateStatus.Idle && rel.next_check_s == 1010
     assert !update_init_state(rel_env, "", true, "dev", 12, 1000, .Live).enabled
 
     let mdm_env = parse_update_env("5NZ4Q7NXJ4\t/Applications/Switchblade.app\t1\t42\t1\t\t")

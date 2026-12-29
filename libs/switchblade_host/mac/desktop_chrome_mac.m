@@ -466,10 +466,6 @@ uint64_t switchblade_mac_open_calendar_settings(void) {
     }
 }
 
-uint64_t switchblade_mac_ax_is_trusted(void) {
-    return (AXIsProcessTrusted() && CGPreflightPostEventAccess()) ? 1uLL : 0uLL;
-}
-
 uint64_t desktop_open_pref_pane(NSString *spec) {
     if (desktop_is_headless()) return 0uLL;
     NSURL *u = [NSURL URLWithString:spec];
@@ -494,10 +490,7 @@ uint64_t switchblade_mac_open_accessibility_settings(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (atomic_load(&g_ax_perm_prompt_gen) == gen) atomic_store(&g_ax_perm_prompt_active, false);
         });
-        desktop_yield_window_for_system_ui();
-        NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
-        (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-        (void)CGRequestPostEventAccess();
+        ax_request_access();
         (void)desktop_open_pref_pane(@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
         return 1uLL;
     }

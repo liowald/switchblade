@@ -17,6 +17,12 @@ void gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b) {
 void gui2_linux_shell_evict_icons(uint64_t host, const uint8_t *path, uint32_t len, bool all) {
     (void)host; (void)path; (void)len; (void)all;
 }
+// Keep app events inside this fixture. sys_linux_test covers the real XDG directory resolver.
+int gui2_linux_collect_app_dirs(const char *home, bool existing_only, Gui2LinuxAppDir *dirs, int max_dirs) {
+    CHECK(home && strcmp(home, ".") == 0 && !existing_only && max_dirs >= 1);
+    dirs[0] = (Gui2LinuxAppDir){.dir = "./.local/share/applications", .prio = 3};
+    return 1;
+}
 uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap) {
     CHECK(cap >= 2);
     memcpy(buf, "A\n", 2);

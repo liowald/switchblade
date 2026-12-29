@@ -396,8 +396,11 @@ priv fn app_wait_ms_for(st: LauncherState, activity: WaitActivity, now_s: i64, n
     } else {
         base
     }
-    if st.is_live() && st.platform.is_macos() && st.panel.hyperkey_status != HyperkeyStatus.Off {
+    if hyperkey_wants_poll(st) {
         w1 = std.num.min(w1, if st.panel.hyperkey_status == HyperkeyStatus.Pending { 80 } else { 1000 })
+    }
+    if app_wants_ax_watch(st) {
+        w1 = std.num.min(w1, AX_WATCH_WAIT_MS)
     }
     let badge_due_ns = st.panel.cmd_held_since_ns + CMD_BADGE_DELAY_NS
     let w_badge = if st.visible && st.panel.cmd_held && st.panel.cmd_held_since_ns > 0 && now_ns < badge_due_ns {

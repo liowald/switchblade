@@ -590,9 +590,12 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
             app_show_panel(mut st, host)
             st.dirty = true
         }
-        HostMenuEvent.SystemWake => app_refresh_widget_data(mut st, host, now_epoch_s(), false)
+        HostMenuEvent.SystemWake => {
+            app_check_ax_primer(mut st, host, now_ns)
+            app_refresh_widget_data(mut st, host, now_epoch_s(), false)
+        }
         HostMenuEvent.ScheduleReady => {
-            if st.mode is ViewMode.Settings { app_refresh_permissions(mut st); app_oc_sync_password(mut st); st.dirty = true }
+            if st.mode is ViewMode.Settings { app_refresh_permissions(mut st, host, now_ns); app_oc_sync_password(mut st); st.dirty = true }
             let raw = host_schedule_read(host)
             let now_s: i64 = if raw.len() > 0 { now_epoch_s() } else { 0 }
             app_apply_schedule_ready(mut st, mut vs, host, raw, now_s, now_ns)
@@ -628,6 +631,7 @@ priv fn app_handle_menu(mut st: LauncherState, mut vs: LauncherViewState, host: 
         }
         HostMenuEvent.WindowsReady => app_windows_on_ready(mut st, host, now_epoch_s())
         HostMenuEvent.BluetoothReady => app_bluetooth_on_ready(mut st, host, now_epoch_s())
+        HostMenuEvent.AudioReady => app_audio_on_ready(mut st, host)
         HostMenuEvent.MenuItemsReady => app_menu_items_on_ready(mut st, host, now_epoch_s())
         HostMenuEvent.ContactsReady => app_contacts_on_ready(mut st, host)
         HostMenuEvent.CmdTabNext => { app_clear_root_back(mut st); app_cmd_tab_step(mut st, mut vs, host, 1, false, now_ns) }

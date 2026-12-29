@@ -260,7 +260,7 @@ priv fn app_sync_hotkey_cmds(mut st: LauncherState) {
     }
 }
 
-priv fn app_refresh_permissions(mut st: LauncherState) needs { AppServices } {
+priv fn app_refresh_permissions(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     st.panel.oc_password_set = st.is_live() && st.live.http.oc_pw_cached
     if !st.platform.is_macos() {
         st.panel.ax_trusted = true
@@ -276,8 +276,9 @@ priv fn app_refresh_permissions(mut st: LauncherState) needs { AppServices } {
         st.panel.perm_bits = 1 | (1 << 2) | (1 << 4)
     } else {
         let bits = host_permissions_status()
-        st.panel.perm_bits = bits
-        st.panel.ax_trusted = (bits & 3) == 1
+        let trusted = host_ax_is_trusted()
+        st.panel.perm_bits = perm_bits_with_ax(bits, trusted)
+        let _ = app_apply_ax_trust(mut st, host, trusted, now_ns)
         st.panel.spotlight_owns_cmd_space = host_spotlight_cmd_space_active()
         st.panel.login_item_enabled = host_system_login_item_status() is LoginItemStatus.On
     }
@@ -629,10 +630,14 @@ priv fn app_toggle_labs_gif_mode(mut st: LauncherState, host: HostHandle, now_ns
     app_commit_override_toggle(mut st, host, st.overrides.labs_gif_mode, "GIF Mode on: search GIF in Root", "GIF Mode off", now_ns)
 }
 
-priv fn app_settings_request_perm(mut st: LauncherState, host: HostHandle, kind: PermissionKind) needs { AppServices } {
+priv fn app_settings_request_perm(mut st: LauncherState, host: HostHandle, kind: PermissionKind, now_ns: u64) needs { AppServices } {
     host_request_permission(host, kind)
     if st.is_live() {
-        app_refresh_permissions(mut st)
+        if kind is PermissionKind.Accessibility {
+            let _ = app_sync_ax_trust(mut st, host, now_ns)
+        } else {
+            app_refresh_permissions(mut st, host, now_ns)
+        }
         st.dirty = true
     }
 }
@@ -696,14 +701,14 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.AutoUpdates => app_toggle_auto_updates(mut st, now_ns)
         SettingRow.CheckUpdates => app_check_updates(mut st, host, now_ns)
         SettingRow.SendFeedback => app_send_feedback(mut st, host, now_ns)
-        SettingRow.Accessibility => app_settings_request_perm(mut st, host, PermissionKind.Accessibility)
-        SettingRow.Camera => app_settings_request_perm(mut st, host, PermissionKind.Camera)
-        SettingRow.Calendar => app_settings_request_perm(mut st, host, PermissionKind.Calendar)
+        SettingRow.Accessibility => app_settings_request_perm(mut st, host, PermissionKind.Accessibility, now_ns)
+        SettingRow.Camera => app_settings_request_perm(mut st, host, PermissionKind.Camera, now_ns)
+        SettingRow.Calendar => app_settings_request_perm(mut st, host, PermissionKind.Calendar, now_ns)
         SettingRow.Contacts => if st.platform.is_windows() {
             app_request_contacts(mut st, host, true)
             app_set_toast(mut st, "Reading Windows Contacts…", now_ns)
         } else {
-            app_settings_request_perm(mut st, host, PermissionKind.Contacts)
+            app_settings_request_perm(mut st, host, PermissionKind.Contacts, now_ns)
             if settings_contacts_perm(st) is PermState.Restricted {
                 app_set_toast(mut st, "Check Screen Time or ask your administrator", now_ns)
             } else if settings_contacts_perm(st) is PermState.Unavailable {

@@ -135,3 +135,34 @@ test "app_copy_snippet reports empty expansion instead of claiming Copied" {
         assert st.overlay.toast == "Copied Greet"
     }
 }
+
+test "typed keyword expansion reads clipboard for {clipboard | trim} and skips unknown filters" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Snippets, true)
+        st.clipboard = ClipboardHistory.new()
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        assert ClipboardHistory.record(mut st.clipboard, "  a  b\n", 1)
+        st.catalog.snippet_clip = ""
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard | unknown}>") is .Some(lit) {
+            assert lit.text == "<{clipboard | unknown}>"
+        } else {
+            assert false
+        }
+        assert st.catalog.snippet_clip == ""
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard | trim}>") is .Some(trimmed) {
+            assert trimmed.text == "<a  b>" && trimmed.cursor_back == 0
+        } else {
+            assert false
+        }
+        assert st.catalog.snippet_clip == "  a  b\n"
+
+        if app_expand_pending_snippet(mut st, host, "5\n<{clipboard}>") is .Some(raw) {
+            assert raw.text == "<  a  b\n>"
+        } else {
+            assert false
+        }
+    }
+}

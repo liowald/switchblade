@@ -214,70 +214,204 @@ static pthread_mutex_t g_socr_mu = PTHREAD_MUTEX_INITIALIZER;
 static char            g_socr_buf[32768];
 static size_t          g_socr_len = 0;
 
+typedef enum { SOCR_OK = 0, SOCR_CANCEL = 1, SOCR_ERR = 2 } SocrCapStatus;
+typedef enum {
+    SOCR_TOOL_GRIM,
+    SOCR_TOOL_SPECTACLE,
+    SOCR_TOOL_GNOME,
+    SOCR_TOOL_FLAMESHOT,
+    SOCR_TOOL_MAIM,
+    SOCR_TOOL_SCROT,
+    SOCR_TOOL_XFCE,
+    SOCR_TOOL_IMPORT,
+} SocrTool;
+
+static void socr_finish(uint64_t host, const char *prefix, const char *msg) {
+    pthread_mutex_lock(&g_socr_mu);
+    if (msg && msg[0]) snprintf(g_socr_buf, sizeof(g_socr_buf), "%s%s", prefix, msg);
+    else snprintf(g_socr_buf, sizeof(g_socr_buf), "%s", prefix);
+    g_socr_len = strlen(g_socr_buf);
+    pthread_mutex_unlock(&g_socr_mu);
+    gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+}
+
+static bool socr_file_nonempty(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+static bool socr_looks_cancelled(const char *msg) {
+    return !msg[0] || strcasestr(msg, "cancel") != NULL || strcasestr(msg, "abort") != NULL;
+}
+
+static bool socr_tool_available(SocrTool t) {
+    switch (t) {
+        case SOCR_TOOL_GRIM:      return os_lin_has_cmd("grim") && os_lin_has_cmd("slurp");
+        case SOCR_TOOL_SPECTACLE: return os_lin_has_cmd("spectacle");
+        case SOCR_TOOL_GNOME:     return os_lin_has_cmd("gnome-screenshot");
+        case SOCR_TOOL_FLAMESHOT: return os_lin_has_cmd("flameshot");
+        case SOCR_TOOL_MAIM:      return os_lin_has_cmd("maim");
+        case SOCR_TOOL_SCROT:     return os_lin_has_cmd("scrot");
+        case SOCR_TOOL_XFCE:      return os_lin_has_cmd("xfce4-screenshooter");
+        case SOCR_TOOL_IMPORT:    return os_lin_has_cmd("import");
+    }
+    return false;
+}
+
+static SocrCapStatus socr_run_file_tool(char *const argv[], const char *png_path, char *err, size_t err_sz) {
+    char out[256] = { 0 };
+    Gui2LinuxChildOpts opts = { .timeout_ms = 60000, .merge_stderr = true, .drain_to_eof = true };
+    int code = 127;
+    (void)gui2_linux_run_child(argv, &opts, out, sizeof(out), &code);
+    os_lin_trim_clean(out);
+    if (code == 0 && socr_file_nonempty(png_path)) return SOCR_OK;
+    if (code == 0 || (code == 1 && socr_looks_cancelled(out))) return SOCR_CANCEL;
+    snprintf(err, err_sz, "Screen capture failed (%s)", argv[0]);
+    return SOCR_ERR;
+}
+
+static SocrCapStatus socr_run_tool(SocrTool t, const char *png_path, char *err, size_t err_sz) {
+    unlink(png_path);
+    if (t == SOCR_TOOL_GRIM) {
+        char geom[256] = { 0 };
+        char *slurp_argv[] = { (char *)"slurp", NULL };
+        Gui2LinuxChildOpts sopts = { .timeout_ms = 60000, .merge_stderr = true, .drain_to_eof = true };
+        int scode = 127;
+        (void)gui2_linux_run_child(slurp_argv, &sopts, geom, sizeof(geom), &scode);
+        os_lin_trim_clean(geom);
+        if (scode != 0 || !geom[0]) {
+            if (scode == 0 || (scode == 1 && socr_looks_cancelled(geom))) return SOCR_CANCEL;
+            snprintf(err, err_sz, "Region selection failed (slurp unsupported on this compositor)");
+            return SOCR_ERR;
+        }
+        char *grim_argv[] = { (char *)"grim", (char *)"-g", geom, (char *)png_path, NULL };
+        Gui2LinuxChildOpts gopts = { .timeout_ms = 5000, .merge_stderr = false, .drain_to_eof = true };
+        char sink[64];
+        int gcode = 127;
+        (void)gui2_linux_run_child(grim_argv, &gopts, sink, sizeof(sink), &gcode);
+        if (gcode == 0 && socr_file_nonempty(png_path)) return SOCR_OK;
+        snprintf(err, err_sz, "Screen capture failed (grim)");
+        return SOCR_ERR;
+    }
+    if (t == SOCR_TOOL_FLAMESHOT) {
+        const size_t cap = 16u * 1024u * 1024u + 1u;
+        uint8_t *buf = (uint8_t *)malloc(cap);
+        if (!buf) { snprintf(err, err_sz, "Out of memory during screen capture"); return SOCR_ERR; }
+        char *argv[] = { (char *)"flameshot", (char *)"gui", (char *)"--raw", NULL };
+        Gui2LinuxChildOpts opts = { .timeout_ms = 60000, .merge_stderr = false, .drain_to_eof = false };
+        int code = 127;
+        size_t n = gui2_linux_run_child(argv, &opts, (char *)buf, cap, &code);
+        bool is_png = (code == 0 && n >= 24u && buf[0] == 0x89u && buf[1] == 'P' && buf[2] == 'N' && buf[3] == 'G');
+        bool wrote = is_png && gui2_linux_write_private_bytes(png_path, buf, n);
+        free(buf);
+        if (wrote) return SOCR_OK;
+        if (n == 0 && (code == 0 || code == 1)) return SOCR_CANCEL;
+        snprintf(err, err_sz, "Screen capture failed (flameshot)");
+        return SOCR_ERR;
+    }
+    char *a_spec[]  = { (char *)"spectacle", (char *)"-b", (char *)"-n", (char *)"-r", (char *)"-o", (char *)png_path, NULL };
+    char *a_gnome[] = { (char *)"gnome-screenshot", (char *)"-a", (char *)"-f", (char *)png_path, NULL };
+    char *a_maim[]  = { (char *)"maim", (char *)"-s", (char *)png_path, NULL };
+    char *a_scrot[] = { (char *)"scrot", (char *)"-s", (char *)png_path, NULL };
+    char *a_xfce[]  = { (char *)"xfce4-screenshooter", (char *)"-r", (char *)"-s", (char *)png_path, NULL };
+    char *a_imp[]   = { (char *)"import", (char *)png_path, NULL };
+    switch (t) {
+        case SOCR_TOOL_SPECTACLE: return socr_run_file_tool(a_spec, png_path, err, err_sz);
+        case SOCR_TOOL_GNOME:     return socr_run_file_tool(a_gnome, png_path, err, err_sz);
+        case SOCR_TOOL_MAIM:      return socr_run_file_tool(a_maim, png_path, err, err_sz);
+        case SOCR_TOOL_SCROT:     return socr_run_file_tool(a_scrot, png_path, err, err_sz);
+        case SOCR_TOOL_XFCE:      return socr_run_file_tool(a_xfce, png_path, err, err_sz);
+        case SOCR_TOOL_IMPORT:    return socr_run_file_tool(a_imp, png_path, err, err_sz);
+        default: break;
+    }
+    return SOCR_ERR;
+}
+
+static SocrCapStatus socr_capture_region(const char *png_path, char *err, size_t err_sz) {
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *st = getenv("XDG_SESSION_TYPE");
+    const char *x11 = getenv("DISPLAY");
+    const char *de = getenv("XDG_CURRENT_DESKTOP");
+    bool is_wl = (wl && wl[0]) || (st && strcmp(st, "wayland") == 0);
+    bool is_x11 = !is_wl && x11 && x11[0];
+    if (!is_wl && !is_x11) {
+        snprintf(err, err_sz, "Screen OCR needs an active Wayland or X11 display");
+        return SOCR_ERR;
+    }
+    bool is_kde = de && strcasestr(de, "KDE") != NULL;
+    bool is_gnome = de && (strcasestr(de, "GNOME") != NULL || strcasestr(de, "Unity") != NULL ||
+                           strcasestr(de, "Pantheon") != NULL || strcasestr(de, "Budgie") != NULL);
+
+    static const SocrTool kWlKde[]   = { SOCR_TOOL_SPECTACLE, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_GRIM, SOCR_TOOL_GNOME };
+    static const SocrTool kWlGnome[] = { SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GRIM };
+    static const SocrTool kWlOther[] = { SOCR_TOOL_GRIM, SOCR_TOOL_SPECTACLE, SOCR_TOOL_GNOME, SOCR_TOOL_FLAMESHOT };
+    static const SocrTool kX11[]     = { SOCR_TOOL_MAIM, SOCR_TOOL_SCROT, SOCR_TOOL_FLAMESHOT, SOCR_TOOL_SPECTACLE,
+                                         SOCR_TOOL_GNOME, SOCR_TOOL_XFCE, SOCR_TOOL_IMPORT };
+    const SocrTool *order = is_x11 ? kX11 : (is_kde ? kWlKde : (is_gnome ? kWlGnome : kWlOther));
+    size_t count = is_x11 ? (sizeof(kX11) / sizeof(kX11[0])) : 4u;
+
+    bool tried = false;
+    for (size_t i = 0; i < count; i++) {
+        if (!socr_tool_available(order[i])) continue;
+        tried = true;
+        SocrCapStatus rc = socr_run_tool(order[i], png_path, err, err_sz);
+        if (rc != SOCR_ERR) return rc;
+    }
+    if (!tried) {
+        if (is_x11) snprintf(err, err_sz, "Install maim, scrot, or flameshot for Screen OCR");
+        else if (is_kde) snprintf(err, err_sz, "Install spectacle or flameshot for Screen OCR");
+        else if (is_gnome) snprintf(err, err_sz, "Install gnome-screenshot or flameshot for Screen OCR");
+        else snprintf(err, err_sz, "Install grim and slurp (or spectacle/gnome-screenshot) for Screen OCR");
+    }
+    return SOCR_ERR;
+}
+
 static void *screen_ocr_thread(void *arg) {
     uint64_t host = (uint64_t)(uintptr_t)arg;
-    if (!os_lin_has_cmd("tesseract") || !os_lin_has_cmd("grim") || !os_lin_has_cmd("slurp")) {
-        pthread_mutex_lock(&g_socr_mu);
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "CANCEL\n");
-        g_socr_len = strlen(g_socr_buf);
-        pthread_mutex_unlock(&g_socr_mu);
-        gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+    if (!os_lin_has_cmd("tesseract")) {
+        socr_finish(host, "ERROR\t", "Install tesseract to use Screen OCR");
         return NULL;
     }
 
-    char geom[128] = { 0 };
-    char *slurp_argv[] = { (char *)"slurp", NULL };
-    Gui2LinuxChildOpts slurp_opts = { .timeout_ms = 60000, .merge_stderr = false, .drain_to_eof = true };
-    int slurp_code = 127;
-    (void)gui2_linux_run_child(slurp_argv, &slurp_opts, geom, sizeof(geom), &slurp_code);
-    os_lin_trim_nl(geom);
-    if (slurp_code != 0 || !geom[0]) {
-        pthread_mutex_lock(&g_socr_mu);
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "CANCEL\n");
-        g_socr_len = strlen(g_socr_buf);
-        pthread_mutex_unlock(&g_socr_mu);
-        gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
-        return NULL;
-    }
-
-    char raw[30000] = { 0 };
-    size_t n = 0;
     char tmp_dir[256] = "/tmp/switchblade-socr-XXXXXX";
     const char *rt = getenv("XDG_RUNTIME_DIR");
     if (rt && rt[0] == '/' && access(rt, W_OK | X_OK) == 0) {
         int tw = snprintf(tmp_dir, sizeof(tmp_dir), "%s/switchblade-socr-XXXXXX", rt);
         if (tw <= 0 || (size_t)tw >= sizeof(tmp_dir)) snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/switchblade-socr-XXXXXX");
     }
-    if (mkdtemp(tmp_dir) != NULL) {
-        (void)chmod(tmp_dir, 0700);
-        char png_path[320];
-        snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
-        char *grim_argv[] = { (char *)"grim", (char *)"-g", geom, png_path, NULL };
-        Gui2LinuxChildOpts grim_opts = { .timeout_ms = 5000, .merge_stderr = false, .drain_to_eof = true };
-        char sink_out[64];
-        int grim_code = 127;
-        (void)gui2_linux_run_child(grim_argv, &grim_opts, sink_out, sizeof(sink_out), &grim_code);
-        if (grim_code == 0) {
-            char *tess_argv[] = { (char *)"tesseract", png_path, (char *)"stdout", NULL };
-            Gui2LinuxChildOpts tess_opts = { .timeout_ms = 10000, .merge_stderr = false, .drain_to_eof = true };
-            int tess_code = 127;
-            n = gui2_linux_run_child(tess_argv, &tess_opts, raw, sizeof(raw), &tess_code);
-            if (tess_code != 0) { n = 0; raw[0] = 0; }
-        }
+    if (mkdtemp(tmp_dir) == NULL) {
+        socr_finish(host, "ERROR\t", "Could not create temporary directory for Screen OCR");
+        return NULL;
+    }
+    (void)chmod(tmp_dir, 0700);
+    char png_path[320];
+    snprintf(png_path, sizeof(png_path), "%s/crop.png", tmp_dir);
+
+    char err[256] = { 0 };
+    SocrCapStatus cap_rc = socr_capture_region(png_path, err, sizeof(err));
+    if (cap_rc != SOCR_OK) {
         unlink(png_path);
         rmdir(tmp_dir);
+        if (cap_rc == SOCR_CANCEL) socr_finish(host, "CANCEL\n", NULL);
+        else socr_finish(host, "ERROR\t", err[0] ? err : "Screen capture failed");
+        return NULL;
+    }
+
+    char raw[30000] = { 0 };
+    char *tess_argv[] = { (char *)"tesseract", png_path, (char *)"stdout", NULL };
+    Gui2LinuxChildOpts tess_opts = { .timeout_ms = 10000, .merge_stderr = false, .drain_to_eof = true };
+    int tess_code = 127;
+    size_t n = gui2_linux_run_child(tess_argv, &tess_opts, raw, sizeof(raw), &tess_code);
+    unlink(png_path);
+    rmdir(tmp_dir);
+    if (tess_code != 0) {
+        socr_finish(host, "ERROR\t", "Tesseract failed; check that OCR language data is installed");
+        return NULL;
     }
 
     while (n > 0 && (raw[n - 1] == '\n' || raw[n - 1] == '\r' || raw[n - 1] == ' ')) raw[--n] = 0;
-    pthread_mutex_lock(&g_socr_mu);
-    if (n == 0) {
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "EMPTY\n");
-    } else {
-        snprintf(g_socr_buf, sizeof(g_socr_buf), "OK\t%s", raw);
-    }
-    g_socr_len = strlen(g_socr_buf);
-    pthread_mutex_unlock(&g_socr_mu);
-    gui2_linux_shell_post_menu(host, GUI2_MENU_SCREEN_OCR_READY, 0);
+    if (n == 0) socr_finish(host, "EMPTY\n", NULL);
+    else socr_finish(host, "OK\t", raw);
     return NULL;
 }
 

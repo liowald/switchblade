@@ -91,8 +91,8 @@ uint64_t gui2_linux_gpu_render(
         memset(&bg, 0, sizeof(bg));
         bg.rect = (blood_f32x4){ 0.0f, 0.0f, (float)g->width_pt, (float)g->height_pt };
         bg.kind = 0u;
-        bg.flags = 1u;
-        bg.radii = (blood_f16x4){ (_Float16)24.0f, (_Float16)24.0f, (_Float16)24.0f, (_Float16)24.0f };
+        bg.flags = 2u; // PANEL_CORNER continuous curve, matching PANEL_RADIUS (22 pt) glass card
+        bg.radii = (blood_f16x4){ (_Float16)22.0f, (_Float16)22.0f, (_Float16)22.0f, (_Float16)22.0f };
         if (g->light_bg) {
             bg.fill = (blood_f16x4){ (_Float16)0.84f, (_Float16)0.85f, (_Float16)0.87f, (_Float16)0.96f };
         } else {
@@ -102,13 +102,13 @@ uint64_t gui2_linux_gpu_render(
     }
     for (uint32_t i = 0; i < quad_count && qn < MAX_QUADS; i++) {
         if (!inst_clip_ok(quads[i].flags, frame_clips)) continue;
-        if ((quads[i].kind < 6u || quads[i].kind == 8u) && (quads[i].flags & 12u) == 0u) g->quad_scratch[qn++] = quads[i];
+        if ((quads[i].kind <= 6u || quads[i].kind == 8u) && (quads[i].flags & 12u) == 0u) g->quad_scratch[qn++] = quads[i];
     }
     uint32_t base_q_count = qn;
     uint32_t hud_q_start = qn;
     for (uint32_t i = 0; i < quad_count && qn < MAX_QUADS; i++) {
         if (!inst_clip_ok(quads[i].flags, frame_clips)) continue;
-        if ((quads[i].kind < 6u || quads[i].kind == 8u) && (quads[i].flags & 12u) == 8u) g->quad_scratch[qn++] = quads[i];
+        if ((quads[i].kind <= 6u || quads[i].kind == 8u) && (quads[i].flags & 12u) == 8u) g->quad_scratch[qn++] = quads[i];
     }
     uint32_t hud_q_count = qn - hud_q_start;
     uint32_t ov_q_start = qn;

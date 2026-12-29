@@ -24,7 +24,8 @@
 #define WL_FILES_TSV_CAP     (128u * 1024u)
 #define WL_PENDING_CAP       (64u * 1024u)
 #define WL_EVICT_PATHS       256
-#define WL_APP_DIRS          5
+#define WL_APP_DIRS          GUI2_LINUX_MAX_APP_DIRS
+_Static_assert(WL_APP_DIRS <= 32, "app_anc_for is a 32-bit bitmask");
 #define WL_NEW_DIR_CHILDREN  256
 
 #define WL_CTL_STOP 1u

@@ -201,6 +201,18 @@ void gui2_linux_gpu_evict_icon_path(Gui2LinuxGpu *g, const uint8_t *path, uint32
 void gui2_linux_gpu_invalidate_all_icons(Gui2LinuxGpu *g);
 void gui2_linux_shell_evict_icons(uint64_t host, const uint8_t *path, uint32_t len, bool all);
 
+#define GUI2_LINUX_MAX_APP_DIRS 24
+typedef struct {
+    char dir[512];
+    int  prio;
+} Gui2LinuxAppDir;
+
+// Resolves XDG_DATA_HOME, XDG_DATA_DIRS, flatpak, and snap .desktop directories in precedence
+// order. When existing_only is false, missing directories are kept so the inotify watcher can
+// attach ancestor watches and pick them up once created.
+int gui2_linux_collect_app_dirs(const char *home_override, bool existing_only,
+                                Gui2LinuxAppDir *dirs, int max_dirs);
+
 // XDG .desktop catalog scan: the exact 11-column TSV CatalogIndex.parse_tsv reads. Shared by the
 // synchronous ABI scan (os_linux.c) and the inotify rescan thread (watch_linux.c).
 uint64_t gui2_linux_scan_apps_buf(uint8_t *buf, uint64_t cap);

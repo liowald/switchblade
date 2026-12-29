@@ -353,6 +353,64 @@ static xcb_visualid_t find_xcb_argb32_visual(xcb_screen_t *scr) {
     return 0;
 }
 
+static void xcb_set_normal_hints(xcb_connection_t *c, xcb_window_t win,
+                                 int16_t x, int16_t y, uint32_t pw, uint32_t ph, bool with_pos) {
+    // ICCCM WM_NORMAL_HINTS (18 uint32s): PPosition (4) | PMinSize (16) | PMaxSize (32).
+    uint32_t h[18] = { 0 };
+    h[0] = (1u << 4) | (1u << 5) | (with_pos ? (1u << 2) : 0u);
+    if (with_pos) { h[1] = (uint32_t)(int32_t)x; h[2] = (uint32_t)(int32_t)y; }
+    h[5] = pw; h[6] = ph;
+    h[7] = pw; h[8] = ph;
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, h);
+}
+
+static void xcb_compute_panel_pos(LinuxShell *s, uint16_t pw, uint16_t ph,
+                                  int32_t root_w, int32_t root_h, int16_t *out_x, int16_t *out_y) {
+    OsLinMonitor mons[16];
+    uint32_t nmon = os_lin_x11_monitors(s->xcb_conn, s->xcb_root, mons, 16u);
+    if (nmon == 0u && (root_w <= 0 || root_h <= 0)) {
+        xcb_get_geometry_reply_t *gr = xcb_get_geometry_reply(s->xcb_conn, xcb_get_geometry(s->xcb_conn, s->xcb_root), NULL);
+        if (gr) { root_w = gr->width; root_h = gr->height; free(gr); }
+    }
+    bool has_ptr = false, has_act = false;
+    int32_t ptr_x = 0, ptr_y = 0, act_x = 0, act_y = 0;
+    if (nmon > 1u) {
+        xcb_query_pointer_reply_t *pr = xcb_query_pointer_reply(s->xcb_conn, xcb_query_pointer(s->xcb_conn, s->xcb_root), NULL);
+        if (pr && pr->same_screen) { has_ptr = true; ptr_x = pr->root_x; ptr_y = pr->root_y; }
+        free(pr);
+        if (s->xcb_net_active != XCB_ATOM_NONE) {
+            xcb_get_property_reply_t *ar = xcb_get_property_reply(
+                s->xcb_conn, xcb_get_property(s->xcb_conn, 0, s->xcb_root, s->xcb_net_active, XCB_ATOM_WINDOW, 0, 1), NULL);
+            xcb_window_t aw = (ar && ar->format == 32 && xcb_get_property_value_length(ar) >= 4)
+                              ? *(const xcb_window_t *)xcb_get_property_value(ar) : XCB_NONE;
+            free(ar);
+            if (aw != XCB_NONE && aw != s->xcb_win) {
+                xcb_get_geometry_reply_t *ag = xcb_get_geometry_reply(s->xcb_conn, xcb_get_geometry(s->xcb_conn, aw), NULL);
+                xcb_translate_coordinates_reply_t *tr = ag ? xcb_translate_coordinates_reply(
+                    s->xcb_conn, xcb_translate_coordinates(s->xcb_conn, aw, s->xcb_root, 0, 0), NULL) : NULL;
+                if (ag && tr && tr->same_screen) {
+                    has_act = true;
+                    act_x = (int32_t)tr->dst_x + (int32_t)ag->width / 2;
+                    act_y = (int32_t)tr->dst_y + (int32_t)ag->height / 2;
+                }
+                free(tr);
+                free(ag);
+            }
+        }
+    }
+    os_lin_x11_pick_panel_pos(mons, nmon, root_w, root_h, has_ptr, ptr_x, ptr_y, has_act, act_x, act_y, pw, ph, out_x, out_y);
+}
+
+static void xcb_recenter_window(LinuxShell *s) {
+    uint16_t pw = (uint16_t)lroundf((float)s->w_pt * s->scale);
+    uint16_t ph = (uint16_t)lroundf((float)s->h_pt * s->scale);
+    int16_t cx = 0, cy = 0;
+    xcb_compute_panel_pos(s, pw, ph, 0, 0, &cx, &cy);
+    if (pw >= 16u && ph >= 16u) xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
+    uint32_t pos[2] = { (uint32_t)(int32_t)cx, (uint32_t)(int32_t)cy };
+    xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, pos);
+}
+
 bool sb_sh_try_xcb(LinuxShell *s) {
     int scr_num = 0;
     s->xcb_conn = xcb_connect(NULL, &scr_num);
@@ -379,10 +437,13 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     sb_sh_xkb_compose_init(s);
     sb_sh_xcb_xkb_init(s);
 
+    s->xcb_net_active = xcb_intern(s->xcb_conn, "_NET_ACTIVE_WINDOW");
+    s->xcb_randr_event_base = os_lin_x11_randr_select_screen_change(s->xcb_conn, s->xcb_root);
+
     uint16_t pw = (uint16_t)roundf((float)s->w_pt * s->scale);
     uint16_t ph = (uint16_t)roundf((float)s->h_pt * s->scale);
-    int16_t cx = (int16_t)((scr->width_in_pixels > pw) ? (scr->width_in_pixels - pw) / 2 : 0);
-    int16_t cy = (int16_t)((scr->height_in_pixels > ph) ? (scr->height_in_pixels - ph) / 3 : 0);
+    int16_t cx = 0, cy = 0;
+    xcb_compute_panel_pos(s, pw, ph, scr->width_in_pixels, scr->height_in_pixels, &cx, &cy);
 
     // Prefer 32-bit ARGB TrueColor visual for true transparent rounded squircle corners on X11 compositors
     xcb_visualid_t argb_vis = find_xcb_argb32_visual(scr);
@@ -463,14 +524,7 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     uint32_t blur_rect[4] = { 0, 0, pw, ph };
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, kde_blur, XCB_ATOM_CARDINAL, 32, 4, blur_rect);
 
-    // ICCCM WM_NORMAL_HINTS (18 uint32s): PMinSize (16) | PMaxSize (32) keeps the panel fixed-size.
-    uint32_t size_hints[18] = { 0 };
-    size_hints[0] = (1u << 4) | (1u << 5);
-    size_hints[5] = pw; size_hints[6] = ph;
-    size_hints[7] = pw; size_hints[8] = ph;
-    xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, size_hints);
-
-    s->xcb_net_active = xcb_intern(s->xcb_conn, "_NET_ACTIVE_WINDOW");
+    xcb_set_normal_hints(s->xcb_conn, s->xcb_win, cx, cy, pw, ph, true);
     s->xcb_wm_protocols = xcb_intern(s->xcb_conn, "WM_PROTOCOLS");
     s->xcb_wm_delete = xcb_intern(s->xcb_conn, "WM_DELETE_WINDOW");
     xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, s->xcb_wm_protocols, XCB_ATOM_ATOM, 32, 1, &s->xcb_wm_delete);
@@ -528,6 +582,8 @@ static void pump_xcb_events(LinuxShell *s) {
             }
         } else if (s->xcb_xkb_event_base != 0u && rt == s->xcb_xkb_event_base) {
             sb_sh_xcb_xkb_handle_event(s, ev);
+        } else if (s->xcb_randr_event_base != 0u && rt == s->xcb_randr_event_base) {
+            if (s->visible) { xcb_recenter_window(s); xcb_flush(s->xcb_conn); }
         } else if (rt == XCB_MAPPING_NOTIFY) {
             xcb_mapping_notify_event_t *mn = (xcb_mapping_notify_event_t *)ev;
             if (mn->request == XCB_MAPPING_KEYBOARD || mn->request == XCB_MAPPING_MODIFIER) {
@@ -579,6 +635,7 @@ bool sb_sh_display_show(LinuxShell *s) {
     }
     if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn) {
         if (s->gpu) gui2_linux_gpu_resize(s->gpu, s->w_pt, s->h_pt, s->scale);
+        xcb_recenter_window(s);
         xcb_map_window(s->xcb_conn, s->xcb_win);
         if (s->xcb_net_active != XCB_ATOM_NONE && s->xcb_root) {
             xcb_client_message_event_t cm = { 0 };
@@ -615,12 +672,9 @@ void sb_sh_display_apply_scale(LinuxShell *s) {
             (uint32_t)lroundf((float)s->h_pt * s->scale),
         };
         if (vals[0] >= 16u && vals[1] >= 16u) {
-            uint32_t size_hints[18] = { 0 };
-            size_hints[0] = (1u << 4) | (1u << 5);
-            size_hints[5] = vals[0]; size_hints[6] = vals[1];
-            size_hints[7] = vals[0]; size_hints[8] = vals[1];
-            xcb_change_property(s->xcb_conn, XCB_PROP_MODE_REPLACE, s->xcb_win, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32, 18, size_hints);
+            xcb_set_normal_hints(s->xcb_conn, s->xcb_win, 0, 0, vals[0], vals[1], false);
             xcb_configure_window(s->xcb_conn, s->xcb_win, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, vals);
+            if (s->visible) xcb_recenter_window(s);
             xcb_flush(s->xcb_conn);
         }
     } else if (s->kind == GUI2_LINUX_SURFACE_WAYLAND && s->xdg_top && s->wl_surf) {

@@ -462,24 +462,73 @@ priv fn app_ax_primer_if_untrusted_image(mut st: LauncherState, host: HostHandle
     }
 }
 
-/// Close the primer once the grant arrived (Switchblade regained focus or was summoned).
-priv fn app_check_ax_primer(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Input } {
-    if st.is_live() {
-        let is_win_primer = st.overlay.card is PanelCard.AxPrimer { window_mgmt: true, .. }
-        let trusted = if is_win_primer { (host_permissions_status() & 3) == 1 } else { host_ax_is_trusted() }
-        if trusted {
-            let was_primer = st.overlay.card is PanelCard.AxPrimer { .. }
-            if !st.panel.ax_trusted || was_primer {
-                if !st.panel.ax_trusted { onb_on_ax_granted(mut st, now_ns) }
-                st.panel.ax_trusted = true
-                app_sync_snippet_expander(st, host)
-            }
-            if was_primer {
-                st.overlay.card = PanelCard.None
-                app_set_toast(mut st, if is_win_primer { "Accessibility enabled — ready to manage windows" } else { "Accessibility enabled — ready to paste" }, now_ns)
-            }
-        }
+/// Fallback wake interval (ms) while a visible macOS view displays or waits on Accessibility trust;
+/// matches the native async probe cooldown so each wake can refresh the cache if a notification drops.
+priv const AX_WATCH_WAIT_MS: u64 = 500
+
+/// Replace only the low two Accessibility bits (1 = granted, 2 = denied) in `perm_bits`, preserving
+/// Camera, Calendar, and Contacts bits.
+@budget(max_heap_allocs: 0)
+priv fn perm_bits_with_ax(bits: u64, trusted: bool) -> u64 {
+    (bits - (bits & 3)) | (if trusted { 1 } else { 2 })
+}
+
+/// Whether a visible live macOS view displays or waits on Accessibility trust.
+@budget(max_heap_allocs: 0)
+priv fn app_wants_ax_watch(st: LauncherState) -> bool {
+    if !st.visible || !st.is_live() || !st.platform.is_macos() { return false }
+    if st.overlay.card is PanelCard.AxPrimer { .. } { return true }
+    if st.mode is ViewMode.Onboarding { return st.onb_step() is OnbStep.Permissions }
+    if st.mode is ViewMode.Settings {
+        return st.panel.settings.tab is SettingsSection.Permissions
+            || st.panel.settings.page is SettingsPage.Hyperkey { .. }
+            || (st.panel.settings.tab is SettingsSection.General && st.overrides.hyperkey.enabled)
+            || st.query.len() > 0
     }
+    st.mode is ViewMode.MenuItems && st.live.menu_items.status is MenuItemsStatus.NeedsPermission
+}
+
+/// Apply a cached macOS Accessibility trust reading, syncing dependent hooks and marking affected
+/// views dirty only on a grant/revocation edge or when closing a stale Accessibility primer.
+priv fn app_apply_ax_trust(mut st: LauncherState, host: HostHandle, trusted: bool, now_ns: u64) -> bool needs { Input } {
+    if !st.is_live() || !st.platform.is_macos() { return false }
+    let changed = trusted != st.panel.ax_trusted
+    let is_win_primer = st.overlay.card is PanelCard.AxPrimer { window_mgmt: true, .. }
+    let close_primer = trusted && (st.overlay.card is PanelCard.AxPrimer { .. })
+    if !changed && !close_primer { return false }
+    st.panel.ax_trusted = trusted
+    st.panel.perm_bits = perm_bits_with_ax(st.panel.perm_bits, trusted)
+    let has_snippets = snippet_auto_expand_enabled(st.platform, st.overrides) && st.catalog.snippets.items.len() > 0
+    if changed {
+        if trusted {
+            onb_on_ax_granted(mut st, now_ns)
+            if has_snippets { app_sync_snippet_expander(st, host) }
+        } else {
+            app_sync_snippet_expander(st, host)
+        }
+        app_hyperkey_on_ax_change(mut st, host, trusted)
+        if st.mode is ViewMode.Onboarding || st.mode is ViewMode.Settings || st.mode is ViewMode.MenuItems {
+            st.dirty = true
+        }
+    } else if close_primer && has_snippets {
+        app_sync_snippet_expander(st, host)
+    }
+    if close_primer {
+        st.overlay.card = PanelCard.None
+        app_set_toast(mut st, if is_win_primer { "Accessibility enabled — ready to manage windows" } else { "Accessibility enabled — ready to paste" }, now_ns)
+    }
+    true
+}
+
+/// Read the host's cached Accessibility trust and apply any grant, revocation, or primer close.
+priv fn app_sync_ax_trust(mut st: LauncherState, host: HostHandle, now_ns: u64) -> bool needs { Input } {
+    if !st.is_live() || !st.platform.is_macos() { return false }
+    app_apply_ax_trust(mut st, host, host_ax_is_trusted(), now_ns)
+}
+
+/// Sync cached Accessibility trust and close the primer once the grant arrived.
+priv fn app_check_ax_primer(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Input } {
+    let _ = app_sync_ax_trust(mut st, host, now_ns)
 }
 
 priv fn app_ax_primer_open_settings() needs { Input } {

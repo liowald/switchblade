@@ -230,7 +230,7 @@ uint64_t switchblade_mac_schedule_read(uint64_t host, uint8_t *buf, uint64_t cap
 
 uint64_t switchblade_mac_permissions_status(void) {
     @autoreleasepool {
-        uint64_t ax = AXIsProcessTrusted() ? 1uLL : 2uLL;
+        uint64_t ax = switchblade_mac_ax_is_trusted() ? 1uLL : 2uLL;
         AVAuthorizationStatus ca = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
         uint64_t cam = (ca == AVAuthorizationStatusAuthorized) ? 1uLL
                      : (ca == AVAuthorizationStatusNotDetermined) ? 0uLL : 2uLL;

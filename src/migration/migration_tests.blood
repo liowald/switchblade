@@ -205,6 +205,13 @@ test "migration_parse keeps supported snippet placeholders, ignores code braces,
     assert ok[2].warning == ""
     assert ok[3].value == shell_snip && ok[3].warning == ""
 
+    let wrapped = migration_parse("[{\"name\":\"Wrap selection\",\"keyword\":\";wrap\",\"text\":\"<{clipboard | trim}>\"},{\"name\":\"Tight\",\"keyword\":\";tight\",\"text\":\"<{clipboard|trim}>\"}]")
+    assert wrapped.len() == 2
+    assert wrapped[0].keyword == ";wrap" && wrapped[0].value == "<{clipboard | trim}>" && wrapped[0].warning == ""
+    assert wrapped[1].keyword == ";tight" && wrapped[1].value == "<{clipboard|trim}>" && wrapped[1].warning == ""
+    let wrap_ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0, clipboard: "  a  b\n" }
+    assert snippet_expand(wrapped[0].value, wrap_ctx) == "<a  b>"
+
     let bad_toks: Vec<str> = [
         "{uuid}",
         "{uid}",
@@ -215,6 +222,9 @@ test "migration_parse keeps supported snippet placeholders, ignores code braces,
         "{clipboard offset=1}",
         "{clipboard:1}",
         "{clipboard | uppercase}",
+        "{clipboard | unknown}",
+        "{clipboard|unknown}",
+        "{clipboard | trimmed}",
         "{date:short}",
         "{date +1d}",
         "{date style=\"short\"}",

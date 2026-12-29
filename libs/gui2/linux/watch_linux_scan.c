@@ -289,21 +289,15 @@ void sb_watch_app_attach(LinuxWatch *w, int i) {
 }
 
 void sb_watch_app_dirs_init(LinuxWatch *w) {
-    const char *home = w->home[0] ? w->home : getenv("HOME");
-    int i = 0;
-    if (home && home[0]) {
-        int n = snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/applications", home);
-        if (n > 0 && n < WL_PATH_CAP) i++;
-        n = snprintf(w->app_dir[i], WL_PATH_CAP, "%s/.local/share/flatpak/exports/share/applications", home);
-        if (n > 0 && n < WL_PATH_CAP) i++;
+    Gui2LinuxAppDir dirs[WL_APP_DIRS];
+    int n = gui2_linux_collect_app_dirs(w->home[0] ? w->home : NULL, false, dirs, WL_APP_DIRS);
+    for (int i = 0; i < n; i++) {
+        snprintf(w->app_dir[i], WL_PATH_CAP, "%s", dirs[i].dir);
     }
-    snprintf(w->app_dir[i], WL_PATH_CAP, "%s", "/var/lib/flatpak/exports/share/applications");
-    i++;
-    snprintf(w->app_dir[i], WL_PATH_CAP, "%s", "/usr/local/share/applications");
-    i++;
-    snprintf(w->app_dir[i], WL_PATH_CAP, "%s", "/usr/share/applications");
-    i++;
-    w->app_dir_count = i;
+    for (int k = n; k < WL_APP_DIRS; k++) {
+        w->app_dir[k][0] = 0;
+    }
+    w->app_dir_count = n;
     for (int k = 0; k < WL_APP_DIRS; k++) {
         w->app_wd[k] = -1;
         w->app_anchor_wd[k] = -1;

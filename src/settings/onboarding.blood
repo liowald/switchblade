@@ -12,9 +12,6 @@ priv const ONB_SAMPLE_COUNT: u64 = 4
 /// The try-it chips: a date span, a percentage, a feeling, and a base conversion.
 priv const ONB_SAMPLES: [str; 4] = ["today - nov 2024", "15% of 240", "awkward silence", "255 in hex"]
 
-/// How often the Permissions step re-reads the Accessibility grant while it shows.
-priv const ONB_AX_POLL_NS: u64 = 400_000_000
-
 /// Most emoji the try-it answer shows in its row.
 priv const ONB_EMOJI_MAX: u64 = 6
 
@@ -46,7 +43,6 @@ pub struct OnboardingState {
     pub dt_memo: DevToolMemo = DevToolMemo {}
     /// How long the last evaluation took, shown as the latency readout.
     pub eval_ns: u64 = 0
-    pub ax_poll_ns: u64 = 0
     /// Set when Accessibility arrived on the Permissions step; the next tick plays the haptic.
     pub haptic_pending: bool = false
 }
@@ -65,12 +61,16 @@ priv fn onb_step_count(linux: bool) -> u64 {
 }
 
 /// The step at `ix`, clamped to the last.
+@budget(max_heap_allocs: 0)
 priv fn onb_step_at(ix: u64, linux: bool) -> OnbStep {
-    let steps = onb_steps(linux)
-    steps[std.num.min(ix, steps.len() - 1)]
+    if ix == 0 { OnbStep.Deploy }
+    else if ix == 1 { OnbStep.TryIt }
+    else if !linux && ix == 2 { OnbStep.Permissions }
+    else { OnbStep.Personalize }
 }
 
 /// The step the walkthrough shows now.
+@budget(max_heap_allocs: 0)
 pub fn LauncherState.onb_step(st: LauncherState) -> OnbStep {
     onb_step_at(st.onboarding.ix, !st.platform.is_macos())
 }
@@ -279,10 +279,9 @@ priv fn onb_on_ax_granted(mut st: LauncherState, now_ns: u64) {
     }
 }
 
-/// Per-tick upkeep: re-read the Accessibility grant on the Permissions step and play a pending haptic.
+/// Per-tick upkeep: re-read cached Accessibility trust on the Permissions step and play a pending haptic.
 priv fn app_onboarding_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
-    if st.onb_step() is OnbStep.Permissions && !st.panel.ax_trusted && st.is_live() && now_ns >= st.onboarding.ax_poll_ns + ONB_AX_POLL_NS {
-        st.onboarding.ax_poll_ns = now_ns
+    if st.mode is ViewMode.Onboarding && st.onb_step() is OnbStep.Permissions && st.is_live() && st.platform.is_macos() {
         app_check_ax_primer(mut st, host, now_ns)
     }
     if st.onboarding.haptic_pending {

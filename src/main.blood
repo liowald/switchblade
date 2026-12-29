@@ -266,6 +266,9 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
     match kind {
         HostEventKind.Tick => {
+            if ev.a == TICK_AX_CHANGED && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
+                app_menu_items_on_focus(mut st, host, now_epoch_s())
+            }
             if st.visible {
                 if st.mode is ViewMode.Camera {
                     if st.uses_camera_host() {
@@ -451,7 +454,7 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
             st.panel.blur_deferred = false
             app_check_ax_primer(mut st, host, latest_t)
             if st.mode is ViewMode.Settings {
-                app_refresh_permissions(mut st)
+                app_refresh_permissions(mut st, host, latest_t)
                 app_oc_sync_password(mut st)
                 st.dirty = true
             }
@@ -548,6 +551,11 @@ priv fn app_pump_frame(host: HostHandle, mut st: LauncherState, mut vs: Launcher
         // wakes must share the loop clock, or a quiet frame can skip a pending phase.
         if st.headless && !st.rt.headless_daemon && ev.t_ns > 0 { latest_t = ev.t_ns }
         app_dispatch_event(mut st, mut vs, host, ev, latest_t)
+    }
+    if st.mode is ViewMode.Onboarding {
+        if st.visible { app_onboarding_tick(mut st, host, latest_t) }
+    } else if app_wants_ax_watch(st) && app_sync_ax_trust(mut st, host, latest_t) && st.panel.ax_trusted {
+        app_menu_items_on_focus(mut st, host, now_epoch_s())
     }
     app_poll_snippet_candidate(mut st, host)
     app_sync_cmd_badges(mut st, latest_t)
