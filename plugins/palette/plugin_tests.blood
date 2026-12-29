@@ -1,0 +1,57 @@
+namespace palette
+
+test "Palette harmonies retain the base and rotate across the hue boundary" {
+    let rows = harmony(RGB { r: 255, g: 0, b: 0 })
+    assert rows.len() == 6
+    assert rows[0].code == "#FF0000"
+    assert rows[1].code == "#00FFFF"
+    assert rows[2].code == "#FF0080" && rows[3].code == "#FF8000"
+    assert rows[4].code == "#00FF00" && rows[5].code == "#0000FF"
+    let gray = harmony(RGB { r: 128, g: 128, b: 128 })
+    assert gray.len() == 5 && gray[0].code == "#808080"
+    assert gray[1].code == "#000000" && gray[4].code == "#FFFFFF"
+}
+
+test "Palette remembers only canonical codes and bounds recents without duplicates" {
+    let .Some(items) = decode_codes("#FF0000 #00FF00 #0000FF", 3) else { assert false; return }
+    assert decode_codes("#FF0000 #00FF00 #0000FF", 2) is .None
+    for bad in ["#FFF", "#00000000", "#ZZZZZZ", "#abcdef", "#ABCDEF ", "text", ""] {
+        if bad.is_empty() { assert decode_codes(bad, 3) is .Some(codes) && codes.is_empty() }
+        else { assert decode_codes(bad, 3) is .None }
+    }
+    assert std.text.join(updated(items, "#00FF00", false, 3), " ") == "#00FF00 #FF0000 #0000FF"
+    assert std.text.join(updated(items, "#F0F0F0", false, 3), " ") == "#F0F0F0 #FF0000 #00FF00"
+    assert std.text.join(updated(items, "#0000FF", true, 3), " ") == "#FF0000 #00FF00"
+}
+
+test "Palette offers searchable CSS names, pages, and format-specific copy values" {
+    let s = State { mode: "names" }
+    rebuild(mut s)
+    assert s.rows.len() == NAMES.len()
+    for row in s.rows {
+        let .Some(c) = parse_color(row.role) else { assert false; return }
+        assert hex(c) == row.code
+    }
+    let .List(first) = draw(s) else { assert false; return }
+    assert first.sections[0].items.len() == PAGE && first.actions[0].id == "next"
+    s.query = normalize("Cyan")
+    rebuild(mut s)
+    assert s.rows.len() == 1 && s.rows[0].code == "#00FFFF"
+    s.mode = "convert"
+    rebuild(mut s)
+    assert s.rows[0].value == "#00FFFF"
+    assert s.rows[1].value == "rgb(0, 255, 255)"
+    assert s.rows[2].value == "hsl(180, 100%, 50%)"
+    s.query = normalize("a query that is deliberately much longer than the maximum length allowed for a single color")
+    rebuild(mut s)
+    assert s.rows.is_empty()
+}
+
+test "Palette never duplicates a favorite among recent colors" {
+    let s = State { mode: "favorites", saved: ["#ABCDEF"], recent: ["#ABCDEF", "#123456"] }
+    rebuild(mut s)
+    assert s.rows.len() == 2 && s.rows[0].role == "Favorite" && s.rows[1].role == "Recent"
+    s.query = normalize("123")
+    rebuild(mut s)
+    assert s.rows.len() == 1 && s.rows[0].code == "#123456"
+}
