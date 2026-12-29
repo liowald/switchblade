@@ -303,7 +303,7 @@ void sb_sh_handle_daemon_clients(LinuxShell *s) {
     if (s->daemon_fd < 0) return;
     bool woke = false;
     for (;;) {
-        int cfd = accept(s->daemon_fd, NULL, NULL);
+        int cfd = accept4(s->daemon_fd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) break;
         if (!peer_uid_matches(cfd)) {
             close(cfd);

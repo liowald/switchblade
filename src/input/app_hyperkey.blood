@@ -131,7 +131,7 @@ priv fn app_open_hyperkey_page(mut st: LauncherState) {
 /// ↵, ←, → or a click on row `sel`: change it, save, re-arm the host and say what changed.
 priv fn app_hyperkey_change(mut st: LauncherState, host: HostHandle, sel: u64, forward: bool, now_ns: u64) needs { AppServices } {
     let row = HyperkeyRow.from_ix(sel)
-    let next = hyperkey_apply_row(st.overrides.hyperkey, row, forward)
+    let next = hyperkey_apply_row_for(st.overrides.hyperkey, row, forward, st.platform)
     st.overrides.hyperkey = next
     save_override_store(st.home, st.overrides)
     app_hyperkey_sync(mut st, host)

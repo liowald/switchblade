@@ -8,7 +8,9 @@ static _Atomic bool on_console = true;
 static _Atomic bool session_dict_present = true;
 static _Atomic unsigned hk_console_calls;
 static _Atomic bool hk_last_console;
+static _Atomic bool hk_consuming;
 static unsigned wakes;
+static unsigned hotkey_toggles;
 static unsigned installs;
 static _Atomic unsigned passive_installs;
 static unsigned preflights, requests;
@@ -92,9 +94,14 @@ void switchblade_desktop_notify_host(uint64_t host, int32_t menu) { (void)host; 
 void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
 uint64_t blood_mac_set_shortcut_capture(uint64_t host, uint64_t enabled) { (void)host; return enabled; }
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
+    assert(pthread_main_np() && host == 1);
+    if (kind == SWITCHBLADE_EV_HOTKEY) {
+        assert(mods == 0 && a == 1 && b == 0);
+        hotkey_toggles++;
+        return 1;
+    }
     (void)mods; (void)b;
-    assert(a == SWITCHBLADE_TICK_AX_CHANGED);
-    assert(pthread_main_np() && host == 1 && kind == SWITCHBLADE_EV_TICK);
+    assert(a == SWITCHBLADE_TICK_AX_CHANGED && kind == SWITCHBLADE_EV_TICK);
     wakes++;
     return 1;
 }
@@ -103,7 +110,7 @@ void switchblade_hyperkey_on_console(bool active) {
     atomic_store(&hk_last_console, active);
     atomic_fetch_add(&hk_console_calls, 1);
 }
-bool switchblade_hyperkey_consuming(void) { return false; }
+bool switchblade_hyperkey_consuming(void) { return atomic_load(&hk_consuming); }
 void switchblade_hyperkey_toggle_caps_lock(void) { abort(); }
 void switchblade_hyperkey_shutdown(void) {}
 
@@ -264,6 +271,93 @@ static void check_console_switching(SwitchbladeDesktop *desktop) {
     wakes = 0;
 }
 
+static void drain_main(void) {
+    __block bool done = false;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = true; });
+    for (int i = 0; i < 50 && !done; i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    assert(done);
+}
+
+static void check_hyper_quick_summon(void) {
+    NSNotificationCenter *wsnc = NSWorkspace.sharedWorkspace.notificationCenter;
+    assert(switchblade_session_on_console());
+    hotkey_toggles = 0;
+    atomic_store(&g_sk_trusted, true);
+    atomic_store(&g_sk_live, true);
+    atomic_store(&g_sk_safe_until, UINT64_MAX);
+    atomic_store(&hk_consuming, true);
+
+    // Unknown quick-press modes clamp to SK_QUICK_NONE; SK_QUICK_SUMMON arms cleanly.
+    assert(switchblade_summon_keys_set_hyper(true, false, 4u));
+    pthread_mutex_lock(&g_sk_mu);
+    assert(g_sk.hyper_quick == SK_QUICK_NONE);
+    pthread_mutex_unlock(&g_sk_mu);
+    assert(switchblade_summon_keys_set_hyper(true, false, (uint32_t)SK_QUICK_SUMMON));
+
+    CGEventRef f18_down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)SK_KEY_F18, true);
+    CGEventRef f18_up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)SK_KEY_F18, false);
+    CGEventRef k_down = CGEventCreateKeyboardEvent(NULL, 40, true);
+    CGEventRef k_up = CGEventCreateKeyboardEvent(NULL, 40, false);
+    assert(f18_down && f18_up && k_down && k_up);
+
+    // Tap alone posts the summon toggle event (SWITCHBLADE_EV_HOTKEY, id 1).
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, f18_down, NULL) == NULL);
+    assert(sk_tap_cb(NULL, kCGEventKeyUp, f18_up, NULL) == NULL);
+    drain_main();
+    assert(hotkey_toggles == 1);
+
+    // Chorded Hyper+K does not toggle.
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, f18_down, NULL) == NULL);
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, k_down, NULL) == k_down);
+    assert(sk_tap_cb(NULL, kCGEventKeyUp, k_up, NULL) == k_up);
+    assert(sk_tap_cb(NULL, kCGEventKeyUp, f18_up, NULL) == NULL);
+    drain_main();
+    assert(hotkey_toggles == 1);
+
+    // Long hold past SK_HYPER_QUICK_NS does not toggle.
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, f18_down, NULL) == NULL);
+    pthread_mutex_lock(&g_sk_mu);
+    assert(g_sk.hyper_down_ns > SK_HYPER_QUICK_NS);
+    g_sk.hyper_down_ns -= SK_HYPER_QUICK_NS + 1uLL;
+    pthread_mutex_unlock(&g_sk_mu);
+    assert(sk_tap_cb(NULL, kCGEventKeyUp, f18_up, NULL) == NULL);
+    drain_main();
+    assert(hotkey_toggles == 1);
+
+    // Going off-console suppresses queued and new quick-summon taps and refuses arming.
+    sk_request_quick(SK_QUICK_SUMMON);
+    atomic_store(&on_console, false);
+    [wsnc postNotificationName:NSWorkspaceSessionDidResignActiveNotification object:nil];
+    drain_main();
+    assert(!switchblade_session_on_console() && hotkey_toggles == 1);
+    assert(!switchblade_summon_keys_set_hyper(true, false, (uint32_t)SK_QUICK_SUMMON));
+    atomic_store(&g_sk_live, true);
+    pthread_mutex_lock(&g_sk_mu);
+    sk_set_hyper(&g_sk, true, false, SK_QUICK_SUMMON);
+    pthread_mutex_unlock(&g_sk_mu);
+    assert(sk_tap_cb(NULL, kCGEventKeyDown, f18_down, NULL) == f18_down);
+    assert(sk_tap_cb(NULL, kCGEventKeyUp, f18_up, NULL) == f18_up);
+    sk_request_quick(SK_QUICK_SUMMON);
+    drain_main();
+    assert(hotkey_toggles == 1);
+
+    CFRelease(f18_down);
+    CFRelease(f18_up);
+    CFRelease(k_down);
+    CFRelease(k_up);
+    atomic_store(&hk_consuming, false);
+    atomic_store(&g_sk_live, false);
+    atomic_store(&g_sk_trusted, false);
+    pthread_mutex_lock(&g_sk_mu);
+    sk_set_hyper(&g_sk, false, false, SK_QUICK_NONE);
+    pthread_mutex_unlock(&g_sk_mu);
+    atomic_store(&on_console, true);
+    [wsnc postNotificationName:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
+    drain_main();
+    assert(switchblade_session_on_console() && !atomic_load(&g_sk_running));
+}
+
 int main(void) {
     @autoreleasepool {
         SwitchbladeDesktop desktop = { .host = 1 };
@@ -275,6 +369,7 @@ int main(void) {
         check_posting(false, 0);
         check_listeners(&desktop);
         check_console_switching(&desktop);
+        check_hyper_quick_summon();
         refresh(true);
         refresh(true);
         assert(wakes == 1 && !atomic_load(&g_sk_running));

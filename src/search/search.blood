@@ -69,6 +69,10 @@ priv fn f2p_word_start_has_byte_hi(low: str, ws_hi: u64, c: u8) -> bool {
     false
 }
 
+priv fn f2p_is_hidden(hidden_keys: Map<str, bool>, path: str) -> bool {
+    hidden_keys.len() > 0 && hidden_keys.contains_str("file:$path")
+}
+
 /// Phase 5b verified two-phase bounded FileIndex search:
 /// - Stage 1: filename-only (ncm & cm)==cm && (nbm & bm)==bm O(n) SWAR contiguous scan (single-term)
 ///   or filename+path scan (multi-term) avoiding 70-byte path Bloom saturation.
@@ -79,6 +83,19 @@ priv fn search_files_two_phase(
     in_files_scope: bool,
     catalog_strong_hits: u64,
     limit: u64,
+) -> FileSearchTwoPhase {
+    search_files_two_phase_visible(idx, terms, in_files_scope, catalog_strong_hits, limit, Map.new())
+}
+
+/// Same as `search_files_two_phase`, skipping entries whose `file:<path>` key is in `hidden_keys`
+/// before capping so excluded files never consume result slots or suppress Stage 2.
+priv fn search_files_two_phase_visible(
+    idx: SearchIndex,
+    terms: Vec<str>,
+    in_files_scope: bool,
+    catalog_strong_hits: u64,
+    limit: u64,
+    hidden_keys: Map<str, bool>,
 ) -> FileSearchTwoPhase {
     let hits: Vec<FileMatchHit> = Vec.with_capacity(limit)
     let n = idx.entries.len()
@@ -125,22 +142,24 @@ priv fn search_files_two_phase(
                     let mr = match_contiguous(idx.entries[i].name, idx.entries[i].name_lower, ws, t0)
                     if mr.lexical_cb >= min_lex {
                         matched_name = true
-                        let nlen = idx.entries[i].name.len()
-                        let dep = idx.entries[i].depth
-                        f2p_insert_top(mut hits, FileMatchHit {
-                            id: EntryId { raw: i.to_u32() },
-                            lexical_cb: mr.lexical_cb,
-                            prior_cb: f2p_depth_prior(dep),
-                            hl_mask64: mr.hl_mask64,
-                            class: mr.class,
-                        }, nlen, limit)
+                        if !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
+                            let nlen = idx.entries[i].name.len()
+                            let dep = idx.entries[i].depth
+                            f2p_insert_top(mut hits, FileMatchHit {
+                                id: EntryId { raw: i.to_u32() },
+                                lexical_cb: mr.lexical_cb,
+                                prior_cb: f2p_depth_prior(dep),
+                                hl_mask64: mr.hl_mask64,
+                                class: mr.class,
+                            }, nlen, limit)
+                        }
                     }
                 }
             }
             if !matched_name && allow_path && (idx.path_masks[i] & cm0) == cm0 && (idx.path_bigrams[i] & bm0) == bm0 {
                 let can_enter = hits.len() < limit || hits[limit - 1].order_cb < max_path_sc
                 if can_enter {
-                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some {
+                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some && !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
                         let nlen = idx.entries[i].name.len()
                         let dep = idx.entries[i].depth
                         f2p_insert_top(mut hits, FileMatchHit {
@@ -189,7 +208,7 @@ priv fn search_files_two_phase(
                     break false
                 }
             } else { true }
-            if ok && tot >= min_lex {
+            if ok && tot >= min_lex && !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
                 let nlen = idx.entries[i].name.len()
                 let dep = idx.entries[i].depth
                 let prior = if best_cls is MatchClass.PathOnly { f2p_depth_prior(dep) - 600 } else { f2p_depth_prior(dep) }
@@ -223,6 +242,7 @@ priv fn search_files_two_phase(
                 }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
+                if f2p_is_hidden(hidden_keys, idx.entries[i].path) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         } else {
@@ -248,6 +268,7 @@ priv fn search_files_two_phase(
                 if !all_ok || !name_ok { continue }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
+                if f2p_is_hidden(hidden_keys, idx.entries[i].path) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         }
@@ -267,7 +288,8 @@ priv fn search_files_two_phase(
                     tot = tot + mr.lexical_cb
                     hl = hl | mr.hl_mask64
                     best_cls = mr.class
-                } else if find_sub_from(idx.entries[i].path_lower, t, 0) is .Some {
+                } else if nt > 1 && find_sub_from(idx.entries[i].path_lower, t, 0) is .Some {
+                    // Single-term contiguous path matches are already gated by allow_path in Stage 1.
                     tot = tot + 210 * t.len().to_i64()
                 } else {
                     break false
@@ -295,13 +317,5 @@ priv fn pop_last_utf8_char(s: str) -> str {
     if s.len() == 0 { return "" }
     let i = s.len() - 1
     while i > 0 && (s.byte(i) & 0xc0) == 0x80 { i = i - 1 }
-    s[0..i].clone()
-}
-
-/// Drop trailing whitespace and the final word from s (Option+Backspace).
-priv fn pop_last_word(s: str) -> str {
-    let i = s.len()
-    while i > 0 && (s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t') { i = i - 1 }
-    while i > 0 && !is_word_sep(s.byte(i - 1)) { i = i - 1 }
     s[0..i].clone()
 }

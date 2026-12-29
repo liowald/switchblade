@@ -50,6 +50,15 @@ struct StrokeInst {
     info: vec4<u32>,
 }
 
+struct ImageInst {
+    rect: vec4<f32>,
+    clip: vec4<f32>,
+    uv: vec4<f32>,
+    tint: vec2<u32>,
+    image: u32,
+    flags: u32,
+}
+
 struct ClipRect {
     rect: vec4<f32>,
     radii: vec4<f32>,
@@ -830,6 +839,55 @@ fn icon_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
         return in.color * (tex.a * edge_a);
     }
     return tex * edge_a;
+}
+
+// --- Instanced uploaded RGBA8 sRGB images (straight alpha, premultiplied here) ---
+@group(1) @binding(0) var<storage, read> images: array<ImageInst>;
+@group(1) @binding(1) var image_tex: texture_2d<f32>;
+@group(1) @binding(2) var image_samp: sampler;
+
+struct ImageVOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) pt: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) iid: u32,
+}
+
+@vertex
+fn image_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> ImageVOut {
+    let m = images[iid];
+    var offs = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let o = offs[vid];
+    let pt = m.rect.xy + o * m.rect.zw;
+    var out: ImageVOut;
+    out.pos = to_ndc(pt);
+    out.pt = pt;
+    out.uv = mix(m.uv.xy, m.uv.zw, o);
+    out.iid = iid;
+    return out;
+}
+
+@fragment
+fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+    let m = images[in.iid];
+    var clip_cov = 1.0;
+    if ((m.flags & 32u) != 0u) {
+        let cslot = m.flags >> 16u;
+        if (cslot >= arrayLength(&clips)) { discard; }
+        let aa = 0.75 / max(u.scale, 1.0);
+        clip_cov = clip_coverage(clips[cslot], in.pt, aa);
+        if (clip_cov <= 0.0005) { discard; }
+    } else if (clipped(m.clip, in.pt)) {
+        discard;
+    }
+    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
+    let pm = vec4<f32>(c.rgb * c.a, c.a);
+    let out_col = pm * f16x4(m.tint) * clip_cov;
+    if (out_col.a <= 0.0005) { discard; }
+    return out_col;
 }
 
 // --- 9-tap separable Gaussian blur & QUAD_FROST overlay composite ---

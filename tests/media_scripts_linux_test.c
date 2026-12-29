@@ -15,12 +15,14 @@
 #include <cairo/cairo.h>
 
 static bool            g_headless = false;
+static bool            g_visible = true;
 static pthread_mutex_t g_ev_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_ev_cv = PTHREAD_COND_INITIALIZER;
 static int             g_script_done = 0;
 static int             g_media_ready = 0;
 
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return g_headless; }
+bool gui2_linux_shell_is_visible(uint64_t host) { (void)host; return g_visible; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }
@@ -475,13 +477,30 @@ static void test_media_art(const char *tmp, const char *bin_dir, const char *ori
     closedir(dp);
 }
 
+static int media_ready_count(void) {
+    pthread_mutex_lock(&g_ev_mu);
+    int v = g_media_ready;
+    pthread_mutex_unlock(&g_ev_mu);
+    return v;
+}
+
 static void media_req_sync(const char *art_dir, char *row, size_t cap) {
-    int prev = g_media_ready;
+    int prev = media_ready_count();
     CHECK(switchblade_mac_media_request(
         1u, (const uint8_t *)art_dir, art_dir ? strlen(art_dir) : 0u) == 1u);
     CHECK(wait_counter(&g_media_ready, prev + 1, 5000));
     uint64_t n = switchblade_mac_media_read(1u, (uint8_t *)row, cap - 1u);
     row[n] = '\0';
+}
+
+static void media_cmd_sync(uint64_t cmd, char *row, size_t cap) {
+    int prev = media_ready_count();
+    CHECK(switchblade_mac_media_command(1u, cmd) == 2u);
+    CHECK(wait_counter(&g_media_ready, prev + 1, 5000));
+    if (row && cap > 0u) {
+        uint64_t n = switchblade_mac_media_read(1u, (uint8_t *)row, cap - 1u);
+        row[n] = '\0';
+    }
 }
 
 static void split_tabs(char *row, char **f, size_t max, size_t *nf_out) {
@@ -516,7 +535,7 @@ static void test_media_ranking(const char *tmp) {
              "MODE=$(/bin/cat '%s')\n"
              "if [ \"$2\" = \"list\" ]; then\n"
              "  case \"$MODE\" in\n"
-             "    vlc_vs_ff)\n"
+             "    vlc_vs_ff|ff_paused_vlc_playing)\n"
              "      printf 'org.mpris.MediaPlayer2.vlc 1 vlc u :1.1\\n'\n"
              "      printf 'org.mpris.MediaPlayer2.firefox.instance_1_99 2 ff u :1.2\\n' ;;\n"
              "    paused_title)\n"
@@ -537,6 +556,12 @@ static void test_media_ranking(const char *tmp) {
              "    vlc_vs_ff:org.mpris.MediaPlayer2.firefox.instance_1_99:Metadata)\n"
              "      printf 'a{sv} 3 \"xesam:title\" s \"FF Song\" \"xesam:artist\" as 1 \"Artist\" \"mpris:artUrl\" s \"file://%s\"\\n' ;;\n"
              "    vlc_vs_ff:*:Position) printf 'x 5000000\\n' ;;\n"
+             "    ff_paused_vlc_playing:org.mpris.MediaPlayer2.vlc:PlaybackStatus) printf 's \"Playing\"\\n' ;;\n"
+             "    ff_paused_vlc_playing:org.mpris.MediaPlayer2.vlc:Metadata)\n"
+             "      printf 'a{sv} 1 \"xesam:title\" s \"VLC Live\"\\n' ;;\n"
+             "    ff_paused_vlc_playing:org.mpris.MediaPlayer2.firefox.instance_1_99:PlaybackStatus) printf 's \"Paused\"\\n' ;;\n"
+             "    ff_paused_vlc_playing:org.mpris.MediaPlayer2.firefox.instance_1_99:Metadata)\n"
+             "      printf 'a{sv} 1 \"xesam:title\" s \"FF Song\"\\n' ;;\n"
              "    paused_title:org.mpris.MediaPlayer2.aaa:PlaybackStatus) printf 's \"Paused\"\\n' ;;\n"
              "    paused_title:org.mpris.MediaPlayer2.aaa:Metadata) printf 'a{sv} 0\\n' ;;\n"
              "    paused_title:org.mpris.MediaPlayer2.bbb:PlaybackStatus) printf 's \"Paused\"\\n' ;;\n"
@@ -570,12 +595,29 @@ static void test_media_ranking(const char *tmp) {
     CHECK(strcmp(f[7], "5000") == 0);
     assert_cached_png(f[9], 128, 128);
 
-    // Transport command targets the same playing player.
+    // Transport command targets the same playing player and refreshes after completion.
     unlink(cmd_log);
-    CHECK(switchblade_mac_media_command(1u, 1u) == 1u);
-    CHECK(wait_for_file(cmd_log, 3000));
+    media_cmd_sync(1u, row, sizeof(row));
     CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
     CHECK(has_line(log_buf, "busctl:org.mpris.MediaPlayer2.firefox.instance_1_99:PlayPause"));
+
+    // 1b. busctl: if vlc starts playing and firefox pauses before the UI reads a new snapshot,
+    // a visible command still targets the displayed firefox player, then refreshes to vlc.
+    write_bytes(mode_file, "ff_paused_vlc_playing", 21u, 0600);
+    unlink(cmd_log);
+    media_cmd_sync(1u, row, sizeof(row));
+    CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
+    CHECK(has_line(log_buf, "busctl:org.mpris.MediaPlayer2.firefox.instance_1_99:PlayPause"));
+    split_tabs(row, f, 12u, &nf);
+    CHECK(nf == 10u);
+    CHECK(strcmp(f[3], "org.mpris.MediaPlayer2.vlc") == 0);
+    CHECK(strcmp(f[4], "VLC Live") == 0);
+
+    // Once the UI reads vlc, the next visible command targets vlc.
+    unlink(cmd_log);
+    media_cmd_sync(1u, row, sizeof(row));
+    CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
+    CHECK(has_line(log_buf, "busctl:org.mpris.MediaPlayer2.vlc:PlayPause"));
 
     // 2. busctl: paused with title beats paused without title and stopped.
     write_bytes(mode_file, "paused_title", 12u, 0600);
@@ -595,27 +637,48 @@ static void test_media_ranking(const char *tmp) {
     CHECK(strcmp(f[3], "org.mpris.MediaPlayer2.alpha") == 0);
 
     // 4. playerctl --all-players: playing beats paused, loads artwork, and command uses --player=.
-    char pctl_body[2048];
+    char pctl_body[4096];
     snprintf(pctl_body, sizeof(pctl_body),
              "#!/bin/sh\n"
+             "MODE=$(/bin/cat '%s')\n"
              "if [ \"$1\" = \"--all-players\" ] && [ \"$2\" = \"metadata\" ]; then\n"
-             "  MODE=$(/bin/cat '%s')\n"
              "  case \"$4\" in\n"
              "    *artUrl*)\n"
-             "      if [ \"$MODE\" = \"noart\" ]; then\n"
-             "        printf 'Playing\\037mpv\\037org.mpris.MediaPlayer2.mpv\\037No Art\\037\\037\\0370\\0371000000\\037\\n'\n"
-             "      else\n"
-             "        printf 'Paused\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037Old\\037A\\037B\\0370\\0371000000\\037\\n'\n"
-             "        printf 'Playing\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\037C\\037D\\0372000000\\0379000000\\037file://%s\\n'\n"
-             "      fi ;;\n"
+             "      case \"$MODE\" in\n"
+             "        noart)\n"
+             "          printf 'Playing\\037mpv\\037org.mpris.MediaPlayer2.mpv\\037No Art\\037\\037\\0370\\0371000000\\037\\n' ;;\n"
+             "        vlc_live)\n"
+             "          printf 'Playing\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037VLC New\\037A\\037B\\0370\\0371000000\\037\\n'\n"
+             "          printf 'Paused\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\037C\\037D\\0372000000\\0379000000\\037\\n' ;;\n"
+             "        spotify_resumed)\n"
+             "          printf 'Playing\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Resumed\\037C\\037D\\0372000000\\0379000000\\037\\n' ;;\n"
+             "        spotify_stopped)\n"
+             "          printf 'Playing\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037VLC New\\037A\\037B\\0370\\0371000000\\037\\n'\n"
+             "          printf 'Stopped\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037\\037\\037\\0370\\0370\\037\\n' ;;\n"
+             "        *)\n"
+             "          printf 'Paused\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037Old\\037A\\037B\\0370\\0371000000\\037\\n'\n"
+             "          printf 'Playing\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\037C\\037D\\0372000000\\0379000000\\037file://%s\\n' ;;\n"
+             "      esac ;;\n"
              "    *)\n"
-             "      printf 'Paused\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037Old\\n'\n"
-             "      printf 'Playing\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\n' ;;\n"
+             "      case \"$MODE\" in\n"
+             "        vlc_live)\n"
+             "          printf 'Playing\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037VLC New\\n'\n"
+             "          printf 'Paused\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\n' ;;\n"
+             "        spotify_stopped)\n"
+             "          printf 'Playing\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037VLC New\\n'\n"
+             "          printf 'Stopped\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037\\n' ;;\n"
+             "        *)\n"
+             "          printf 'Paused\\037vlc\\037org.mpris.MediaPlayer2.vlc\\037Old\\n'\n"
+             "          printf 'Playing\\037spotify\\037org.mpris.MediaPlayer2.spotify\\037Live\\n' ;;\n"
+             "      esac ;;\n"
              "  esac\n"
              "  exit 0\n"
              "fi\n"
-             "printf 'playerctl:%%s\\n' \"$*\" > '%s'\n",
-             mode_file, src_png, cmd_log);
+             "printf 'playerctl:%%s\\n' \"$*\" > '%s'\n"
+             "if [ \"$MODE\" = \"vlc_live\" ] && [ \"$1\" = \"--player=spotify\" ] && [ \"$2\" = \"play-pause\" ]; then\n"
+             "  printf 'spotify_resumed' > '%s'\n"
+             "fi\n",
+             mode_file, src_png, cmd_log, mode_file);
     write_script(bin_dir, "playerctl", pctl_body);
 
     write_bytes(mode_file, "withart", 7u, 0600);
@@ -628,10 +691,42 @@ static void test_media_ranking(const char *tmp) {
     assert_cached_png(f[9], 128, 128);
 
     unlink(cmd_log);
-    CHECK(switchblade_mac_media_command(1u, 4u) == 1u);
-    CHECK(wait_for_file(cmd_log, 3000));
+    media_cmd_sync(4u, row, sizeof(row));
     CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
     CHECK(has_line(log_buf, "playerctl:--player=spotify next"));
+
+    // 4b. (#331) Unread refresh for vlc must not retarget a visible click on the still-displayed
+    // spotify card; the post-command refresh must observe the state written by play-pause.
+    write_bytes(mode_file, "vlc_live", 8u, 0600);
+    int prev = media_ready_count();
+    CHECK(switchblade_mac_media_request(1u, (const uint8_t *)art_dir, strlen(art_dir)) == 1u);
+    CHECK(wait_counter(&g_media_ready, prev + 1, 5000));
+    unlink(cmd_log);
+    media_cmd_sync(1u, row, sizeof(row));
+    CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
+    CHECK(has_line(log_buf, "playerctl:--player=spotify play-pause"));
+    split_tabs(row, f, 12u, &nf);
+    CHECK(nf == 10u);
+    CHECK(strcmp(f[2], "spotify") == 0);
+    CHECK(strcmp(f[4], "Resumed") == 0);
+
+    // 4c. While hidden (e.g. global hotkey), transport targets the live highest-ranked player.
+    write_bytes(mode_file, "vlc_live", 8u, 0600);
+    g_visible = false;
+    unlink(cmd_log);
+    media_cmd_sync(1u, row, sizeof(row));
+    g_visible = true;
+    CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
+    CHECK(has_line(log_buf, "playerctl:--player=vlc play-pause"));
+
+    // 4d. When the displayed player has stopped, a visible command falls back to the live player.
+    write_bytes(mode_file, "withart", 7u, 0600);
+    media_req_sync(art_dir, row, sizeof(row));
+    write_bytes(mode_file, "spotify_stopped", 15u, 0600);
+    unlink(cmd_log);
+    media_cmd_sync(1u, row, sizeof(row));
+    CHECK(read_file_str(cmd_log, log_buf, sizeof(log_buf)) > 0u);
+    CHECK(has_line(log_buf, "playerctl:--player=vlc play-pause"));
 
     // Empty trailing mpris:artUrl still emits 10 fields with empty art_path.
     write_bytes(mode_file, "noart", 5u, 0600);

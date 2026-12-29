@@ -254,9 +254,9 @@ priv fn snip_emit_run(letter: u8, run: u64, local_s: i64, mut buf: std.bytes.Byt
     let sec: u64 = (tod % 60).to_u64()
     let out: str = match letter {
         'y' => if run == 2 { fmt_pad2((year % 100).to_u64()) } else if run == 1 { "$year" } else { snip_pad4(year) },
-        'M' => if run == 1 { "$month" } else if run == 2 { fmt_pad2(month) } else if run == 3 { month_name(month) } else { month_long_name(month) },
+        'M' => if run == 1 { "$month" } else if run == 2 { fmt_pad2(month) } else if run == 3 { month_name(month) } else if run == 5 { month_name(month)[0..1].clone() } else { month_long_name(month) },
         'd' => if run == 1 { "$dom" } else { fmt_pad2(dom) },
-        'E' => if run <= 3 { weekday_name(day) } else { weekday_long_name(day) },
+        'E' => if run <= 3 { weekday_name(day) } else if run == 5 { weekday_name(day)[0..1].clone() } else if run == 6 { weekday_name(day)[0..2].clone() } else { weekday_long_name(day) },
         'H' => if run == 1 { "$h24" } else { fmt_pad2(h24) },
         'h' => {
             let h12: u64 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
@@ -270,7 +270,7 @@ priv fn snip_emit_run(letter: u8, run: u64, local_s: i64, mut buf: std.bytes.Byt
 }
 
 /// Format a local second with a UTS #35 pattern over English Gregorian month and weekday names:
-/// `yyyy MM MMM MMMM dd EEE EEEE HH hh mm ss a`, `'quoted'` literals, and every other byte verbatim.
+/// `yyyy MM MMM MMMM MMMMM dd EEE EEEE EEEEE EEEEEE HH hh mm ss a`, `'quoted'` literals, and every other byte verbatim.
 priv fn snippet_format_datetime(local_s: i64, fmt: str) -> str {
     if fmt.len() == 0 { return "" }
     let buf = std.bytes.Bytes.with_capacity(fmt.len() + 16)

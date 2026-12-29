@@ -127,6 +127,7 @@ priv fn footer_hint_key(mode: ViewMode, label: str) -> (u32, u32) {
             "Remove Last" | "Delete Alias" => (KEY_BACKSPACE, 0)
             "Retry" | "Reset" => ('r', MOD_CMD)
             "Clear" | "Delete Hotkey" => (KEY_BACKSPACE, MOD_CMD)
+            "Alias" => ('e', MOD_CMD)
             _ => (KEY_RETURN, 0)
         }
         ViewMode.CalcHistory => if label == "Paste" { (KEY_RETURN, MOD_CMD) } else { (KEY_RETURN, 0) }
@@ -237,6 +238,17 @@ priv fn app_handle_footer_hint_click(mut st: LauncherState, mut vs: LauncherView
             app_exec_contacts_action(mut st, host, RowActionKind.ContactCopyPhone, now_ns)
             return true
         }
+        ViewMode.Settings => {
+            let is_return = for h in vs.footer_hits {
+                if h.label == label { break h.key == "↵" }
+            } else {
+                label == "Change" && !settings_has_page(st) && !(settings_selected_row(st) ?? SettingRow.DockIcon).cycles_for(st.platform)
+            }
+            if is_return {
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, now_ns)
+                return true
+            }
+        }
         _ => ()
     }
     let (key, mods) = footer_hint_key(st.mode, label)
@@ -267,7 +279,9 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
     } else if app_template_form_click(mut st, mut vs, host, px, py, now_ns) || app_emoji_combo_editor_click(mut st, vs, host, px, py, now_ns) || app_snip_editor_click(mut st, vs, host, px, py, now_ns) || app_win_layout_editor_click(mut st, vs, px, py, now_ns) {
         ()
     } else if st.mode is ViewMode.Onboarding {
-        app_onboarding_click(mut st, mut vs, host, px, py, now_ns)
+        if !app_onboarding_click(mut st, mut vs, host, px, py, now_ns) {
+            let _ = host_start_drag(host)
+        }
     } else if st.mode is ViewMode.Storage && hit_test_mode_back(px, py) {
         app_back_storage(mut st, mut vs, host)
     } else if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing && hit_test_mode_back(px, py) {
@@ -288,12 +302,18 @@ priv fn app_handle_mouse_down(mut st: LauncherState, mut vs: LauncherViewState, 
         } else if st.weather.query_city.len() > 0 && hit_test_rect(weather_location_btn_rect(), 2.0, px, py) {
             app_exec_weather_action(mut st, host, RowActionKind.WeatherUseCurrentLocation, now_ns)
         } else if py < HEADER_H {
-            if st.query.len() == 0 { let _ = host_start_drag(host) }
+            if st.query.len() == 0 {
+                let _ = host_start_drag(host)
+            } else if !drag_band_hit_control(st, vs, px, py) {
+                let _ = app_try_query_click(mut st, vs, host, px, py, mods)
+            }
         } else {
             weather_scene_down(mut st, px, py)
         }
     } else if !(st.mode is ViewMode.Root) && hit_test_mode_back(px, py) {
         app_back_step(mut st, mut vs, host)
+    } else if !drag_band_hit_control(st, vs, px, py) && app_try_query_click(mut st, vs, host, px, py, mods) {
+        ()
     } else if in_panel_drag_band(px, py) && !drag_band_hit_control(st, vs, px, py) && host_start_drag(host) {
         ()
     } else if hit_test_footer_hint(vs, px, py) is .Some(hint_lbl) {

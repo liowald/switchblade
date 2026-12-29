@@ -29,9 +29,10 @@ pub fn HotkeyListRow.detail(row: HotkeyListRow) -> str {
     if row.missing { "Not installed" } else if row.off { "${row.kind} · Off" } else { row.kind.clone() }
 }
 
-/// The chord the Summon Hotkey holds: ⌘Space when `cmd`, else ⌥Space.
-priv fn summon_user_hotkey(cmd: bool) -> UserHotkey {
-    UserHotkey { key: "", mac_keycode: KEYCODE_SPACE.to_u32(), mods: if cmd { MOD_CMD } else { MOD_ALT }, label: if cmd { "⌘Space" } else { "⌥Space" } }
+/// The chord the active Summon Hotkey holds, for conflict checks against custom hotkeys.
+priv fn summon_user_hotkey(hk: SummonHotkey) -> UserHotkey {
+    let (kc, mods) = summon_hotkey_chord(hk)
+    UserHotkey { key: "", mac_keycode: kc, mods, label: summon_hotkey_raw_label(hk) }
 }
 
 /// True when `a` and `b` are the same key with the same modifiers.

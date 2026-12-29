@@ -158,3 +158,24 @@ test "multi-term fuzzy file search finds a file when a directory term precedes t
     let miss = search_files_two_phase(idx, split_query_terms("nonexistent smac"), false, 0, 5)
     assert miss.hits.len() == 0
 }
+
+test "3-char single-term Root search does not leak folder-only matches through Stage-2 fuzzy" {
+    let idx = SearchIndex.from_entries(demo_file_entries())
+    let r_bla = search_files_two_phase(idx, split_query_terms("bla"), false, 1, 10)
+    assert r_bla.hits.len() == 0
+
+    let r_blad = search_files_two_phase(idx, split_query_terms("blad"), false, 1, 10)
+    assert r_blad.hits.len() == 4
+    assert SearchIndex.entry(idx, r_blad.hits[0].id).name == "README.md"
+    assert SearchIndex.entry(idx, r_blad.hits[1].id).name == "main.blood"
+    assert SearchIndex.entry(idx, r_blad.hits[2].id).name == "matcher.blood"
+    assert SearchIndex.entry(idx, r_blad.hits[3].id).name == "shell_mac.m"
+
+    let r_mat = search_files_two_phase(idx, split_query_terms("mat"), false, 1, 10)
+    assert r_mat.hits.len() == 1
+    assert SearchIndex.entry(idx, r_mat.hits[0].id).name == "matcher.blood"
+
+    // Files scope still allows 3-char folder matches.
+    let r_files_bla = search_files_two_phase(idx, split_query_terms("bla"), true, 0, 10)
+    assert r_files_bla.hits.len() == 4
+}

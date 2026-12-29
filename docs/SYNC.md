@@ -35,6 +35,7 @@ All paths below are under `~/.config/switchblade`.
 | `quicklinks.tsv` | `keyword\tname\turl\tsymbol\tapp` (symbol and app optional), `-keyword` removals, `#` comments | Your diff over the ten built-in quicklinks | On summon |
 | `snippets.tsv` | `SWITCHBLADE_SNIPPETS_V1` header then `keyword\tname\tsymbol\tcontent` | Text templates | On summon |
 | `emoji-combos.tsv` | `SWITCHBLADE_EMOJI_COMBOS_V1` header then `glyphs\tname` | Saved emoji combos | At boot |
+| `emoji-favorites.tsv` | `SWITCHBLADE_EMOJI_FAVORITES_V1` header then one escaped glyph per line | Favorite emojis | At boot |
 | `widgets.tsv` | `SWITCHBLADE_WIDGETS_V1` then `PRICE\t<symbol>` and `SLOT\t<slug>\t0\|1` | Root widget strip order, enabled flags and chosen ticker | At boot |
 | `glass.tsv` | Glass preset parameters | Chosen Liquid Glass preset | At boot |
 | `glass-custom-1.tsv` … `glass-custom-6.tsv` | Glass preset parameters | The six saved custom slots | At boot |
@@ -212,7 +213,7 @@ with `ls -l` after applying.
 | --- | --- |
 | `quicklinks.tsv`, `snippets.tsv`, `extensions/`, `providers.d/` | Nothing — reloaded on the next summon |
 | `scripts/` | `switchblade ctl run cmd:reload_scripts` (or restart) |
-| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `weather.tsv`, `emoji-combos.tsv` | `switchblade ctl quit` first, then pull, then relaunch |
+| `overrides.tsv`, `widgets.tsv`, `glass*.tsv`, `weather.tsv`, `emoji-combos.tsv`, `emoji-favorites.tsv` | `switchblade ctl quit` first, then pull, then relaunch |
 
 The boot-only files are held in memory from launch, so pulling them under a running app either does
 nothing or gets overwritten the next time the app saves. Quitting first avoids both.

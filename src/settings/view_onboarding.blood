@@ -292,7 +292,7 @@ priv fn onb_emit_deploy(mut vs: LauncherViewState, st: LauncherState, glass: Gla
     for i: u64 in 0..2 {
         let r = onb_hotkey_rect(i)
         let is_cmd = i == 0
-        let sel = is_cmd == st.panel.active_hotkey_is_cmd
+        let sel = st.panel.active_summon_hotkey == (if is_cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace })
         let hov = view_track_hover(mut vs, r)
         if sel {
             view_emit_selection_surface(mut vs, glass, r, RADIUS_PILL, clip)
@@ -503,8 +503,8 @@ priv fn ui_onboarding_elements(st: LauncherState, mut els: Vec<UiElement>) needs
     match st.onb_step() {
         OnbStep.Deploy => if !st.platform.is_linux() {
             let win = st.platform.is_windows()
-            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: if win { "Ctrl+Space" } else { "⌘ Space" }, rect: onb_hotkey_rect(0), selected: st.panel.active_hotkey_is_cmd })
-            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: if win { "Alt+Space" } else { "⌥ Space" }, rect: onb_hotkey_rect(1), selected: !st.panel.active_hotkey_is_cmd })
+            els.push(UiElement { ref_id: "onboarding:hotkey:cmd", role: UiRole.Row, label: if win { "Ctrl+Space" } else { "⌘ Space" }, rect: onb_hotkey_rect(0), selected: st.panel.active_summon_hotkey is SummonHotkey.CmdSpace })
+            els.push(UiElement { ref_id: "onboarding:hotkey:opt", role: UiRole.Row, label: if win { "Alt+Space" } else { "⌥ Space" }, rect: onb_hotkey_rect(1), selected: st.panel.active_summon_hotkey is SummonHotkey.OptSpace })
         }
         OnbStep.TryIt => {
             els.push(UiElement { ref_id: "onboarding:field", role: UiRole.SearchBox, label: "Try It", value: st.onboarding.query.clone(), rect: onb_field_rect() })

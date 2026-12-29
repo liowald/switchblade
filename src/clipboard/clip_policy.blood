@@ -404,6 +404,13 @@ priv fn clip_should_ignore_text(text: str, patterns: Vec<str>) -> bool {
     false
 }
 
+/// True when copied `text` should be skipped by clipboard history under `o`'s ignore rules
+/// (high-confidence API keys and secrets when `o.ignore_secrets` is on, plus configured patterns).
+@budget(max_heap_allocs: 0)
+priv fn clip_should_skip_text(o: OverrideStore, text: str) -> bool {
+    (o.ignore_secrets && clip_contains_secret(text)) || clip_should_ignore_text(text, o.ignored_patterns)
+}
+
 /// True when the source app bundle ID or name is on the ignore list, compared lowercased.
 priv fn clip_should_skip_source(o: OverrideStore, bundle: str, name: str) -> bool {
     OverrideStore.clip_ignored(o, bundle, name)

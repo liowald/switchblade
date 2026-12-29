@@ -208,6 +208,40 @@ test "finder selects one launchable Mac app ahead of Finder keyword commands" {
     }
 }
 
+test "AirDrop and iCloud Drive rank Finder destinations first while Handoff finds System Settings" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let raw = std.text.join([
+        "$dir/AirDrop.app\t$dir/AirDrop.app\t$dir\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t1795400000",
+        "$dir/All My Files.app\t$dir/All My Files.app\t$dir\tcom.apple.finder.Open-AllMyFiles\tAll My Files\t\t\t1\t1\t0\t1795400000",
+        "$dir/Computer.app\t$dir/Computer.app\t$dir\tcom.apple.finder.Open-Computer\tComputer\t\t\t1\t1\t0\t1795400000",
+        "$dir/Network.app\t$dir/Network.app\t$dir\tcom.apple.finder.Open-Network\tNetwork\t\t\t1\t1\t0\t1795400000",
+        "$dir/Recents.app\t$dir/Recents.app\t$dir\tcom.apple.finder.Open-Recents\tRecents\t\t\t1\t1\t0\t1795400000",
+        "$dir/iCloud Drive.app\t$dir/iCloud Drive.app\t$dir\tcom.apple.finder.Open-iCloudDrive\tiCloud Drive\t\t\t1\t1\t0\t1795400000",
+    ], "\n")
+    let cat = CatalogIndex.parse_tsv("$raw\n", "/Users/alex")
+    let idx = rk_fixture_files()
+    let cmds = builtin_commands_for(Platform.MacOS)
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, platform: Platform.MacOS, limit: 12, panes: settings_panes_for(Platform.MacOS) }
+
+    let ad = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "AirDrop", SearchScope.Root, ctx)
+    assert ad.len() >= 2 && ad[0].kind is DisplayRowKind.App
+    assert ad[0].title == "AirDrop" && ad[0].subtitle == ""
+    assert ad[0].copy_text == "$dir/AirDrop.app"
+    assert ad.any(|r: DisplayRow| -> bool { r.kind is DisplayRowKind.Pane && r.uri_key == "pane:airdrop" })
+    let actions = build_actions_for_row(ad[0], idx, usage, ov, "AirDrop", ctx.now_s, Platform.MacOS)
+    assert actions[0].kind is RowActionKind.Open
+    assert actions.any(|a: RowAction| -> bool { a.kind is RowActionKind.RevealInFinder })
+    assert !actions.any(|a: RowAction| -> bool { a.kind is RowActionKind.UninstallApp })
+
+    let ho = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "Handoff", SearchScope.Root, ctx)
+    assert ho.len() >= 1 && ho[0].kind is DisplayRowKind.Pane && ho[0].uri_key == "pane:airdrop"
+
+    let ic = build_root_rows(cat, idx, cmds, [], [], [], [], [], usage, ov, "iCloud Drive", SearchScope.Root, ctx)
+    assert ic.len() >= 1 && ic[0].kind is DisplayRowKind.App && ic[0].copy_text == "$dir/iCloud Drive.app"
+}
+
 test "clear file queries (main.blood, switchblade main, smac) promote to #1 in Root while [Files] scope isolates files" {
     let cat = CatalogIndex.demo()
     let idx = rk_fixture_files()

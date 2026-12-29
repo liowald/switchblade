@@ -18,6 +18,8 @@ pub struct CtlLogsArgs { pub limit: u32 = 50, pub clear: bool = false }
 @derive(std.Json) pub struct CtlSaveTabArgs { pub keyword: str = "", pub name: str = "" }
 @derive(std.Json) pub struct CtlSnippetAddArgs { pub name: str, pub content: str, pub keyword: str = "" }
 @derive(std.Json) pub struct CtlImportArgs { pub path: str, @std.Json(omit_empty: true) pub format: str = "auto", pub dry_run: bool = false }
+@derive(std.Json) pub struct CtlConfigGetArgs { pub key: str }
+@derive(std.Json) pub struct CtlConfigResetArgs { @std.Json(omit_empty: true) pub key: str = "", pub all: bool = false }
 @derive(std.Json) pub struct CtlPinArgs { pub mode: str }
 @derive(std.Json) pub struct CtlReloadShadersArgs { pub dir: str }
 
@@ -58,11 +60,11 @@ priv fn mcp_response_is_error(ctl_resp: str) -> bool {
 }
 
 @derive(Copy)
-priv enum McpArgShape { Empty, Inspect, Path, Logs, Mode, Search, Run, Toast, QuicklinkAdd, Keyword, SaveTab, SnippetAdd, Import }
+priv enum McpArgShape { Empty, Inspect, Path, Logs, Mode, Search, Run, Toast, QuicklinkAdd, Keyword, SaveTab, SnippetAdd, Import, ConfigGet, ConfigSet, ConfigReset }
 
 priv struct McpToolSpec { name: str, op: str, shape: McpArgShape, desc: str }
 
-priv const MCP_TOOLS: [McpToolSpec; 20] = [
+priv const MCP_TOOLS: [McpToolSpec; 24] = [
     McpToolSpec { name: "switchblade_status", op: "status", shape: McpArgShape.Empty, desc: "Read Switchblade's version, running status, socket, visibility, active view mode, and catalog counts." },
     McpToolSpec { name: "switchblade_inspect", op: "inspect", shape: McpArgShape.Inspect, desc: "Read Switchblade's semantic UI tree, exact control rects, state flags, and GPU frame-buffer layout audit." },
     McpToolSpec { name: "switchblade_screenshot", op: "screenshot", shape: McpArgShape.Path, desc: "Render an offscreen 1500x920 Display-P3 PNG without screen capture or focus theft and return frame stats + layout audit warnings." },
@@ -83,6 +85,10 @@ priv const MCP_TOOLS: [McpToolSpec; 20] = [
     McpToolSpec { name: "switchblade_snippets_add", op: "snippets.add", shape: McpArgShape.SnippetAdd, desc: "Add a reusable text snippet to Switchblade." },
     McpToolSpec { name: "switchblade_snippets_remove", op: "snippets.remove", shape: McpArgShape.Keyword, desc: "Delete a snippet by keyword or name." },
     McpToolSpec { name: "switchblade_import", op: "import", shape: McpArgShape.Import, desc: "Import snippets and quicklinks from a local export file (Raycast, Alfred, Espanso YAML, CSV/TSV, macOS Text Replacements plist/JSON, TextExpander plist, or JSON). Supports format override and dry_run preview." },
+    McpToolSpec { name: "switchblade_config_list", op: "config.list", shape: McpArgShape.Empty, desc: "List all user-configurable Switchblade settings with key, type, value, default, allowed enum values, platform, and description. Never exposes secrets." },
+    McpToolSpec { name: "switchblade_config_get", op: "config.get", shape: McpArgShape.ConfigGet, desc: "Read one Switchblade setting by key (for example appearance, ui_scale, default_currency, clipboard.enabled, hyperkey.quick_press). Never exposes secrets." },
+    McpToolSpec { name: "switchblade_config_set", op: "config.set", shape: McpArgShape.ConfigSet, desc: "Validate and update one Switchblade setting, applying live when running or saving atomically when offline. Returns {key, value, previous, changed}." },
+    McpToolSpec { name: "switchblade_config_reset", op: "config.reset", shape: McpArgShape.ConfigReset, desc: "Reset one Switchblade setting by key, or pass all: true to reset all settings while preserving pins, aliases, hotkeys, hidden items, launch_at_login, and the stored OpenCode password." },
 ]
 
 priv fn mcp_shape_schema(shape: McpArgShape) -> str {
@@ -90,9 +96,9 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
         McpArgShape.Empty => "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"
         McpArgShape.Inspect => "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\"}},\"additionalProperties\":false}"
         McpArgShape.Path => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
-        McpArgShape.Logs => "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":0},\"clear\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
+        McpArgShape.Logs => "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295},\"clear\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
         McpArgShape.Mode => "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\"},\"reveal\":{\"type\":\"boolean\"}},\"required\":[\"mode\"],\"additionalProperties\":false}"
-        McpArgShape.Search => "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"query\"],\"additionalProperties\":false}"
+        McpArgShape.Search => "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}},\"required\":[\"query\"],\"additionalProperties\":false}"
         McpArgShape.Run => "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"},\"reveal\":{\"type\":\"boolean\"}},\"required\":[\"command\"],\"additionalProperties\":false}"
         McpArgShape.Toast => "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\"},\"reveal\":{\"type\":\"boolean\"}},\"required\":[\"message\"],\"additionalProperties\":false}"
         McpArgShape.QuicklinkAdd => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"symbol\":{\"type\":\"string\"},\"app\":{\"type\":\"string\"},\"orig_keyword\":{\"type\":\"string\"}},\"required\":[\"keyword\",\"url\"],\"additionalProperties\":false}"
@@ -100,6 +106,9 @@ priv fn mcp_shape_schema(shape: McpArgShape) -> str {
         McpArgShape.SaveTab => "{\"type\":\"object\",\"properties\":{\"keyword\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"additionalProperties\":false}"
         McpArgShape.SnippetAdd => "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"keyword\":{\"type\":\"string\"}},\"required\":[\"name\",\"content\"],\"additionalProperties\":false}"
         McpArgShape.Import => "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"raycast\",\"alfred\",\"espanso\",\"csv\",\"macos-plist\",\"textexpander\",\"json\"]},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"path\"],\"additionalProperties\":false}"
+        McpArgShape.ConfigGet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"],\"additionalProperties\":false}"
+        McpArgShape.ConfigSet => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"value\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"boolean\"},{\"type\":\"integer\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"}}]}},\"required\":[\"key\",\"value\"],\"additionalProperties\":false}"
+        McpArgShape.ConfigReset => "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"all\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"
     }
 }
 
@@ -138,6 +147,9 @@ priv fn mcp_shape_allows_key(shape: McpArgShape, key: str) -> bool {
         McpArgShape.SaveTab => key == "keyword" || key == "name"
         McpArgShape.SnippetAdd => key == "name" || key == "content" || key == "keyword"
         McpArgShape.Import => key == "path" || key == "format" || key == "dry_run"
+        McpArgShape.ConfigGet => key == "key"
+        McpArgShape.ConfigSet => key == "key" || key == "value"
+        McpArgShape.ConfigReset => key == "key" || key == "all"
     }
 }
 
@@ -271,6 +283,34 @@ priv fn mcp_encode_tool_idx(idx: u64, args: std.json.Value) -> Option<str> {
         McpArgShape.SaveTab => mcp_decode_req<CtlSaveTabArgs>(op, raw)
         McpArgShape.SnippetAdd => mcp_decode_req<CtlSnippetAddArgs>(op, raw)
         McpArgShape.Import => mcp_decode_req<CtlImportArgs>(op, raw)
+        McpArgShape.ConfigGet => {
+            let parsed = (try std.json.decode<CtlConfigGetArgs>(raw)).ok() ?? return .None
+            if std.text.trim(parsed.key).len() == 0 { return .None }
+            .Some(ctl_req_json<CtlConfigGetArgs>(op, parsed))
+        }
+        McpArgShape.ConfigSet => {
+            let key = match json_get(args, "key") {
+                .Some(std.json.Value.Str { value }) => if std.text.trim(value).len() > 0 { value } else { return .None }
+                _ => return .None
+            }
+            let val = json_get(args, "value") ?? return .None
+            let val_json = match val {
+                std.json.Value.Str { .. } | std.json.Value.Bool { .. } => std.json.encode<std.json.Value>(val)
+                std.json.Value.Number { value: n } => mcp_normalize_u32_json(n.text) ?? return .None
+                std.json.Value.List { items } => {
+                    for i: u64 in 0..items.len() { if !(items[i] is std.json.Value.Str { .. }) { return .None } }
+                    std.json.encode<std.json.Value>(val)
+                }
+                _ => return .None
+            }
+            .Some("{\"op\":${jstr(op)},\"key\":${jstr(key)},\"value\":$val_json}")
+        }
+        McpArgShape.ConfigReset => {
+            let parsed = (try std.json.decode<CtlConfigResetArgs>(raw)).ok() ?? return .None
+            let has_key = std.text.trim(parsed.key).len() > 0
+            if parsed.all == has_key { return .None }
+            .Some(ctl_req_json<CtlConfigResetArgs>(op, parsed))
+        }
     }
 }
 

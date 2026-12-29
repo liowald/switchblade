@@ -1,0 +1,249 @@
+/// Regression tests for `⌃Space` (#287) and custom recorded Summon Hotkeys (#329).
+namespace switchblade
+
+/// Test-only `Input` layer that accepts only `⌥Space` and rejects every other summon chord.
+priv layer Input.OptOnly: Input {
+    fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool { let _ = host; let _ = keycode; let _ = mods; let _ = hotkey_id; true }
+    fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
+    fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; keycode == KEYCODE_SPACE && mods == MOD_ALT }
+    fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
+    fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
+    fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
+    fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
+    fn spotlight_cmd_space_active() -> bool { false }
+    fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
+    fn open_keyboard_shortcuts() { () }
+    fn ax_is_trusted() -> bool { true }
+    fn open_accessibility_settings() { () }
+    fn ax_read_context(host: HostHandle) -> str { let _ = host; "" }
+    fn permissions_status() -> u64 { 0 }
+    fn request_permission(host: HostHandle, kind: PermissionKind) { let _ = host; let _ = kind }
+    fn snippets_sync(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; true }
+    fn snippets_pending(host: HostHandle) -> bool { let _ = host; false }
+    fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
+    fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
+    fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; 0 }
+    fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
+    fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
+    fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }
+    fn menu_items_read(host: HostHandle) -> str { let _ = host; "" }
+    fn menu_items_press(host: HostHandle, pid: u64, spec: str) -> bool { let _ = host; let _ = pid; let _ = spec; true }
+}
+
+test "parse_summon_hotkey and summon_hotkey_slug handle presets, custom chords, and platform modifiers" {
+    assert parse_summon_hotkey("auto", Platform.MacOS) == .Some(SummonHotkey.Auto)
+    assert parse_summon_hotkey("CMD+SPACE", Platform.MacOS) == .Some(SummonHotkey.CmdSpace)
+    assert parse_summon_hotkey("opt+space", Platform.MacOS) == .Some(SummonHotkey.OptSpace)
+    assert parse_summon_hotkey("alt+space", Platform.MacOS) == .Some(SummonHotkey.OptSpace)
+    assert parse_summon_hotkey("ctrl+space", Platform.MacOS) == .Some(SummonHotkey.CtrlSpace)
+    assert parse_summon_hotkey("control+space", Platform.MacOS) == .Some(SummonHotkey.CtrlSpace)
+
+    // Windows maps physical Ctrl to MOD_CMD, Alt to MOD_ALT, and Win to MOD_CTRL.
+    assert parse_summon_hotkey("ctrl+space", Platform.Windows) == .Some(SummonHotkey.CmdSpace)
+    assert parse_summon_hotkey("cmd+space", Platform.Windows) == .Some(SummonHotkey.CmdSpace)
+    assert parse_summon_hotkey("alt+space", Platform.Windows) == .Some(SummonHotkey.OptSpace)
+    assert parse_summon_hotkey("win+space", Platform.Windows) == .Some(SummonHotkey.CtrlSpace)
+    assert parse_summon_hotkey("ctrl+shift+space", Platform.Windows) == .Some(SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT })
+
+    let cmd_shift_space = SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+    assert parse_summon_hotkey("cmd+shift+space", Platform.MacOS) == .Some(cmd_shift_space)
+    assert summon_hotkey_slug(cmd_shift_space) == "cmd+shift+space"
+    assert summon_hotkey_display_label(Platform.MacOS, cmd_shift_space) == "⌘⇧Space"
+    assert summon_hotkey_display_label(Platform.Windows, cmd_shift_space) == "Ctrl+Shift+Space"
+
+    let ctrl_opt_k = SummonHotkey.Custom { mac_keycode: 40, mods: MOD_CTRL | MOD_ALT }
+    assert parse_summon_hotkey("opt+ctrl+k", Platform.MacOS) == .Some(ctrl_opt_k)
+    assert summon_hotkey_slug(ctrl_opt_k) == "ctrl+opt+k"
+
+    let f13 = SummonHotkey.Custom { mac_keycode: 105, mods: 0 }
+    assert parse_summon_hotkey("f13", Platform.MacOS) == .Some(f13)
+    assert summon_hotkey_slug(f13) == "f13"
+
+    // Reject empty, bare non-F-keys, Shift-only, reserved Cmd chords, duplicates, and unsupported keys.
+    for bad in ["", "space", "shift+space", "cmd+q", "cmd+c", "cmd+tab", "cmd+escape", "cmd+cmd+space", "cmd+", "+space", "f0", "f21", "bogus+space", "unknown"] {
+        assert parse_summon_hotkey(bad, Platform.MacOS) is .None
+    }
+}
+
+test "overrides.tsv K row persists ctrl+space and custom summon chords compatibly" {
+    let o = OverrideStore.new()
+    assert !OverrideStore.encode_tsv(o).contains("\nK\t")
+
+    for (hk, want_line) in [
+        (SummonHotkey.CmdSpace, "K\tcmd+space\n"),
+        (SummonHotkey.OptSpace, "K\topt+space\n"),
+        (SummonHotkey.CtrlSpace, "K\tctrl+space\n"),
+        (SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }, "K\tcmd+shift+space\n"),
+        (SummonHotkey.Custom { mac_keycode: 105, mods: 0 }, "K\tf13\n"),
+        (SummonHotkey.Custom { mac_keycode: 76, mods: MOD_CTRL }, "K\tcustom\t8\t76\n"),
+    ] {
+        o.summon_hotkey = hk
+        let raw = OverrideStore.encode_tsv(o)
+        assert raw.contains(want_line)
+        assert OverrideStore.decode_tsv(raw).summon_hotkey == hk
+    }
+
+    assert OverrideStore.decode_tsv("K\tauto\n").summon_hotkey == SummonHotkey.Auto
+    assert OverrideStore.decode_tsv("K\tunknown\n").summon_hotkey == SummonHotkey.Auto
+    assert OverrideStore.decode_tsv("K\tcustom\t0\t49\n").summon_hotkey == SummonHotkey.Auto
+    assert OverrideStore.decode_tsv("K\tcustom\t1\t12\n").summon_hotkey == SummonHotkey.Auto
+    assert OverrideStore.decode_tsv("K\tcustom\t99\t49\n").summon_hotkey == SummonHotkey.Auto
+    assert OverrideStore.decode_tsv("K\tcustom\t8\t49\n").summon_hotkey == SummonHotkey.CtrlSpace
+}
+
+test "register_preferred_hotkey registers ctrl+space and custom chords and falls back cleanly when taken" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let opts = CliOptions {}
+        let custom = SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+
+        let (hk1, n1) = register_preferred_hotkey(host, Platform.MacOS, opts, SummonHotkey.CtrlSpace, true)
+        assert hk1 == SummonHotkey.CtrlSpace && n1 == "Ctrl+Space"
+
+        let (hk2, n2) = register_preferred_hotkey(host, Platform.MacOS, opts, custom, true)
+        assert hk2 == custom && n2 == "cmd+shift+space"
+
+        // CLI --hotkey overrides saved preference.
+        let cli_ctrl = CliOptions { cli_hotkey: SummonHotkey.CtrlSpace }
+        let (hk3, _) = register_preferred_hotkey(host, Platform.MacOS, cli_ctrl, SummonHotkey.OptSpace, true)
+        assert hk3 == SummonHotkey.CtrlSpace
+
+        // When Ctrl+Space or a custom chord is taken, fall back to the default (Opt+Space here) with a note.
+        provide { Input.OptOnly } {
+            let (fb1, fn1) = register_preferred_hotkey(host, Platform.MacOS, opts, SummonHotkey.CtrlSpace, true)
+            assert fb1 == SummonHotkey.OptSpace && fn1 == "Opt+Space (Ctrl+Space taken)"
+
+            let (fb2, fn2) = register_preferred_hotkey(host, Platform.MacOS, opts, custom, false)
+            assert fb2 == SummonHotkey.OptSpace && fn2 == "Opt+Space (cmd+shift+space taken)"
+        }
+
+        // When nothing can register, report unavailable.
+        provide { Input.Untrusted } {
+            let (_, un) = register_preferred_hotkey(host, Platform.MacOS, opts, custom, true)
+            assert un == "Hotkey unavailable"
+        }
+    }
+}
+
+test "Summon Hotkey recorder binds ctrl+space and custom chords, warns on conflicts, rolls back, and resets" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = hk_launcher()
+        st.panel.spotlight_owns_cmd_space = true
+        st.overrides.summon_hotkey = SummonHotkey.Auto
+        st.selected = 0
+        assert settings_selected_row(st) == .Some(SettingRow.SummonHotkey)
+
+        // Pressing Return on Summon Hotkey opens the recorder; Auto has no Reset yet.
+        app_settings_activate(mut st, mut vs, host, 100)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.is_summon()
+        assert st.overlay.actions.rec.existing == "⌥Space"
+        assert !st.overlay.actions.rec.can_remove() && st.overlay.actions.rec.remove_label() == "Reset"
+        hk_key(mut st, mut vs, host, KEY_BACKSPACE, 51, 0, 110)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.note == "Already using default shortcut"
+
+        // Record ⌃Space on macOS.
+        hk_key(mut st, mut vs, host, ' ', 49, MOD_CTRL, 120)
+        assert !st.overlay.actions.open && !st.overlay.actions.rec.suspended
+        assert st.panel.active_summon_hotkey == SummonHotkey.CtrlSpace
+        assert st.overrides.summon_hotkey == SummonHotkey.CtrlSpace
+        assert settings_snapshot(st).summon_hotkey == "⌃ Space"
+        assert st.overlay.toast == "Summon hotkey set to ⌃Space"
+
+        // Custom command hotkey recorder rejects the active ⌃Space summon hotkey.
+        app_open_hotkey_recorder(mut st, host, "cmd:windows", "Switch Window")
+        hk_key(mut st, mut vs, host, ' ', 49, MOD_CTRL, 130)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.note == "Reserved for Summon Switchblade"
+        app_recorder_close(mut st, host)
+
+        // Restore Spotlight keeps ⌃Space instead of overwriting it with ⌥Space.
+        app_restore_spotlight_hotkey(mut st, host, 140)
+        assert st.panel.active_summon_hotkey == SummonHotkey.CtrlSpace
+        assert st.overrides.summon_hotkey == SummonHotkey.CtrlSpace
+        assert st.overlay.toast.contains("⌃Space")
+
+        // Conflict with existing custom hotkey (Clipboard is ⌘⇧V in demo): warns first, replaces on Return.
+        assert OverrideStore.get_hotkey(st.overrides, "cmd:clipboard") is .Some
+        app_settings_activate(mut st, mut vs, host, 150)
+        assert st.overlay.actions.rec.can_remove()
+        hk_key(mut st, mut vs, host, 'v', 9, MOD_CMD | MOD_SHIFT, 160)
+        assert st.overlay.actions.recording() && st.overlay.actions.rec.pending is .Some
+        assert st.overlay.actions.rec.note.contains("Used by Clipboard")
+        assert st.panel.active_summon_hotkey == SummonHotkey.CtrlSpace
+        hk_key(mut st, mut vs, host, KEY_RETURN, 36, 0, 170)
+        assert !st.overlay.actions.open
+        assert st.panel.active_summon_hotkey == SummonHotkey.Custom { mac_keycode: 9, mods: MOD_CMD | MOD_SHIFT }
+        assert st.overrides.summon_hotkey == SummonHotkey.Custom { mac_keycode: 9, mods: MOD_CMD | MOD_SHIFT }
+        assert OverrideStore.get_hotkey(st.overrides, "cmd:clipboard") is .None
+        assert settings_snapshot(st).summon_hotkey == "⌘⇧V"
+
+        // Custom hotkey recorder also rejects the active custom summon chord ⌘⇧V.
+        app_open_hotkey_recorder(mut st, host, "cmd:emoji", "Emoji")
+        hk_key(mut st, mut vs, host, 'v', 9, MOD_CMD | MOD_SHIFT, 180)
+        assert st.overlay.actions.rec.note == "Reserved for Summon Switchblade"
+        app_recorder_close(mut st, host)
+
+        // Pressing Backspace in the Summon Hotkey recorder resets to Auto (⌥Space while Spotlight holds ⌘Space).
+        app_settings_activate(mut st, mut vs, host, 190)
+        hk_key(mut st, mut vs, host, KEY_BACKSPACE, 51, 0, 200)
+        assert !st.overlay.actions.open
+        assert st.overrides.summon_hotkey == SummonHotkey.Auto
+        assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+        assert st.overlay.toast == "Summon hotkey reset to ⌥Space"
+
+        // ⌘K preset actions include Record Hotkey, ⌘Space, ⌥Space, ⌃Space (and Reset once customized).
+        let acts0 = build_settings_actions(st)
+        assert acts0.len() == 4 && acts0[0].kind is RowActionKind.SummonRecord && acts0[3].kind is RowActionKind.SummonCtrlSpace
+        app_exec_settings_action(mut st, mut vs, host, RowActionKind.SummonCtrlSpace, 210)
+        assert st.overrides.summon_hotkey == SummonHotkey.CtrlSpace
+        let acts1 = build_settings_actions(st)
+        assert acts1.len() == 5 && acts1[4].kind is RowActionKind.SummonReset
+        app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 220)
+        assert st.overrides.summon_hotkey == SummonHotkey.Auto
+    }
+}
+
+test "live Summon Hotkey recorder rolls back and does not save when registration fails" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_summon_rec")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Settings, false)
+            st.visible = true
+            st.home = home.clone()
+            st.platform = Platform.MacOS
+            st.panel.settings.tab = SettingsSection.Hotkeys
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            st.panel.active_hotkey_registered = true
+            st.overrides.summon_hotkey = SummonHotkey.OptSpace
+            assert host_write_config_text(home, "overrides.tsv", OverrideStore.encode_tsv(st.overrides))
+
+            // Attempting ⌃Space when only ⌥Space can register keeps ⌥Space active and leaves disk unchanged.
+            provide { Input.OptOnly } {
+                app_settings_activate(mut st, mut vs, host, 100)
+                hk_key(mut st, mut vs, host, ' ', 49, MOD_CTRL, 110)
+                assert st.overlay.actions.recording()
+                assert st.overlay.actions.rec.note == "⌃Space is held by another app — staying on ⌥Space"
+                assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace
+                assert st.panel.active_hotkey_registered
+                assert st.overrides.summon_hotkey == SummonHotkey.OptSpace
+                let disk = OverrideStore.decode_tsv(host_read_config_text(home, "overrides.tsv"))
+                assert disk.summon_hotkey == SummonHotkey.OptSpace
+                app_recorder_close(mut st, host)
+            }
+
+            // When registration succeeds, ⌘⇧Space is persisted and reloads cleanly.
+            app_settings_activate(mut st, mut vs, host, 200)
+            hk_key(mut st, mut vs, host, ' ', 49, MOD_CMD | MOD_SHIFT, 210)
+            assert !st.overlay.actions.open
+            let want = SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
+            assert st.panel.active_summon_hotkey == want && st.overrides.summon_hotkey == want
+            let reloaded = OverrideStore.decode_tsv(host_read_config_text(home, "overrides.tsv"))
+            assert reloaded.summon_hotkey == want
+        }
+    }
+}

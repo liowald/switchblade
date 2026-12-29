@@ -1,18 +1,38 @@
 /// Launcher startup and domain initialization (`app_boot`), shared by release `main` and `dev/` hot-host.
 namespace switchblade
 
-priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (bool, str) needs { Input } {
-    if platform.is_linux() { return (false, "Compositor (bind switchblade --show)") }
+priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: CliOptions, pref: SummonHotkey, spotlight_active: bool) -> (SummonHotkey, str) needs { Input } {
+    if platform.is_linux() { return (SummonHotkey.OptSpace, "Compositor (bind switchblade --show)") }
     let windows = platform.is_windows()
     let preferred = startup_summon_pref(platform, pref)
+    let chosen = if !(opts.cli_hotkey is SummonHotkey.Auto) { opts.cli_hotkey } else { preferred }
+    if chosen is SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } {
+        let (kc, mods) = summon_hotkey_chord(chosen)
+        let lbl = summon_hotkey_boot_label(platform, chosen)
+        if host_register_summon_hotkey(host, kc.to_u64(), mods) {
+            return (chosen, lbl)
+        }
+        let fb = summon_resolve_target(platform, SummonHotkey.Auto, spotlight_active)
+        let (fb_kc, fb_mods) = summon_hotkey_chord(fb)
+        if host_register_summon_hotkey(host, fb_kc.to_u64(), fb_mods) {
+            return (fb, "${summon_hotkey_boot_label(platform, fb)} ($lbl taken)")
+        }
+        if fb is SummonHotkey.CmdSpace && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
+            return (SummonHotkey.OptSpace, "Opt+Space ($lbl taken)")
+        }
+        if windows && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
+            return (SummonHotkey.CmdSpace, "Ctrl+Space ($lbl taken)")
+        }
+        return (SummonHotkey.OptSpace, "Hotkey unavailable")
+    }
     let want_cmd = startup_wants_cmd_space(opts.cli_hotkey, preferred, spotlight_active)
     if want_cmd {
         if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
-            (true, if windows { "Ctrl+Space" } else { "Cmd+Space" })
+            (SummonHotkey.CmdSpace, if windows { "Ctrl+Space" } else { "Cmd+Space" })
         } else if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
-            (false, if windows { "Alt+Space (Ctrl+Space taken)" } else { "Opt+Space (Cmd+Space taken)" })
+            (SummonHotkey.OptSpace, if windows { "Alt+Space (Ctrl+Space taken)" } else { "Opt+Space (Cmd+Space taken)" })
         } else {
-            (false, "Hotkey unavailable")
+            (SummonHotkey.OptSpace, "Hotkey unavailable")
         }
     } else if host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_ALT) {
         let note = if windows { "Alt+Space" } else if spotlight_active && !(pref is SummonHotkey.OptSpace) && !(opts.cli_hotkey is SummonHotkey.OptSpace) {
@@ -20,11 +40,11 @@ priv fn register_preferred_hotkey(host: HostHandle, platform: Platform, opts: Cl
         } else {
             "Opt+Space"
         }
-        (false, note)
+        (SummonHotkey.OptSpace, note)
     } else if windows && (pref is SummonHotkey.Auto) && (opts.cli_hotkey is SummonHotkey.Auto) && host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) {
-        (true, "Ctrl+Space (Alt+Space taken)")
+        (SummonHotkey.CmdSpace, "Ctrl+Space (Alt+Space taken)")
     } else {
-        (false, "Hotkey unavailable")
+        (SummonHotkey.OptSpace, "Hotkey unavailable")
     }
 }
 
@@ -82,6 +102,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         ConfigRead.Missing => ("", 0)
     }
     let emoji_combos = if offscreen { EmojiComboStore.starter() } else { load_emoji_combo_store(home) }
+    let emoji_favorites = if offscreen { EmojiFavoriteStore {} } else { load_emoji_favorite_store(home) }
     let usage_raw = if offscreen || home.len() == 0 { "" } else { std.sys.Fs.read_text(host_data_path(home, "usage.tsv")) ?? "" }
     let personal_ai = offscreen && options.proof_settings_page == "personal-ai"
     let overrides = if offscreen {
@@ -138,7 +159,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_log(mut boot_logs, "switchblade: catalog ${cat.apps.len()} apps, indexed ${format_u64_commas(idx.entries.len())} files in ${idx_ms}ms (apps ${apps_ms}ms, files ${files_ms}ms)")
     }
     let spotlight_owns_cmd_space = if !platform.is_macos() { false } else if offscreen || early_quit { true } else { host_spotlight_cmd_space_active() }
-    let (active_hotkey_is_cmd, hk_note) = if early_quit { (false, "Skipped (exiting)") } else if options.headless { (false, "Headless (none)") } else if options.demo { (false, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
+    let (active_summon_hotkey, hk_note) = if early_quit { (SummonHotkey.OptSpace, "Skipped (exiting)") } else if options.headless { (SummonHotkey.OptSpace, "Headless (none)") } else if options.demo { (SummonHotkey.OptSpace, "Demo (none)") } else { register_preferred_hotkey(host, platform, options, overrides.summon_hotkey, spotlight_owns_cmd_space) }
     app_log(mut boot_logs, "switchblade: hotkey = $hk_note")
     let proof_widgets = offscreen && options.proof_widgets.len() > 0
     let widgets_cfg = if proof_widgets {
@@ -226,7 +247,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             glass,
             glass_slots, system_dark,
             knobs_open,
-            active_hotkey_is_cmd,
+            active_summon_hotkey,
             active_hotkey_registered: offscreen || hk_note != "Hotkey unavailable",
             spotlight_owns_cmd_space,
             app_icon_paths: host_app_icon_paths(),
@@ -238,6 +259,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             panes: settings_panes_for(platform),
             emojis: emoji_catalog_with_combos(emoji_combos),
             emoji_combos,
+            emoji_favorites,
             quicklinks: if offscreen { demo_quicklinks() } else { merge_quicklinks_tsv(load_quicklinks_tsv_raw(home)) },
             snippets: if offscreen { SnippetStore.demo() } else { load_snippet_store(home) },
             scripts: if offscreen { ScriptCatalog.demo() } else { ScriptCatalog.load_from_dir(home) },
@@ -381,6 +403,10 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
             }
             if options.proof_settings_page == "extensions-off" { app_settings_select_ext(mut st, "ext:cleanshot/scrolling-capture") }
             if options.proof_settings_page == "extensions-pack-off" { app_settings_select_ext(mut st, "ext:speedtest") }
+            if options.proof_settings_page == "applications" {
+                for key: str in ["app:/System/Applications/Calculator.app", "app:/System/Applications/Clock.app"] { let _ = OverrideStore.hide(mut st.overrides, key) }
+                app_open_apps_page(mut st)
+            }
             if options.proof_settings_page == "fallbacks" { app_open_fallbacks_page(mut st) }
             if options.proof_settings_page == "currency" { app_open_currency_page(mut st) }
             if options.proof_settings_page == "hotkey" { app_open_hotkey_recorder(mut st, host, "cmd:clipboard", "Clipboard") }

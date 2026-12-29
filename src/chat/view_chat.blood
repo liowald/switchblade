@@ -593,13 +593,14 @@ priv fn chat_emit_model_picker(mut vs: LauncherViewState, chat: ChatState, full_
     view_fill(mut vs, in_r, full_clip, 8.0, vs.th.surface_row(Surface.Sunken, State.Rest).with_alpha(0.75))
     let show_q = p.query.len() > 0
     view_ink_text(
-        mut vs, in_r.offset(10.0, 0.0).with_w(in_r.w - 20.0),
+        mut vs, in_r.inset_xy(10.0, (in_r.h - 20.0) * 0.5),
         full_clip, if show_q { p.query.clone() } else { "Filter models or variants…" },
         TYPE_LABEL, 0, RUN_OV, if show_q { Ink.Title } else { Ink.Faint }, State.Rest,
     )
     if shown == 0 {
         let msg = if chat.server.models_loaded { "No matching models" } else { "Loading models from OpenCode…" }
-        view_ink_text(mut vs, chat_picker_row_rect(0), full_clip, msg, TYPE_LABEL, 0, RUN_OV | 1, Ink.Faint, State.Rest)
+        let empty_r = chat_picker_row_rect(0)
+        view_ink_text(mut vs, empty_r.inset_xy(0.0, (empty_r.h - 20.0) * 0.5), full_clip, msg, TYPE_LABEL, 0, RUN_OV | 1, Ink.Faint, State.Rest)
         return ()
     }
     let cur = ChatState.active_model(chat)

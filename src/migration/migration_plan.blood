@@ -17,7 +17,23 @@ pub struct ImportUndo {
 }
 
 priv fn import_items(raw: str) -> MigrationBatch {
+    if raw.starts_with(LAUNCHER_IMPORT_CSV_TAG) {
+        return import_decode_text(raw[LAUNCHER_IMPORT_CSV_TAG.len()..raw.len()], "import.csv", ImportFormat.Csv).1
+    }
+    if raw.starts_with(LAUNCHER_IMPORT_TSV_TAG) {
+        return import_decode_text(raw[LAUNCHER_IMPORT_TSV_TAG.len()..raw.len()], "import.tsv", ImportFormat.Csv).1
+    }
     import_decode_text(raw, "", ImportFormat.Auto).1
+}
+
+priv fn import_unique_link_kw(base: str, links: Vec<Quicklink>) -> str {
+    if quicklink_find_idx(links, base) is .None { return base.clone() }
+    let n: u64 = 2
+    loop {
+        let cand = "$base$n"
+        if quicklink_find_idx(links, cand) is .None { return cand }
+        n += 1
+    }
 }
 
 priv fn import_line(s: str) -> str {
@@ -104,7 +120,7 @@ priv fn import_plan(items: Vec<MigrationItem>, snippets: bool, original: str) ->
         } else {
             if kw.len() == 0 {
                 let (suggested, _, _, _) = quicklink_suggest_from_page(item.value, item.name, links)
-                kw = suggested
+                kw = import_unique_link_kw(suggested, links)
             }
             import_link(mut links, item, kw, mut buf)
         }

@@ -308,6 +308,11 @@ priv fn host_set_visible(host: HostHandle, visible: bool) needs { Panel } {
     Panel.set_visible(host, visible)
 }
 
+/// Set the panel's native stacking level; false when there is no host or the platform rejects it.
+priv fn host_set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool needs { Panel } {
+    Panel.set_window_level(host, level)
+}
+
 /// Resize the floating panel height in points (56..460) while keeping its top edge pinned.
 priv fn host_set_panel_height(host: HostHandle, h_pt: u64, sync_tx: bool) needs { Panel } {
     Panel.set_height(host, h_pt, sync_tx)

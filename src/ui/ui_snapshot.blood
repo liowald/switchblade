@@ -248,7 +248,7 @@ priv fn ui_emit_chrome(
         let qv = ui_redacted_query(st, st.redacts_private())
         let picker = ql_picker_open(st)
         let label = if picker { "Search applications" } else if st.mode is ViewMode.Widgets { "Price symbol" } else if st.mode is ViewMode.Weather { "Search for a city" } else { "Search" }
-        let value = if picker { st.overlay.ql_editor.picker.query.clone() } else if st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Currency { query: cq, .. } { cq.clone() } else { qv }
+        let value = if picker { st.overlay.ql_editor.picker.query.clone() } else if settings_has_page(st) { settings_page_query(st.panel.settings.page) ?? qv } else { qv }
         els.push(UiElement { ref_id: "chrome:search", role: UiRole.SearchBox, label, value, rect: input })
     }
     if !st.overlay.actions.open {
@@ -281,7 +281,7 @@ priv fn ui_emit_chrome(
     let in_dev_inspect = (st.mode is ViewMode.Root) && st.overlay.dev_inspect.open
     if !weather_scene_enabled(st) && vs.sb_alpha > 0.01 && max_scroll > 0.0 {
         let sb_x = if in_dev_inspect { CLIP_SPLIT_X - SCROLLBAR_X_INSET } else { app_scrollbar_x(st) }
-        let sb_top = if in_dev_inspect { DEV_INSPECT_TOP + 4.0 } else if st.mode is ViewMode.Settings { SETTINGS_LIST_TOP + 4.0 } else if emoji_draft_active(st) { EMOJI_DRAFT_LIST_TOP + 4.0 } else { LIST_TOP + 4.0 }
+        let sb_top = if in_dev_inspect { DEV_INSPECT_TOP + 4.0 } else if settings_has_page(st) && settings_page_list(st.panel.settings.page) is .Some((lv, _)) { lv.top + 4.0 } else if st.mode is ViewMode.Settings { SETTINGS_LIST_TOP + 4.0 } else if emoji_draft_active(st) { EMOJI_DRAFT_LIST_TOP + 4.0 } else { LIST_TOP + 4.0 }
         els.push(UiElement { ref_id: "chrome:scrollbar", role: UiRole.Scrollbar, label: "Scrollbar", rect: ui.Rect.new(sb_x, sb_top, SCROLLBAR_W, LIST_BOTTOM - sb_top - 4.0) })
     }
 }
@@ -305,7 +305,7 @@ priv fn ui_emit_hotkey_recorder(rec: HotkeyRecorderState, redact: bool, pop_r: u
     let lbl = if redact && rec.key.starts_with("snip:") { REDACTED_CLIP } else { rec.title.clone() }
     els.push(UiElement { ref_id: "popover:hotkey", role: UiRole.Popover, label: lbl, subtitle: if rec.note.len() == 0 && rec.chord().len() == 0 { "Press a shortcut" } else { rec.note.clone() }, value: rec.chord(), rect: pop_r, layer: 1 })
     for h in vs.footer_hits {
-        if h.label != "Cancel" && !(h.label == "Replace" && rec.pending is .Some) && !(h.label == "Delete" && rec.can_remove()) { continue }
+        if h.label != "Cancel" && !(h.label == "Replace" && rec.pending is .Some) && !(h.label == rec.remove_label() && rec.can_remove()) { continue }
         els.push(UiElement { ref_id: "hotkey:${std.text.lower(h.label)}", parent_ref: "popover:hotkey", role: UiRole.Button, label: h.label.clone(), shortcut: h.key.clone(), rect: h.rect, hovered: vs.ptr_in && hit_test_rect(h.rect, 0.0, vs.ptr_x, vs.ptr_y), layer: 1 })
     }
 }

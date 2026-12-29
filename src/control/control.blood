@@ -94,7 +94,8 @@ pub enum ControlOp {
     Status, Inspect, Screenshot, LogsTail, Quit, Show, Hide, Toggle, Pin, ReloadShaders, Reload, DevSet,
     Mode, Toast, ActiveTab, Search, Run, OpenUrl, Commands,
     QuicklinksList, QuicklinksAdd, QuicklinksRemove, QuicklinksSaveTab,
-    SnippetsList, SnippetsAdd, SnippetsRemove, Import, OpenCodeUrl, OpenCodePassword, AiModel, Unknown,
+    SnippetsList, SnippetsAdd, SnippetsRemove, Import, OpenCodeUrl, OpenCodePassword, AiModel,
+    ConfigList, ConfigGet, ConfigSet, ConfigReset, Unknown,
 }
 
 /// Map a control request's `op` string onto the verb it names; anything else is `Unknown`.
@@ -112,6 +113,8 @@ priv fn control_parse_op(op: str) -> ControlOp {
         "quicklinks.save_tab" => ControlOp.QuicklinksSaveTab, "snippets.list" => ControlOp.SnippetsList,
         "snippets.add" => ControlOp.SnippetsAdd, "snippets.remove" => ControlOp.SnippetsRemove,
         "import" => ControlOp.Import,
+        "config.list" => ControlOp.ConfigList, "config.get" => ControlOp.ConfigGet,
+        "config.set" => ControlOp.ConfigSet, "config.reset" => ControlOp.ConfigReset,
         "ai_model" | "ai-model" => ControlOp.AiModel,
         "opencode_url" | "opencode-url" | "opencode.url" => ControlOp.OpenCodeUrl,
         "opencode_password" | "opencode-password" | "opencode.password" => ControlOp.OpenCodePassword,
@@ -165,9 +168,16 @@ priv fn ctl_rows_json(rows: Vec<DisplayRow>) -> str {
     for r in rows {
         let is_path_row = r.kind is DisplayRowKind.Entry || r.kind is DisplayRowKind.App || r.kind is DisplayRowKind.Script || (r.kind is DisplayRowKind.Command && r.uri_key == DIRECT_PATH_URI_KEY)
         let copy_text = if win && is_path_row { win_normalize_fs_path(r.copy_text) } else { r.copy_text.clone() }
+        let key = if r.uri_key.len() > 0 {
+            r.uri_key.clone()
+        } else if r.kind is DisplayRowKind.Quicklink {
+            r.quicklink_key.clone()
+        } else {
+            ""
+        }
         out.push(CtlRowWire {
             kind: ctl_row_kind_name(r.kind), title: r.title.clone(), subtitle: r.subtitle.clone(),
-            url: r.url.clone(), copy_text, key: r.uri_key.clone(),
+            url: r.url.clone(), copy_text, key,
         })
     }
     std.json.encode<Vec<CtlRowWire>>(out)
@@ -561,6 +571,9 @@ priv fn ctl_dispatch_live(
             m.reply
         }
         ControlOp.Import => ctl_import_live(mut st, host, req, now_ns),
+        ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
+            ctl_config_dispatch_live(mut st, host, parsed_op, req, now_ns)
+        }
         ControlOp.AiModel => {
             let previous = st.overrides.ai_model.clone()
             let reply = ctl_apply_ai_model(mut st.overrides, req, st.home)
@@ -660,6 +673,14 @@ priv fn ctl_migrate_quicklink_key_offline(home: str, move pair: (str, str)) need
     if UsageStore.migrate_legacy_keys(mut us, pairs) { save_usage_store(home, us) }
 }
 
+priv fn ctl_read_quicklinks_offline(home: str) -> Option<Vec<Quicklink>> needs { std.sys.Fs } {
+    match host_read_config(home, "quicklinks.tsv") {
+        ConfigRead.Text { text } => .Some(merge_quicklinks_tsv(text))
+        ConfigRead.Missing => .Some(merge_quicklinks_tsv(""))
+        ConfigRead.Failed => .None
+    }
+}
+
 priv fn ctl_offline_mutate_quicklinks(home: str, op: ControlOp, req: std.json.Value) -> str needs { AppServices, std.sys.Fs } {
     if home.len() == 0 {
         return ctl_mutate_quicklinks(merge_quicklinks_tsv(""), op, req, home, true, HostHandle { raw: 0 }, RunMode.Live).reply
@@ -668,7 +689,7 @@ priv fn ctl_offline_mutate_quicklinks(home: str, op: ControlOp, req: std.json.Va
         std.sys.IoError { .. } => return ctl_err_json("failed to lock quicklinks")
     }
     defer std.sys.Fs.close_quiet(move lock_fd)
-    let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
+    let links = ctl_read_quicklinks_offline(home) ?? return ctl_err_json("Could not read quicklinks")
     let m = ctl_mutate_quicklinks(links, op, req, home, true, HostHandle { raw: 0 }, RunMode.Live)
     if m.ok {
         if m.renamed is .Some(pair) { ctl_migrate_quicklink_key_offline(home, move pair) }
@@ -696,13 +717,19 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
     let parsed_op = control_parse_op(op_str)
     match parsed_op {
         ControlOp.Status => {
-            let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
+            let links_json = match ctl_read_quicklinks_offline(home) {
+                .Some(links) => "${links.len()}"
+                .None => "null"
+            }
             let snips = load_snippet_store(home)
             let snips_json = if snips.read_failed { "null" } else { "${snips.items.len()}" }
-            ctl_ok_json("{\"running\":false,\"version\":${jstr(SWITCHBLADE_VERSION)},\"channel\":${jstr(SWITCHBLADE_BUILD_CHANNEL)},\"visible\":false,\"mode\":\"root\",\"quicklinks\":${links.len()},\"snippets\":$snips_json}")
+            ctl_ok_json("{\"running\":false,\"version\":${jstr(SWITCHBLADE_VERSION)},\"channel\":${jstr(SWITCHBLADE_BUILD_CHANNEL)},\"visible\":false,\"mode\":\"root\",\"quicklinks\":$links_json,\"snippets\":$snips_json}")
         }
         ControlOp.ActiveTab => ctl_ok_encode(ctl_active_tab_wire(host_read_active_browser_tab(HostHandle { raw: 0 }, RunMode.Live))),
-        ControlOp.QuicklinksList => ctl_ok_json(ctl_quicklinks_list_json(merge_quicklinks_tsv(load_quicklinks_tsv_raw(home)))),
+        ControlOp.QuicklinksList => match ctl_read_quicklinks_offline(home) {
+            .Some(links) => ctl_ok_json(ctl_quicklinks_list_json(links))
+            .None => ctl_err_json("Could not read quicklinks")
+        },
         ControlOp.QuicklinksAdd | ControlOp.QuicklinksRemove | ControlOp.QuicklinksSaveTab => {
             ctl_offline_mutate_quicklinks(home, parsed_op, req)
         }
@@ -714,6 +741,9 @@ priv fn ctl_dispatch_offline(home: str, raw_json: str) -> str needs { AppService
             ctl_offline_mutate_snippets(home, parsed_op, req)
         }
         ControlOp.Import => ctl_import_offline(home, req),
+        ControlOp.ConfigList | ControlOp.ConfigGet | ControlOp.ConfigSet | ControlOp.ConfigReset => {
+            ctl_config_dispatch_offline(home, parsed_op, req)
+        }
         ControlOp.AiModel => {
             let ov = match host_read_config(home, "overrides.tsv") {
                 ConfigRead.Text { text } => OverrideStore.decode_tsv(text)

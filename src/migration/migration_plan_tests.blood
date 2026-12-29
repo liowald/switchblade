@@ -169,3 +169,25 @@ test "Snippet import skips keywords padded with Unicode whitespace such as NBSP"
     let ap = import_plan(import_items(alfred).items, true, "")
     assert ap.ready == 0 && ap.skipped == 1 && ap.triggers == 0
 }
+
+test "Quicklink import generates unique keywords past 98 links from one host" {
+    for count in [99u64, 100u64] {
+        let csv = std.bytes.Bytes.with_capacity(count * 40)
+        csv.push_str("name,url\n")
+        for i: u64 in 1..(count + 1) {
+            csv.push_str("Doc $i,https://example.org/$i\n")
+        }
+        let batch = import_csv_decode(bytes_into_str(csv), "links.csv")
+        assert batch.issue.len() == 0 && batch.items.len() == count
+        let plan = import_plan(batch.items, false, "")
+        assert plan.ready == count && plan.skipped == 0
+        assert plan.after.contains("example99\tDoc 99\thttps://example.org/99\tglobe")
+        if count == 100 {
+            assert plan.after.contains("example100\tDoc 100\thttps://example.org/100\tglobe")
+        }
+    }
+    // Explicitly supplied duplicate keywords still conflict and skip.
+    let dup = import_csv_decode("name,keyword,url\nOne,dup,https://example.org/1\nTwo,dup,https://example.org/2\n", "dup.csv")
+    let dp = import_plan(dup.items, false, "")
+    assert dp.ready == 1 && dp.skipped == 1 && dp.review.contains("Keyword already in use")
+}

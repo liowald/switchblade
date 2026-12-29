@@ -197,3 +197,19 @@ test "Calendar summon and visible checks share the attempt window and never prom
     sc.status = ScheduleStatus.Denied
     assert !schedule_prefetch_due(sc, 1302)
 }
+
+test "media_refresh_due always refreshes on summon and throttles visible ticks to 30 seconds" {
+    let on = WidgetConfig.from_slug_list("now_playing")
+    let off = WidgetConfig.from_slug_list("clipboard")
+    // Summon always refreshes, even immediately after a fetch or without the Now Playing slot.
+    assert media_refresh_due(on, 1000, 1000, 1000, true)
+    assert media_refresh_due(on, 1000, 1000, 1002, true)
+    assert media_refresh_due(off, 1000, 1000, 1002, true)
+    // Visible ticks require the widget to be enabled and both attempt and fetch timestamps due.
+    assert !media_refresh_due(off, 0, 0, 1000, false)
+    assert media_refresh_due(on, 0, 0, 1000, false)
+    assert !media_refresh_due(on, 1000, 1000, 1029, false)
+    assert !media_refresh_due(on, 1000, 1010, 1030, false)
+    assert !media_refresh_due(on, 1010, 1000, 1030, false)
+    assert media_refresh_due(on, 1000, 1000, 1030, false)
+}

@@ -17,13 +17,15 @@ pub struct UserHotkey {
     pub label: str
 }
 
-/// Preferred global summon chord (`overrides.tsv` `K\tcmd+space` / `K\topt+space`; `H\t` is already
+/// Preferred global summon chord (`overrides.tsv` `K\t<slug>`; `H\t` is already
 /// taken by per-item `UserHotkey` rows, and `Auto` omits the `K\t` row).
 @derive(Eq, Copy)
 pub enum SummonHotkey {
     Auto,
     CmdSpace,
     OptSpace,
+    CtrlSpace,
+    Custom { mac_keycode: u32, mods: u32 },
 }
 
 /// Windows has no Spotlight, so its normal default is Alt+Space; an explicit Ctrl+Space preference
@@ -38,7 +40,7 @@ priv fn startup_summon_pref(platform: Platform, pref: SummonHotkey) -> SummonHot
 @budget(max_heap_allocs: 0)
 priv fn resolve_summon_hotkey(pref: SummonHotkey, spotlight_active: bool) -> bool {
     match pref {
-        SummonHotkey.OptSpace => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto | SummonHotkey.CmdSpace => !spotlight_active
     }
 }
@@ -161,6 +163,8 @@ pub struct OverrideStore {
     pub ignored_apps_custom: bool = false
     /// User-defined wildcard/substring patterns skipped while recording text clips (`J\t` rows).
     pub ignored_patterns: Vec<str> = []
+    /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
+    pub ignore_secrets: bool = true
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).
     pub labs_focused_search: bool = false
     pub labs_focused_search_set: bool = false

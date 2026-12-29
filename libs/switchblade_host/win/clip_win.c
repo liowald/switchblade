@@ -1974,6 +1974,11 @@ uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *text, uint6
     return clip_start_paste_back(cursor_back);
 }
 
+uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *text, uint64_t text_len) {
+    if (host == 0u || !clip_write_text_internal(clip_owner_hwnd(host), text, text_len, true, NULL, 0, NULL, 0)) return 0u;
+    return clip_start_paste_back(0u);
+}
+
 uint64_t switchblade_mac_ax_paste_back_rich(uint64_t host, const uint8_t *text, uint64_t text_len,
                                           const uint8_t *rtf, uint64_t rtf_len,
                                           const uint8_t *html, uint64_t html_len) {

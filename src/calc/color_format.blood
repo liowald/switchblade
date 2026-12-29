@@ -174,6 +174,53 @@ priv fn color_from_oklch(l: f64, c: f64, h: f64, a: u8) -> ColorRgba {
     ColorRgba { r: color_linear_u8(lr), g: color_linear_u8(lg), b: color_linear_u8(lb), a }
 }
 
+priv fn color_pow10_u64(exp: u64) -> u64 {
+    let p: u64 = 1
+    for _ in 0..exp { p = p * 10 }
+    p
+}
+
+/// Exact decimal HSL-to-sRGB when the combined fractional digit count fits in `u64` (<= 12),
+/// so decimal half-byte midpoints like `hsl(169.2 62.5% 50%)` avoid binary64 drift.
+priv fn color_from_hsl_exact(hue: ColorArg, s: ColorArg, l: ColorArg, a: u8) -> Option<ColorRgba> {
+    if hue.scale + s.scale + l.scale > 12 { return .None }
+    let ph = color_pow10_u64(hue.scale)
+    let ps = color_pow10_u64(s.scale)
+    let pl = color_pow10_u64(l.scale)
+    if s.mant > 100 * ps || l.mant > 100 * pl { return .None }
+    let period = 360 * ph
+    let rem = hue.mant % period
+    let hw = if hue.neg && rem > 0 { period - rem } else { rem }
+    let s60 = 60 * ph
+    let s120 = 120 * ph
+    let sector = hw / s60
+    let hm = hw % s120
+    let t = if hm <= s60 { hm } else { s120 - hm }
+    let min_l = if l.mant * 2 <= 100 * pl { l.mant } else { 100 * pl - l.mant }
+    let half_c = min_l * s.mant * s60
+    let c = 2 * half_c
+    let x = 2 * min_l * s.mant * t
+    let (r1, g1, b1): (u64, u64, u64) = match sector {
+        0 => (c, x, 0)
+        1 => (x, c, 0)
+        2 => (0, c, x)
+        3 => (0, x, c)
+        4 => (x, 0, c)
+        _ => (c, 0, x)
+    }
+    let m = l.mant * 6000 * ph * ps - half_c
+    // 255 / 600_000 = 17 / 40_000; max (v * 17 + half) is 10_220_000 * 10^12 < u64::MAX.
+    let p = ph * ps * pl
+    let den = 40_000 * p
+    let half = 20_000 * p
+    .Some(ColorRgba {
+        r: (((r1 + m) * 17 + half) / den).to_u8(),
+        g: (((g1 + m) * 17 + half) / den).to_u8(),
+        b: (((b1 + m) * 17 + half) / den).to_u8(),
+        a,
+    })
+}
+
 /// HSL (hue in [0, 360), saturation and lightness in 0..=100) to sRGB.
 /// Scales by 100 * 100 * 60 = 600_000 before dividing once so exact half-byte midpoints
 /// (such as `hsl(60 100% 5%)` -> 25.5) round identically to equivalent percentage RGB.

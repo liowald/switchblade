@@ -25,6 +25,8 @@ pub struct HotkeyRecorderState {
     pub held: str = ""
     /// The user's Carbon hotkeys are unregistered while the recorder listens, until they are synced again.
     pub suspended: bool = false
+    /// For the Summon Hotkey recorder, true when an explicit override is saved and ⌫ can reset to default.
+    pub summon_can_reset: bool = false
 }
 
 /// Height of the recorder's item line and footer, the popover's filter-field height.
@@ -62,10 +64,23 @@ pub fn HotkeyRecorderState.chord(r: HotkeyRecorderState) -> str {
     if r.held.len() > 0 { r.held.clone() } else { r.existing.clone() }
 }
 
-/// True when the footer offers Delete (the item has a shortcut to remove).
+/// True when the recorder is editing the global Summon Hotkey rather than a per-item shortcut.
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorderState.is_summon(r: HotkeyRecorderState) -> bool {
+    r.key == SUMMON_RECORDER_KEY
+}
+
+/// True when the footer offers Delete (or Reset for the Summon Hotkey).
 @budget(max_heap_allocs: 0)
 pub fn HotkeyRecorderState.can_remove(r: HotkeyRecorderState) -> bool {
-    r.existing.len() > 0 && r.pending is .None
+    if r.is_summon() { r.summon_can_reset && r.pending is .None }
+    else { r.existing.len() > 0 && r.pending is .None }
+}
+
+/// Footer label for the recorder's ⌫ control.
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorderState.remove_label(r: HotkeyRecorderState) -> str {
+    if r.is_summon() { "Reset" } else { "Delete" }
 }
 
 /// How held modifiers `mods` read as keycaps: Hyper collapses to `✦` (`format_hotkey_key_label`).

@@ -132,12 +132,15 @@ priv fn timer_read_clock(s: str, at: u64) -> Option<(i64, u64)> {
     if b < 60 { Option<(i64, u64)>.Some((a * 60 + b, ib)) } else { Option<(i64, u64)>.None }
 }
 
-/// One duration run at `at`: a clock (`1:30`) or a whole/decimal number and its optional unit,
-/// attached (`45s`, `1.5h`) or space-separated (`30 seconds`, `2 hours`).
+/// Fixed-point scale for sub-second duration runs (exact for `timer_read_digits`'s 5-digit cap).
+priv const TIMER_FRAC_SCALE: i64 = 100_000
+
+/// One duration run at `at` in `1 / TIMER_FRAC_SCALE` seconds: a clock (`1:30`) or a whole/decimal
+/// number and its optional unit, attached (`45s`, `1.5h`) or space-separated (`30 seconds`, `2 hours`).
 priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64)> {
     if at >= s.len() { return Option<(i64, u64)>.None }
     if timer_read_clock(s, at) is .Some((secs, end)) {
-        return Option<(i64, u64)>.Some((secs, end))
+        return Option<(i64, u64)>.Some((secs * TIMER_FRAC_SCALE, end))
     }
     let (n, int_end) = timer_read_digits(s, at) ?? return Option<(i64, u64)>.None
     let num_end: u64 = int_end
@@ -169,21 +172,24 @@ priv fn timer_scan_run(s: str, at: u64) -> Option<(i64, u64)> {
     } else {
         (60, num_end)
     }
-    let secs: i64 = n * mult + (frac_num * mult + frac_den / 2) / frac_den
-    Option<(i64, u64)>.Some((secs, end))
+    let scaled: i64 = (n * TIMER_FRAC_SCALE + frac_num * (TIMER_FRAC_SCALE / frac_den)) * mult
+    Option<(i64, u64)>.Some((scaled, end))
 }
 
-/// Sum the duration runs from `at`, across spaces (`1h 20m`) and without them (`1h30m`); returns the
-/// seconds and where a trailing label starts. None when nothing parses or the total leaves 1s .. 24h.
+/// Sum the duration runs from `at`, across spaces (`1h 20m`) and without them (`1h30m`), rounding
+/// once at the end; returns the seconds and where a trailing label starts. None when nothing parses
+/// or the total leaves 1s .. 24h.
 priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
     let i: u64 = at
-    let total: i64 = 0
+    let total_scaled: i64 = 0
+    let max_scaled: i64 = (TIMER_MAX_S + 1) * TIMER_FRAC_SCALE
     let runs: u64 = 0
     let scanning: bool = true
     while scanning {
         let start: u64 = i
-        if timer_scan_run(s, i) is .Some((secs, end)) {
-            total = total + secs
+        if timer_scan_run(s, i) is .Some((scaled, end)) {
+            total_scaled = total_scaled + scaled
+            if total_scaled > max_scaled { return Option<(i64, u64)>.None }
             runs = runs + 1
             i = end
         }
@@ -202,6 +208,7 @@ priv fn timer_read_span(s: str, at: u64) -> Option<(i64, u64)> {
             scanning = false
         }
     }
+    let total: i64 = (total_scaled + TIMER_FRAC_SCALE / 2) / TIMER_FRAC_SCALE
     if runs == 0 || total < 1 || total > TIMER_MAX_S {
         Option<(i64, u64)>.None
     } else {
@@ -377,6 +384,13 @@ priv fn timer_shift_index(idx: u64, removed_before: u64, new_len: u64) -> u64 {
     if shifted >= new_len { new_len - 1 } else { shifted }
 }
 
+/// Shift a Timers selection after removing items; indices at or past `old_len` address preset pills
+/// and stay on the same preset instead of clamping onto the last remaining timer.
+priv fn timer_shift_selection(idx: u64, removed_before: u64, old_len: u64, new_len: u64) -> u64 {
+    if idx >= old_len { return new_len + (idx - old_len) }
+    timer_shift_index(idx, removed_before, new_len)
+}
+
 pub fn TimersState.remove(mut st: TimersState, id: u32) {
     let before = st.items.len()
     let sel_before: u64 = 0
@@ -389,7 +403,7 @@ pub fn TimersState.remove(mut st: TimersState, id: u32) {
     }
     st.items.retain(|t: TimerItem| -> bool { t.id != id })
     if st.items.len() < before {
-        st.selected = timer_shift_index(st.selected, sel_before, st.items.len())
+        st.selected = timer_shift_selection(st.selected, sel_before, before, st.items.len())
         st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }
@@ -407,7 +421,7 @@ pub fn TimersState.clear_done(mut st: TimersState) {
     }
     st.items.retain(|t: TimerItem| -> bool { !(t.run is TimerRun.Done) })
     if st.items.len() < before {
-        st.selected = timer_shift_index(st.selected, sel_before, st.items.len())
+        st.selected = timer_shift_selection(st.selected, sel_before, before, st.items.len())
         st.last_timer = timer_shift_index(st.last_timer, last_before, st.items.len())
     }
 }

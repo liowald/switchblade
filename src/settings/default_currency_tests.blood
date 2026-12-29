@@ -47,7 +47,9 @@ test "Default Currency and Show Files in Search are written only when changed, a
     assert saved.contains("DC\tIDR\n") && saved.contains("FS\t0")
     let back = OverrideStore.decode_tsv(saved)
     assert back.default_currency == "IDR" && !back.files_in_search
-    for raw in ["DC\tXYZ\n", "DC\t\n", "DC\tusd\n"] {
+    let dyn_o = OverrideStore.decode_tsv("DC\tpln\n")
+    assert dyn_o.default_currency == "PLN" && OverrideStore.encode_tsv(dyn_o).contains("DC\tPLN\n")
+    for raw in ["DC\tXYZZ\n", "DC\tXX\n", "DC\t123\n", "DC\tXXX\n", "DC\tXTS\n", "DC\t\n", "DC\tusd\n"] {
         assert OverrideStore.decode_tsv(raw).default_currency == "USD"
         assert !OverrideStore.encode_tsv(OverrideStore.decode_tsv(raw)).contains("DC\t")
     }
@@ -75,7 +77,8 @@ test "the currency picker opens on the saved currency, filters by code or name, 
         app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 120)
         let (_, last, scrolled) = dc_picker(st)
         assert last == RATES_FIAT_CODES.len() - 1 && scrolled > 0.0
-        assert app_currency_page_scroll(mut st, 10_000.0)
+        app_handle_scroll(mut st, mut vs, 10_000.0, 125)
+        assert st.input.scroll_last_ns == 125
         let (_, kept, top) = dc_picker(st)
         assert kept == last && top == 0.0
 

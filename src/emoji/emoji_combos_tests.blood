@@ -171,7 +171,8 @@ test "⌘K on a combo renames or removes it; Save Emoji Combo… takes the clipb
             assert kinds.len() == 8 && kinds[3] is RowActionKind.RenameEmojiCombo && kinds[4] is RowActionKind.RemoveEmojiCombo && kinds[5] is RowActionKind.AddToEmojiCombo && kinds[6] is RowActionKind.MakeEmojiCombo && kinds[7] is RowActionKind.SaveEmojiCombo
             assert acts[3].divider_before && acts[6].title == "Make a Combo…"
             ec_search(mut st, host, "fire")
-            assert build_emoji_mode_actions(st).len() == 6
+            let fire_acts = build_emoji_mode_actions(st)
+            assert fire_acts.len() == 7 && fire_acts[3].kind is RowActionKind.ToggleFavorite
 
             // Rename starts on the saved name; the editor shows Remove.
             ec_search(mut st, host, "always has been")

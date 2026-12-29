@@ -22,7 +22,7 @@ priv fn app_mode_list_info(st: LauncherState) -> Option<ModeListInfo> {
         ViewMode.Processes => mode_list(root_list_viewport(st.live.proc_indices.len()), st.live.proc_indices.len())
         ViewMode.Clipboard => if st.overlay.paste_deck.open { .None } else { mode_list(clip_list_viewport(st.input.clip_indices.len()), st.input.clip_indices.len()) }
         ViewMode.Schedule => mode_list(sched_viewport(st.live.schedule), st.live.schedule.rows.len())
-        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_list_viewport_ex(st.catalog.emoji_hits.len(), emoji_draft_active(st)), st.catalog.emoji_hits.len()) }
+        ViewMode.Emoji => if st.overlay.combo_ed.open { .None } else { mode_list(emoji_viewport_for(st), st.catalog.emoji_hits.len()) }
         ViewMode.Audio => mode_list(audio_viewport(st.live.audio, st.query), st.live.audio.filtered.len())
         ViewMode.Bluetooth => mode_list(bluetooth_viewport(st.live.bt, st.query), st.live.bt.filtered.len())
         ViewMode.Snippets => mode_list(snip_list_viewport(st.catalog.snippet_indices.len()), st.catalog.snippet_indices.len())
@@ -58,6 +58,13 @@ priv fn app_list_viewport(st: LauncherState) -> Option<ListViewport> {
     .Some(info.viewport)
 }
 
+/// The list on screen and its scroll: an open Settings sub-view's own, else the mode's.
+priv fn app_scroll_list(st: LauncherState) -> Option<(ListViewport, f32)> {
+    if settings_has_page(st) { return settings_page_list(st.panel.settings.page) }
+    let lv = app_list_viewport(st) ?? return .None
+    .Some((lv, st.scroll_y))
+}
+
 /// True when the pointer is within `SCROLLBAR_HOVER_PT` of the active list's scrollbar track and the
 /// list can scroll.
 priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
@@ -68,10 +75,9 @@ priv fn app_hit_scrollbar(st: LauncherState, px: f32, py: f32) -> bool {
     let (lv, tx) = if st.mode is ViewMode.Root && st.overlay.dev_inspect.open {
         let m = app_dev_inspect_model(st) ?? return false
         (dev_inspect_viewport(m.fields), CLIP_SPLIT_X - SCROLLBAR_X_INSET)
-    } else if app_list_viewport(st) is .Some(lv) {
-        (lv, app_scrollbar_x(st))
     } else {
-        return false
+        let (lv, _) = app_scroll_list(st) ?? return false
+        (lv, app_scrollbar_x(st))
     }
     lv.overflows() && px >= tx - SCROLLBAR_HOVER_PT && px <= tx + SCROLLBAR_W + SCROLLBAR_HOVER_PT && py >= lv.top && py <= lv.top + lv.h
 }
@@ -519,10 +525,15 @@ priv fn app_apply_context_ready(mut st: LauncherState, mut vs: LauncherViewState
     if st.mode is ViewMode.Root {
         app_rebuild_rows(mut st, host)
         app_restore_root_action_target(mut st, host, keep, false)
+    } else if st.mode is ViewMode.Translate {
+        app_tr_on_context(mut st, host, parsed, now_ns)
     }
     st.dirty = true
     if st.live.ai.awaiting is .Some {
         app_ai_on_context(mut st, mut vs, host, parsed, now_ns)
+    }
+    if st.live.translator.pending_open_seq != 0 {
+        app_tr_on_pending_open(mut st, mut vs, host, parsed, now_ns)
     }
 }
 

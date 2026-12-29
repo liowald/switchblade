@@ -260,7 +260,7 @@ priv fn eval_cron(trimmed: str) -> Option<DevToolAnswer> {
     if !cron_field_ok(fmin, 0, 59) || !cron_field_ok(fhr, 0, 23) || !cron_field_ok(fdom, 1, 31) || !cron_field_ok(fmon, 1, 12) || !cron_field_ok(fdow, 0, 7) {
         return .None
     }
-    let has_wild = fmin == "*" || fhr == "*" || fdom == "*" || fmon == "*" || fdow == "*" || fmin.starts_with("*/") || fhr.starts_with("*/")
+    let has_wild = fmin.starts_with("*") || fhr.starts_with("*") || fdom.starts_with("*") || fmon.starts_with("*") || fdow.starts_with("*")
     if !has_wild { return .None }
     let title: str = if fmin == "*" && fhr == "*" && fdom == "*" && fmon == "*" && fdow == "*" {
         "Every minute"

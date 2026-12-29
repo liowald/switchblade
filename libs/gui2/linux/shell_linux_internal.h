@@ -42,6 +42,7 @@ struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
 struct xkb_compose_state;
+struct SbHotkeyMgr;
 
 #define INBOX_CAP 256u
 
@@ -148,7 +149,9 @@ typedef struct LinuxShell {
     SwitchbladeGlassKnobs knobs;
     bool       has_knobs;
 
-    SbImeState ime;
+    SbImeState          ime;
+    struct SbHotkeyMgr *hk;
+    bool                hk_recording;
 
     HostEvent inbox[INBOX_CAP];
     uint32_t  head, tail;

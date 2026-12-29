@@ -159,9 +159,15 @@ uint64_t      gui2_linux_gpu_render(
     const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len,
     const StrokeInst *strokes, uint64_t stroke_count,
+    const ImageInst *images, uint64_t image_count,
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 );
+uint32_t      gui2_linux_gpu_upload_image(Gui2LinuxGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+void          gui2_linux_gpu_release_image(Gui2LinuxGpu *g, uint32_t image);
+void          gui2_linux_gpu_thumbs_sync(Gui2LinuxGpu *g);
+uint64_t      gui2_linux_gpu_resolve_thumb(Gui2LinuxGpu *g, uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len, uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli, float scale);
+uint64_t      gui2_linux_gpu_evict_thumb(Gui2LinuxGpu *g, const uint8_t *path, uint64_t path_len);
 uint64_t      gui2_linux_gpu_read_pixels(Gui2LinuxGpu *g, uint8_t *dst, uint64_t dst_cap);
 bool          gui2_linux_gpu_save_png(Gui2LinuxGpu *g, const char *path);
 void          gui2_linux_gpu_destroy(Gui2LinuxGpu *g);
@@ -188,6 +194,7 @@ static inline int64_t gui2_parse_i64(const char *s, const char **end_out) {
 bool gui2_linux_rasterize_svg_rgba(const char *path, uint32_t px_w, uint32_t px_h, uint8_t *out_rgba);
 void     gui2_linux_shell_post_menu(uint64_t host, int32_t a, int32_t b);
 bool     gui2_linux_shell_is_headless(uint64_t host);
+bool     gui2_linux_shell_is_visible(uint64_t host);
 uint64_t gui2_linux_shell_field_offsets(uint64_t host, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx);
 void     gui2_linux_shell_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt);

@@ -88,21 +88,9 @@ priv fn hit_test_camera_scan_pill(px: f32, py: f32) -> bool {
     hit_test_rect(cam_scan_pill_rect(), 2.0, px, py)
 }
 
-/// Hit-test an emoji tile in the grid at scroll `scroll_y`, shifted down when the draft strip is open.
+/// Hit-test an emoji tile in the flat grid at scroll `scroll_y`, shifted down when the draft strip is open.
 priv fn hit_test_emoji_tile(px: f32, py: f32, scroll_y: f32, count: u64, has_draft: bool) -> Option<u64> {
-    let lv = emoji_list_viewport_ex(count, has_draft)
-    if px < EMOJI_GRID_X {
-        Option<u64>.None
-    } else if lv.hit(py, scroll_y) is .Some(row) {
-        let cell_w = EMOJI_TILE_W + EMOJI_GAP
-        let col = ((px - EMOJI_GRID_X) / cell_w).floor().to_u64()
-        let lx = (px - EMOJI_GRID_X) - col.to_f32() * cell_w
-        let ly = py - lv.row_y(scroll_y, row)
-        let idx = row * EMOJI_COLS + col
-        if col < EMOJI_COLS && lx < EMOJI_TILE_W && ly < EMOJI_TILE_H && idx < count { Option<u64>.Some(idx) } else { Option<u64>.None }
-    } else {
-        Option<u64>.None
-    }
+    hit_test_emoji_tile_sectioned(px, py, scroll_y, count, has_draft, 0)
 }
 
 /// Render the Processes & Listening Ports view with live CPU/RAM/port badges and SIGTERM / SIGKILL controls.
@@ -167,6 +155,7 @@ priv fn render_emoji_view(
     mut vs: LauncherViewState,
     catalog: Vec<EmojiEntry>,
     hits: Vec<EmojiHit>,
+    fav_count: u64,
     query: str,
     query_w_pt: f32,
     query_sel_all: bool,
@@ -210,21 +199,19 @@ priv fn render_emoji_view(
         let es = EmptyState { symbol: "face.smiling", headline: "No matching emoji", message: "Try another keyword or clear your filter" }
         view_emit_empty_state(mut vs, es, full_clip)
     } else {
-        let cell_w = EMOJI_TILE_W + EMOJI_GAP
-        let lv = emoji_list_viewport_ex(cnt, drafting)
+        let fav = std.num.min(fav_count, cnt)
+        let lv = emoji_list_viewport_sectioned(cnt, drafting, fav)
         let grid_clip = lv.clip(scroll_y, 0.0, PANEL_W)
+        view_emit_list_sections(mut vs, lv, scroll_y, grid_clip)
         for row: u64 in lv.first_row(scroll_y)..lv.end_row(scroll_y) {
             for col: u64 in 0..EMOJI_COLS {
-                let idx = row * EMOJI_COLS + col
-                if idx >= cnt { break () }
-                let tx = EMOJI_GRID_X + col.to_f32() * cell_w
-                let ty = lv.row_y(scroll_y, row)
+                let idx = emoji_tile_at(row, col, cnt, fav) ?? break ()
                 let is_sel = idx == selected
-                let tile = ui.Rect { x: tx, y: ty, w: EMOJI_TILE_W, h: EMOJI_TILE_H }
+                let tile = emoji_tile_rect(lv, scroll_y, row, col)
                 if is_sel {
                     view_box(mut vs, tile, grid_clip, RADIUS_INNER, RULE_W, view_glass_themed(vs.th, GlassTone.Control), view_glass_themed(vs.th, GlassTone.ControlRim))
                     view_emit_selection_surface(mut vs, glass, tile, RADIUS_INNER, grid_clip)
-                } else if view_is_hovered(vs, RowHoverCheck { row: idx, selected: is_sel, actions_open: actions.open }) {
+                } else if emoji_tile_is_hovered(mut vs, tile, lv, idx, is_sel, actions.open, fav > 0) {
                     view_emit_hover_surface(mut vs, tile, RADIUS_INNER, grid_clip)
                 }
                 let em = catalog[hits[idx].emoji_idx]

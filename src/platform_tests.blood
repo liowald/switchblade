@@ -208,11 +208,11 @@ test "Linux builtin commands, programs, and fallback toasts have zero macOS leak
 
 test "Linux Settings rows, sections, snapshot labels, and rendered text runs have zero macOS leaks" {
     let rows = settings_visible_rows_for("", Platform.Linux)
-    assert rows.len() == 31
+    assert rows.len() == 33
     for kept in [
-        SettingRow.WindowGaps, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Aliases, SettingRow.FallbackCommands,
+        SettingRow.WindowGaps, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.ClipboardHistory, SettingRow.ClipRetention,
-        SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipEnterAction, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.LinkPreviews, SettingRow.ClipInSearch,
+        SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipEnterAction, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.ClipIgnoreSecrets, SettingRow.LinkPreviews, SettingRow.ClipInSearch,
         SettingRow.ExtensionsFolder, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint, SettingRow.AiCommandsModel,
         SettingRow.AutoUpdates, SettingRow.CheckUpdates, SettingRow.SendFeedback,
         SettingRow.LabsExpandMotion, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost,
@@ -229,9 +229,9 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
     }
 
     let secs = settings_sections_for(Platform.Linux)
-    assert secs.len() == 8
-    assert secs[0].title() == "General" && secs[1].title() == "Search" && secs[2].title() == "Appearance" && secs[3].title() == "Clipboard"
-    assert secs[4].title() == "Extensions" && secs[5].title() == "OpenCode" && secs[6].title() == "Updates" && secs[7].title() == "Labs"
+    assert secs.len() == 9
+    assert secs[0].title() == "General" && secs[1].title() == "Search" && secs[2].title() == "Appearance" && secs[3].title() == "Hotkeys" && secs[4].title() == "Clipboard"
+    assert secs[5].title() == "Extensions" && secs[6].title() == "OpenCode" && secs[7].title() == "Updates" && secs[8].title() == "Labs"
     assert settings_visible_rows_for("spotlight", Platform.Linux).len() == 0
     assert settings_visible_rows_for("dock", Platform.Linux).len() == 0
 
@@ -239,7 +239,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
     st.platform = Platform.Linux
     st.catalog.cmds = builtin_commands_for(Platform.Linux)
     let snap = settings_snapshot(st)
-    assert snap.rows.len() == 2 && snap.tabs.len() == 8
+    assert snap.rows.len() == 2 && snap.tabs.len() == 9
     assert !has_macos_leak(snap.summon_hotkey)
 
     for r in rows {
@@ -267,7 +267,7 @@ test "Linux Settings rows, sections, snapshot labels, and rendered text runs hav
             tab_rows = tab_rows + tab_snap.rows.len()
             render_settings_view(mut vs, tab_snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", full)
         }
-        assert tab_rows == 31
+        assert tab_rows == 33
         render_settings_page_view(mut vs, proof_settings_page("ignored-apps"), "", full, GlassConfig {})
         render_settings_page_view(mut vs, SettingsPage.Aliases { items: [AliasListItem { alias: "gt", key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal" }], sel: 0, scroll: 0.0 }, "", full, GlassConfig {})
         let alias_pop = ActionsMenuState { open: true, alias_ed: AliasEditorState { active: true, key: "app:/opt/ghostty", title: "Ghostty", symbol: "terminal", current: "gt", draft: "gt", cursor: 2 } }
@@ -425,7 +425,7 @@ test "macOS command and settings catalogs preserve every macOS feature unchanged
     }
     let (mac_lock_prog, _) = cmd_program_for(SystemAction.LockScreen, Platform.MacOS)
     assert mac_lock_prog == "/usr/bin/osascript"
-    assert settings_visible_rows_for("", Platform.MacOS).len() == 48
+    assert settings_visible_rows_for("", Platform.MacOS).len() == 50
     assert settings_sections_for(Platform.MacOS).len() == 10
 }
 
@@ -579,7 +579,7 @@ test "Windows onboarding uses the active summon shortcut and skips macOS permiss
     provide { TextMeasure.Fixed } {
         let st = test_launcher(ViewMode.Onboarding, true)
         st.platform = Platform.Windows
-        st.panel.active_hotkey_is_cmd = false
+        st.panel.active_summon_hotkey = SummonHotkey.OptSpace
         let vs = LauncherViewState.new()
         vs.linux_keys = true
         let _ = render_onboarding_view(mut vs, st, FrameOptions { mode: ViewMode.Onboarding, headless: true }, ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })

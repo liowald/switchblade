@@ -5,15 +5,11 @@ namespace switchblade
 
 /// The default until another is chosen. US dollars themselves then convert to euros.
 priv const DEFAULT_CURRENCY: str = "USD"
-priv const CURRENCY_QUERY_MAX: u64 = 48
 priv const CURRENCY_CODE_W: f32 = 48.0
 
-/// The supported fiat code `raw` spells, in any case, or `DEFAULT_CURRENCY` for anything else.
+/// A valid 3-letter ASCII fiat code `raw` spells (uppercased), or `DEFAULT_CURRENCY` for anything else.
 priv fn currency_from_code(raw: str) -> str {
-    for code in RATES_FIAT_CODES {
-        if std.text.eq_ignore_ascii_case(std.text.trim(raw), code) { return code }
-    }
-    DEFAULT_CURRENCY
+    rates_normalize_fiat_code(raw) ?? DEFAULT_CURRENCY
 }
 
 /// The currencies whose code or name holds every word of `query`, those starting with it first.
@@ -66,22 +62,15 @@ priv fn app_currency_page_choose(mut st: LauncherState, query: str, row: u64, no
 }
 
 /// Keys in the picker: arrows and paging move, ↵ chooses, ⌫ and ⌘⌫ edit the search, ⌘V pastes, Esc cancels.
-priv fn app_currency_page_key(mut st: LauncherState, host: HostHandle, query: str, sel: u64, scroll: f32, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices } {
+priv fn app_currency_page_key(mut st: LauncherState, host: HostHandle, query: str, sel: u64, key: u32, mods: KeyMods, now_ns: u64) needs { AppServices } {
     if key == KEY_ESCAPE {
         app_close_settings_page(mut st)
     } else if key == KEY_RETURN {
         app_currency_page_choose(mut st, query, sel, now_ns)
-    } else if key == KEY_BACKSPACE {
-        if query.len() > 0 {
-            let next = if mods.cmd { "" } else { query[0..utf8_floor(query, query.len() - 1)].clone() }
-            app_currency_page_show(mut st, next, 0)
-        }
-    } else if mods.only_cmd() && key == 'v' {
-        let next = draft_append_capped(query, std.text.trim(host_read_paste_line(host)), CURRENCY_QUERY_MAX)
-        if next.len() > query.len() { app_currency_page_show(mut st, next, 0) }
-    } else if NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
-        let lv = currency_page_viewport(currency_matches(query).len())
-        app_currency_page_show(mut st, query, step_list_by(sel, lv.count, lv.first_full_row(scroll), lv.page_rows(), .Some(step)))
+    } else if settings_page_step(st.panel.settings.page, sel, key, mods, st.platform) is .Some(next) {
+        app_currency_page_show(mut st, query, next)
+    } else {
+        let _ = app_settings_page_search_key(mut st, host, key, mods)
     }
 }
 
@@ -89,18 +78,6 @@ priv fn app_currency_page_key(mut st: LauncherState, host: HostHandle, query: st
 priv fn app_currency_page_click(mut st: LauncherState, query: str, scroll: f32, px: f32, py: f32, now_ns: u64) needs { Store } {
     let row = hit_test_list_row(currency_page_viewport(currency_matches(query).len()), px, py, scroll) ?? return ()
     app_currency_page_choose(mut st, query, row, now_ns)
-}
-
-/// Wheel scrolling in the picker; false when it isn't open.
-priv fn app_currency_page_scroll(mut st: LauncherState, dy: f32) -> bool {
-    if !(st.mode is ViewMode.Settings) { return false }
-    if st.panel.settings.page is SettingsPage.Currency { query, sel, scroll, saved } {
-        let next = currency_page_viewport(currency_matches(query).len()).clamp(scroll - dy)
-        st.panel.settings.page = SettingsPage.Currency { query: query.clone(), sel, scroll: next, saved: saved.clone() }
-        st.dirty = true
-        return true
-    }
-    false
 }
 
 priv fn view_emit_currency_row(mut vs: LauncherViewState, idx: u64, ry: f32, is_sel: bool, is_saved: bool, clip: ui.Rect) {
@@ -116,11 +93,7 @@ priv fn view_emit_currency_row(mut vs: LauncherViewState, idx: u64, ry: f32, is_
 
 /// The picker: a search field in the header, then every match with its code, name and the saved one checked.
 priv fn render_settings_currency_page(mut vs: LauncherViewState, glass: GlassConfig, query: str, sel: u64, scroll: f32, saved: str, toast: str, clip: ui.Rect) needs { TextMeasure } {
-    let w = view_text_w(query, TYPE_SEARCH, 0)
-    vs.query_caret_x = w
-    vs.query_sel_x0 = w
-    vs.query_sel_x1 = w
-    view_emit_mode_header(mut vs, query, w, "Search currencies…", 0.0, SearchInputOptions {}, clip)
+    view_emit_settings_search_header(mut vs, query, "Search currencies…", 0.0, clip)
     let found = currency_matches(query)
     let hints: Vec<FooterHint> = [FooterHint { label: "Cancel", keys: ["⎋"] }]
     if found.len() == 0 {

@@ -85,6 +85,28 @@ priv fn app_paste_back_text(mut st: LauncherState, host: HostHandle, text: str, 
     }
 }
 
+/// Paste a secret into the previous frontmost app while preserving concealed and transient clipboard
+/// markers so clipboard managers and Switchblade's own history skip it. Never writes unconcealed text.
+priv fn app_paste_back_secret(mut st: LauncherState, host: HostHandle, text: str, label: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !st.is_live() {
+        host_haptic(host, HapticKind.Alignment)
+        app_set_toast(mut st, "Pasted $label", now_ns)
+    } else if !host_ax_is_trusted() {
+        if host_clipboard_set_secret(host, text) {
+            host_haptic(host, HapticKind.Alignment)
+            st.overlay.card = PanelCard.AxPrimer { copied: "it", emoji: false, window_mgmt: false }
+            st.dirty = true
+        } else {
+            app_secret_copy_failed_toast(mut st, now_ns)
+        }
+    } else if host_ax_paste_back_secret(host, text) {
+        host_haptic(host, HapticKind.Alignment)
+        app_hide(mut st, host)
+    } else {
+        root_copy_secret_haptic(mut st, host, text, "Copied $label", now_ns)
+    }
+}
+
 /// Paste the image at `path` into the previous frontmost app and hide; falls back to copying or the AX primer.
 priv fn app_paste_back_image(mut st: LauncherState, host: HostHandle, path: str, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
     if !st.is_live() {
@@ -243,7 +265,9 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
     st.live.proc_from_monitor = st.mode is ViewMode.SystemMonitor && next_mode is ViewMode.Processes
     if st.mode is ViewMode.Weather || next_mode is ViewMode.Weather { weather_suggest_reset(mut st, host) }
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
+    let was_onboarding = st.mode is ViewMode.Onboarding
     st.mode = next_mode
+    if was_onboarding || (next_mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
     st.panel.labs_root_expanded = false
     st.panel.reset_to_root_on_show = false
     if st.screenshots.active { app_leave_screenshots(mut st, host) }
@@ -323,12 +347,17 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
         }
     }
     app_back_finish_enter(mut st, mut vs, host)
+    if st.mode is ViewMode.Timers {
+        st.selected = st.live.timers.selected
+        st.scroll_y = timers_reveal_scroll(0.0, st.live.timers.items.len(), st.live.timers.selected)
+    }
 }
 
 priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
     app_clear_root_back(mut st)
     if st.catalog.quitting.next_ns > 0 || !(st.overlay.feedback.phase is ToastPhase.Plain) { app_clear_toast(mut st) }
     st.live.ai.awaiting = .None
+    st.live.translator.pending_open_seq = 0
     if st.panel.win_quicklook_open { let _ = app_quicklook_close(mut st, host) }
     if !(st.overlay.card is PanelCard.None) { app_close_card(mut st) }
     app_close_settings_page(mut st)
@@ -416,7 +445,7 @@ priv fn app_open_actions(mut st: LauncherState, host: HostHandle) needs { AppSer
                 }
                 if st.platform.is_linux() {
                     out.retain(|a: RowAction| -> bool {
-                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp | RowActionKind.ConfigureHotkey | RowActionKind.ClearHotkey)
+                        !(a.kind is RowActionKind.OpenWith | RowActionKind.QuickLook | RowActionKind.UninstallApp)
                     })
                     for i: u64 in 0..out.len() {
                         if out[i].kind is RowActionKind.RevealInFinder {

@@ -182,8 +182,37 @@ priv fn strip_num_seps(s: str, start: u64, end: u64) -> str {
     bytes_into_str(out)
 }
 
-priv fn calc_parse_number(input: str, start: u64, end: u64, has_sep: bool) -> Option<f64> {
-    if has_sep { parse_f64(strip_num_seps(input, start, end)) } else { parse_f64(input[start..end].clone()) }
+/// Shift the decimal point of a plain `[0-9.]` literal right by `exp10` digits so magnitude
+/// suffixes like `1.001k` parse as exact `1001` instead of `1.001 * 1000.0` (1000.9999999999999).
+priv fn calc_shift_pow10(raw: str, exp10: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len() + exp10)
+    let seen_dot = false
+    let rem = exp10
+    for k: u64 in 0..raw.len() {
+        let c = raw.byte(k)
+        if c == '.' {
+            seen_dot = true
+        } else {
+            if seen_dot {
+                if rem == 0 {
+                    out.push_byte('.')
+                    seen_dot = false
+                } else {
+                    rem = rem - 1
+                }
+            }
+            out.push_byte(c)
+        }
+    }
+    for _ in 0..rem { out.push_byte('0') }
+    bytes_into_str(out)
+}
+
+priv fn calc_parse_number(input: str, start: u64, end: u64, has_sep: bool, exp10: u64) -> Option<f64> {
+    let raw = if has_sep { strip_num_seps(input, start, end) } else { input[start..end].clone() }
+    if exp10 == 0 { return parse_f64(raw) }
+    if parse_f64(raw) is .None { return .None }
+    parse_f64(calc_shift_pow10(raw, exp10))
 }
 
 priv fn calc_is_thousands_comma(s: str, at: u64) -> bool {
@@ -195,7 +224,7 @@ priv fn calc_is_thousands_comma(s: str, at: u64) -> bool {
 priv fn calc_looks_like_date(s: str) -> bool {
     if s.len() >= 7 {
         for k: u64 in 0..(s.len() - 6) {
-            let left_ok = k == 0 || !std.text.is_ascii_digit(s.byte(k - 1))
+            let left_ok = k == 0 || (!std.text.is_ascii_alnum(s.byte(k - 1)) && s.byte(k - 1) != '.' && s.byte(k - 1) != '_')
             let right_ok = k + 7 == s.len()
                 || (!std.text.is_ascii_digit(s.byte(k + 7)) && s.byte(k + 7) != '%' && s.byte(k + 7) != '.')
             let sep_ok = s.byte(k + 4) == '-' || (s.len() == 7 && s.byte(k + 4) == '/')
@@ -235,37 +264,37 @@ priv fn calc_match_word_at(input: str, at: u64, word: str) -> bool {
     end == input.len() || !std.text.is_ascii_alpha(input.byte(end))
 }
 
-priv fn calc_match_mag_word(input: str, at: u64) -> (f64, u64) {
-    if at >= input.len() { return (1.0, at) }
+priv fn calc_match_mag_word(input: str, at: u64) -> (u64, u64) {
+    if at >= input.len() { return (0, at) }
     let c0: u8 = std.text.ascii_lower(input.byte(at))
-    if c0 != 't' && c0 != 'm' && c0 != 'b' { return (1.0, at) }
+    if c0 != 't' && c0 != 'm' && c0 != 'b' { return (0, at) }
     let end: u64 = at + 1
     let lim: u64 = std.num.min(input.len(), at + 10)
     while end < lim && std.text.is_ascii_alpha(input.byte(end)) { end = end + 1 }
     let w = input[at..end]
-    let scale: f64 = match c0 {
-        't' => if (w.len() == 8 && w.eq_ignore_ascii_case("thousand")) || (w.len() == 9 && w.eq_ignore_ascii_case("thousands")) { 1_000.0 }
-            else if (w.len() == 2 && w.eq_ignore_ascii_case("tn")) || (w.len() == 4 && w.eq_ignore_ascii_case("tril")) || (w.len() == 8 && w.eq_ignore_ascii_case("trillion")) || (w.len() == 9 && w.eq_ignore_ascii_case("trillions")) { 1_000_000_000_000.0 } else { 1.0 }
-        'm' => if (w.len() == 2 && w.eq_ignore_ascii_case("mn")) || (w.len() == 3 && w.eq_ignore_ascii_case("mil")) || (w.len() == 7 && w.eq_ignore_ascii_case("million")) || (w.len() == 8 && w.eq_ignore_ascii_case("millions")) { 1_000_000.0 } else { 1.0 }
-        _ => if (w.len() == 2 && w.eq_ignore_ascii_case("bn")) || (w.len() == 3 && w.eq_ignore_ascii_case("bil")) || (w.len() == 7 && w.eq_ignore_ascii_case("billion")) || (w.len() == 8 && w.eq_ignore_ascii_case("billions")) { 1_000_000_000.0 } else { 1.0 }
+    let exp10: u64 = match c0 {
+        't' => if (w.len() == 8 && w.eq_ignore_ascii_case("thousand")) || (w.len() == 9 && w.eq_ignore_ascii_case("thousands")) { 3 }
+            else if (w.len() == 2 && w.eq_ignore_ascii_case("tn")) || (w.len() == 4 && w.eq_ignore_ascii_case("tril")) || (w.len() == 8 && w.eq_ignore_ascii_case("trillion")) || (w.len() == 9 && w.eq_ignore_ascii_case("trillions")) { 12 } else { 0 }
+        'm' => if (w.len() == 2 && w.eq_ignore_ascii_case("mn")) || (w.len() == 3 && w.eq_ignore_ascii_case("mil")) || (w.len() == 7 && w.eq_ignore_ascii_case("million")) || (w.len() == 8 && w.eq_ignore_ascii_case("millions")) { 6 } else { 0 }
+        _ => if (w.len() == 2 && w.eq_ignore_ascii_case("bn")) || (w.len() == 3 && w.eq_ignore_ascii_case("bil")) || (w.len() == 7 && w.eq_ignore_ascii_case("billion")) || (w.len() == 8 && w.eq_ignore_ascii_case("billions")) { 9 } else { 0 }
     }
-    if scale > 1.0 { (scale, end) } else { (1.0, at) }
+    if exp10 > 0 { (exp10, end) } else { (0, at) }
 }
 
-/// Optional magnitude suffix after a numeric literal (`k`/`m`/`b`/`t` or scale word).
-priv fn calc_scan_mag_suffix(input: str, i: u64) -> (f64, u64) {
+/// Optional magnitude suffix after a numeric literal (`k`/`m`/`b`/`t` or scale word), as a base-10 exponent.
+priv fn calc_scan_mag_suffix(input: str, i: u64) -> (u64, u64) {
     let n = input.len()
     if i < n && std.text.is_ascii_alpha(input.byte(i)) {
         let (ws, we) = calc_match_mag_word(input, i)
         if we > i { return (ws, we) }
         if i + 1 == n || !std.text.is_ascii_alnum(input.byte(i + 1)) {
             let lo = std.text.ascii_lower(input.byte(i))
-            if lo == 'k' { return (1_000.0, i + 1) }
-            if lo == 'm' { return (1_000_000.0, i + 1) }
-            if lo == 'b' { return (1_000_000_000.0, i + 1) }
-            if lo == 't' { return (1_000_000_000_000.0, i + 1) }
+            if lo == 'k' { return (3, i + 1) }
+            if lo == 'm' { return (6, i + 1) }
+            if lo == 'b' { return (9, i + 1) }
+            if lo == 't' { return (12, i + 1) }
         }
-        return (1.0, i)
+        return (0, i)
     }
     let sp = i
     while sp < n && input.byte(sp) == ' ' { sp = sp + 1 }
@@ -273,7 +302,7 @@ priv fn calc_scan_mag_suffix(input: str, i: u64) -> (f64, u64) {
         let (ws, we) = calc_match_mag_word(input, sp)
         if we > sp { return (ws, we) }
     }
-    (1.0, i)
+    (0, i)
 }
 
 priv fn calc_scan_radix_u64(input: str, at: u64, radix: u64) -> Option<(u64, u64)> {
@@ -475,10 +504,10 @@ priv fn tokenize(input: str) -> Option<Vec<CalcTok>> {
                     i = i + 1
                 } else { break () }
             }
-            if calc_parse_number(input, start, i, has_sep) is .Some(v) {
-                let (scale, next_i) = calc_scan_mag_suffix(input, i)
+            let (exp10, next_i) = calc_scan_mag_suffix(input, i)
+            if calc_parse_number(input, start, i, has_sep, exp10) is .Some(v) {
                 i = next_i
-                tokens.push(CalcTok.Num { value: v * scale })
+                tokens.push(CalcTok.Num { value: v })
             } else {
                 ok = false
                 break ()

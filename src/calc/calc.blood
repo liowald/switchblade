@@ -152,7 +152,9 @@ priv fn parse_power(mut p: CalcParser) -> Option<CalcVal> {
     if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Pow {
         if p.depth >= MAX_CALC_DEPTH { return .None }
         let ev = parse_unary_next(mut p) ?? return .None
-        return .Some(CalcVal { value: pow_f64(base.value, ev.value), from_pct: false })
+        let out = pow_f64(base.value, ev.value)
+        if !is_finite_f64(out) { return .None }
+        return .Some(CalcVal { value: out, from_pct: false })
     }
     .Some(base)
 }

@@ -191,6 +191,17 @@ test "now shifts keep the local time of day" {
     assert a.copy_text == "2026-11-25 05:30"
     assert dtt("now - 5h").title == "Tue Nov 24, 2026 11:00 PM"
     assert dtt("now + 1 day").subtitle == "now + 1 day  ·  2026-11-26 04:00"
+    let z0 = dtt("now + 0 business days")
+    assert z0.copy_text == dtt("now + 0 days").copy_text
+    assert z0.title == "Wed Nov 25, 2026 4:00 AM" && z0.copy_text == "2026-11-25 04:00"
+    let b5 = dtt("now + 5 business days")
+    assert b5.title == "Wed Dec 2, 2026 4:00 AM" && b5.copy_text == "2026-12-02 04:00"
+    assert dtt("now + 5 weekdays").copy_text == "2026-12-02 04:00"
+    assert dtt("now - 5 business days").title == "Wed Nov 18, 2026 4:00 AM"
+    assert dtt("now - 5 business days").copy_text == "2026-11-18 04:00"
+    assert dtt("now + 3 business days?").copy_text == "2026-11-30 04:00"
+    let t5 = dtt("today + 5 business days")
+    assert t5.title == "Wed Dec 2, 2026" && t5.copy_text == "2026-12-02"
 }
 
 test "days until dec 25 counts whole local days" {
@@ -528,4 +539,43 @@ test "trailing question mark keeps the time on now shifts" {
     provide { DttNewYorkClock } {
         assert dt_query_target_offset_s("now + 5000 hours?", now_s, -18000) == Option<i64>.Some(-14400)
     }
+}
+
+test "implicit local time conversion uses the local DST offset at the requested wall time" {
+    provide { DttNewYorkClock } {
+        // 2026-03-08 00:30 EST (before spring forward) and 2026-11-01 00:30 EDT (before fall back).
+        let cases = [
+            (1772947800i64, "7:00 PM UTC", "5:15 AM UTC"),
+            (1793507400i64, "8:00 PM UTC", "4:15 AM UTC"),
+        ]
+        for (now_s, want_pm, want_am) in cases {
+            let off = dt_local_offset_at(now_s, 0)
+            let pm_off = dt_query_target_offset_s("3pm in utc", now_s, off)
+            let pm_loc = eval_datetime_with_target("3pm in utc", now_s, off, pm_off)
+            let pm_ny = eval_datetime_with_target("3pm new york in utc", now_s, off, .None)
+            assert pm_loc is .Some(a) && a.title == want_pm && a.copy_text == want_pm
+            assert pm_ny is .Some(b) && b.title == want_pm && b.copy_text == want_pm
+
+            let am_off = dt_query_target_offset_s("12:15am in utc", now_s, off)
+            let am_loc = eval_datetime_with_target("12:15am in utc", now_s, off, am_off)
+            let am_ny = eval_datetime_with_target("12:15am new york in utc", now_s, off, .None)
+            assert am_loc is .Some(c) && c.title == want_am && c.copy_text == want_am
+            assert am_ny is .Some(d) && d.title == want_am && d.copy_text == want_am
+        }
+    }
+}
+
+test "tab after leading in or is matches space-separated datetime queries" {
+    let w_sp = dtt_at("in 2 weeks", DTT_NOW, DTT_PST)
+    let w_t1 = dtt_at("in\t2 weeks", DTT_NOW, DTT_PST)
+    let w_t2 = dtt_at("in 2\tweeks", DTT_NOW, DTT_PST)
+    assert w_t1.title == w_sp.title && w_t1.copy_text == w_sp.copy_text
+    assert w_t2.title == w_sp.title && w_t2.copy_text == w_sp.copy_text
+
+    let l_sp = dtt_at("is 2024 a leap year", DTT_NOW, DTT_PST)
+    let l_t1 = dtt_at("is\t2024 a leap year", DTT_NOW, DTT_PST)
+    let l_t2 = dtt_at("is 2024\ta leap year", DTT_NOW, DTT_PST)
+    assert l_sp.title == "Yes"
+    assert l_t1.title == l_sp.title && l_t1.copy_text == l_sp.copy_text
+    assert l_t2.title == l_sp.title && l_t2.copy_text == l_sp.copy_text
 }

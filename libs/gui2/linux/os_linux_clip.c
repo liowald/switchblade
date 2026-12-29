@@ -790,3 +790,10 @@ uint64_t switchblade_mac_ax_paste_back_rich(uint64_t h, const uint8_t *t, uint64
     (void)r; (void)rl; (void)m; (void)ml;
     return switchblade_mac_ax_paste_back(h, t, tl, 0uLL);
 }
+
+uint64_t switchblade_mac_ax_paste_back_secret(uint64_t h, const uint8_t *b, uint64_t l) {
+    if (h == 0uLL || gui2_linux_shell_is_headless(h)) return 0;
+    PasteTool tool = pick_paste_tool();
+    if (tool == PASTE_TOOL_NONE || !switchblade_mac_clipboard_set_secret(b, l)) return 0;
+    return spawn_delayed_ctrl_v(h, tool, 0uLL);
+}

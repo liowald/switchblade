@@ -9,7 +9,7 @@
 //   tagged SWITCHBLADE_SYNTH_EVENT_TAG so no tap takes them twice;
 // - it never logs which keys were typed;
 // - Hyperkey rides the same tap: while its F18 is held the tap adds ⌃⌥⌘ (⇧) to each event's flags
-//   before anything else sees it, and a quick press posts Escape or flips Caps Lock. Installing the
+//   before anything else sees it, and a quick press posts Escape, flips Caps Lock, or toggles Switchblade. Installing the
 //   tap publishes a heartbeat; the HID worker verifies the keyboard mapping before arming F18.
 #if !__has_feature(objc_arc)
 #error "libs/switchblade_host/mac requires -fobjc-arc"
@@ -139,7 +139,21 @@ static void sk_finish_batch(SkBatch batch, bool repost) {
     });
 }
 
+static void sk_post_summon(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!atomic_load(&g_sk_trusted) || !switchblade_session_on_console() ||
+            atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
+        SwitchbladeDesktop *d = desktop_current();
+        uint64_t host = (d && !d->headless) ? d->host : 0uLL;
+        if (host) (void)blood_ui_post_event(host, SWITCHBLADE_EV_HOTKEY, 0u, 1, 0);
+    });
+}
+
 static void sk_request_quick(SkQuick quick) {
+    if (quick == SK_QUICK_SUMMON) {
+        sk_post_summon();
+        return;
+    }
     dispatch_async(g_sk_output, ^{
         if (!atomic_load(&g_sk_trusted) || !switchblade_session_on_console() ||
             atomic_load(&g_sk_shutdown) || IsSecureEventInputEnabled()) return;
@@ -519,7 +533,7 @@ void switchblade_summon_keys_request_hyper(bool on) {
 bool switchblade_summon_keys_set_hyper(bool on, bool shift, uint32_t quick) {
     on = on && atomic_load(&g_sk_live) && switchblade_session_on_console() && !atomic_load(&g_sk_shutdown);
     pthread_mutex_lock(&g_sk_mu);
-    sk_set_hyper(&g_sk, on, shift, quick <= (uint32_t)SK_QUICK_CAPS_LOCK ? (SkQuick)quick : SK_QUICK_NONE);
+    sk_set_hyper(&g_sk, on, shift, quick <= (uint32_t)SK_QUICK_SUMMON ? (SkQuick)quick : SK_QUICK_NONE);
     pthread_mutex_unlock(&g_sk_mu);
     return on;
 }

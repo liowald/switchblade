@@ -22,7 +22,7 @@ priv fn app_handle_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: 
             st.overlay.actions.selected = std.num.clamp(st.overlay.actions.selected, first, first + POP_MAX_ROWS - 1)
         }
     } else if st.visible && !st.overlay.actions.open && st.overlay.card is PanelCard.None {
-        if app_currency_page_scroll(mut st, dy) {
+        if app_settings_page_scroll(mut st, mut vs, dy, now_ns) {
             ()
         } else if st.mode is ViewMode.Translate {
             app_tr_scroll(mut st, vs.ptr_in && vs.ptr_x >= TR_MID, dy)

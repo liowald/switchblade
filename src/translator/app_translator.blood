@@ -18,6 +18,7 @@ priv fn app_tr_sync(mut st: LauncherState, host: HostHandle, now_ns: u64) needs 
     if st.live.translator.source == st.query { return () }
     st.live.translator.source = st.query.clone()
     st.live.translator.awaiting_submit = false
+    st.live.translator.awaiting_context = false
     let scroll = st.live.translator.left.scroll
     if !st.live.translator.left.matches(st.query) {
         st.live.translator.left = tr_layout(st.query)
@@ -109,24 +110,9 @@ priv fn app_tr_reset_output(mut st: LauncherState, host: HostHandle) needs { Htt
     st.dirty = true
 }
 
-/// Entering Translate: load the selection, else the clipboard, as the source (demo runs use a
-/// made-up sentence). Live runs stage the source without sending it until the user presses Return
-/// or edits, so opening Translate never forwards selected or copied text automatically.
-priv fn app_tr_on_enter(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    let sel = st.input.context_sel.clone()
-    let src = if !st.is_live() {
-        tr_demo_source()
-    } else if std.text.trim(sel).len() > 0 {
-        sel
-    } else {
-        app_read_clipboard_context(st, host)
-    }
+/// Stage `src` as the live Translate source without sending it, keeping a matching cached result.
+priv fn app_tr_stage_source(mut st: LauncherState, host: HostHandle, src: str, now_ns: u64) needs { AppServices } {
     app_tr_show_source(mut st, src)
-    if !st.is_live() {
-        st.live.translator.awaiting_submit = false
-        app_tr_translate(mut st, host, now_ns, false)
-        return ()
-    }
     let text = tr_request_text(st.query)
     let same_ready = text.len() > 0 && st.live.translator.status == TrStatus.Ready && st.live.translator.result_key == tr_request_key(st.live.translator.src_lang, st.live.translator.dst_lang, text)
     if same_ready {
@@ -145,11 +131,97 @@ priv fn app_tr_on_enter(mut st: LauncherState, host: HostHandle, now_ns: u64) ne
     }
 }
 
+/// Open Translate from a direct hotkey: on live macOS, capture the frontmost app's Accessibility
+/// selection while the panel is hidden (matching AI Commands) so apps that drop AX focus once the
+/// nonactivating panel becomes key still report their selection.
+priv fn app_tr_launch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.live.translator.pending_open_seq = 0
+    let needs_capture = st.is_live() && st.platform.is_macos() &&
+        (!st.visible || std.text.trim(st.input.context_sel).len() == 0)
+    if needs_capture {
+        let seq = host_ai_capture_selection(host)
+        if seq > 0 {
+            st.live.ai.awaiting = .None
+            app_tr_await_open(mut st, host, seq)
+            return ()
+        }
+    }
+    if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
+    app_enter_mode(mut st, mut vs, host, ViewMode.Translate)
+}
+
+/// Reserve the source before yielding key, matching `app_ai_await_selection`.
+/// `app_hide` clears pending captures, so install `pending_open_seq` afterwards.
+priv fn app_tr_await_open(mut st: LauncherState, host: HostHandle, seq: u64) needs { AppServices, std.sys.Clock } {
+    if seq == 0 { return () }
+    if st.platform.is_macos() && st.visible {
+        st.panel.reset_to_root_on_show = true
+        app_hide(mut st, host)
+    }
+    st.live.translator.pending_open_seq = seq
+}
+
+/// Finish a deferred Translate open once its explicit Accessibility capture completes.
+/// Unlike AI Commands, Translate still opens when nothing is selected (falling back to the
+/// clipboard or an empty editor) and never auto-sends.
+priv fn app_tr_on_pending_open(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ctx: ContextAttachment, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let seq = st.live.translator.pending_open_seq
+    if seq == 0 { return () }
+    if ctx.capture_seq < seq && ctx.capture_seq != 0 { return () }
+    if ctx.capture_seq == seq && ctx.status is AxStatus.Pending { return () }
+    st.live.translator.pending_open_seq = 0
+    if ctx.capture_seq > seq { return () }
+    let sel = if ctx.capture_seq == seq && (ctx.status is AxStatus.Ready) && !ctx.from_clipboard && std.text.trim(ctx.selected_text).len() > 0 {
+        ctx.selected_text.clone()
+    } else {
+        ""
+    }
+    if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
+    st.input.context_sel = sel
+    app_enter_mode(mut st, mut vs, host, ViewMode.Translate)
+    app_clear_root_back(mut st)
+    // The explicit pre-show capture already settled; ignore the post-show passive read.
+    st.live.translator.awaiting_context = false
+}
+
+/// Entering Translate: load the selection, else the clipboard, as the source (demo runs use a
+/// made-up sentence). Live runs stage the source without sending it until the user presses Return
+/// or edits, so opening Translate never forwards selected or copied text automatically.
+priv fn app_tr_on_enter(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.live.translator.pending_open_seq = 0
+    let sel = st.input.context_sel.clone()
+    let has_sel = std.text.trim(sel).len() > 0
+    if !st.is_live() {
+        app_tr_show_source(mut st, tr_demo_source())
+        st.live.translator.awaiting_submit = false
+        st.live.translator.awaiting_context = false
+        app_tr_translate(mut st, host, now_ns, false)
+        return ()
+    }
+    let src = if has_sel { sel } else { app_read_clipboard_context(st, host) }
+    st.live.translator.awaiting_context = !has_sel
+    app_tr_stage_source(mut st, host, src, now_ns)
+}
+
+/// Adopt the summon's async Accessibility selection when Translate opened before `ContextReady`
+/// arrived (such as from a custom hotkey), unless the user already edited, composed, or submitted.
+priv fn app_tr_on_context(mut st: LauncherState, host: HostHandle, ctx: ContextAttachment, now_ns: u64) needs { AppServices } {
+    if !st.is_live() || !(st.mode is ViewMode.Translate) || !st.live.translator.awaiting_context { return () }
+    if ctx.status is AxStatus.Pending { return () }
+    st.live.translator.awaiting_context = false
+    if st.live.translator.marked.len() > 0 || st.query != st.live.translator.source { return () }
+    if !(ctx.status is AxStatus.Ready) || ctx.from_clipboard || std.text.trim(ctx.selected_text).len() == 0 { return () }
+    app_tr_stage_source(mut st, host, ctx.selected_text, now_ns)
+    app_tr_refresh_actions(mut st)
+    st.dirty = true
+}
+
 /// Translate what the editor shows into the target language. An unchanged source with unchanged
 /// languages keeps its translation; demo runs answer from made-up translations.
 priv fn app_tr_translate(mut st: LauncherState, host: HostHandle, now_ns: u64, automatic: bool) needs { AppServices, std.sys.Clock } {
     if st.live.translator.marked.len() > 0 { return () }
     st.live.translator.awaiting_submit = false
+    st.live.translator.awaiting_context = false
     st.live.translator.due_ns = 0
     let text = tr_request_text(st.query)
     if text.len() == 0 {

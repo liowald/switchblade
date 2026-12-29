@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "shell_linux_internal.h"
+#include "shell_linux_hotkeys_portal.h"
 #include "../../ui/ui_host_table.h"
 #include <fcntl.h>
 #include <math.h>
@@ -68,6 +69,11 @@ void sb_sh_push_ev(LinuxShell *s, HostEvent ev) {
 bool gui2_linux_shell_is_headless(uint64_t host) {
     BORROW_SHELL(s, host);
     return !s || s->headless;
+}
+
+bool gui2_linux_shell_is_visible(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return s && !s->headless && s->visible;
 }
 
 // Per-path (or whole-atlas) icon eviction, called from the watcher drains on the main thread so
@@ -417,7 +423,7 @@ uint64_t blood_ui_present_frame(
     const ImageInst *images, uint64_t image_count, const ClipRect *clips, uint64_t clip_count,
     uint64_t flags, uint64_t sidebar_w_milli
 ) {
-    (void)tris; (void)tri_count; (void)images; (void)image_count; (void)sidebar_w_milli;
+    (void)tris; (void)tri_count; (void)sidebar_w_milli;
     BORROW_SHELL(s, host);
     if (!s || !s->gpu) return 0;
     s->animating = (flags & 1u) != 0u;
@@ -427,7 +433,7 @@ uint64_t blood_ui_present_frame(
         icons, (uint32_t)icon_count,
         runs, (uint32_t)run_count,
         text_bytes, text_len,
-        strokes, stroke_count, clips, clip_count,
+        strokes, stroke_count, images, image_count, clips, clip_count,
         s->png_path[0] != '\0'
     );
     sb_sh_display_flush_present(s);
@@ -458,9 +464,16 @@ uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64
     (void)host; (void)face; (void)spec; (void)spec_len; (void)weight; return 0;
 }
 uint64_t blood_ui_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
-    (void)host; (void)image; (void)rgba; (void)rgba_len; (void)w; (void)h; return 0;
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX) return 0;
+    return gui2_linux_gpu_upload_image(s->gpu, (uint32_t)image, rgba, rgba_len, (uint32_t)w, (uint32_t)h);
 }
-uint64_t blood_ui_image_release(uint64_t host, uint64_t image) { (void)host; (void)image; return 0; }
+uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || image == 0 || image > UINT32_MAX) return 0;
+    gui2_linux_gpu_release_image(s->gpu, (uint32_t)image);
+    return 1;
+}
 uint64_t blood_ui_upload_external_pixels(uint64_t host, uint64_t slot, const uint8_t *pixels, uint64_t pixels_len, uint64_t w, uint64_t h, uint64_t row_bytes, uint64_t order) {
     (void)host; (void)slot; (void)pixels; (void)pixels_len; (void)w; (void)h; (void)row_bytes; (void)order; return 0;
 }
@@ -629,15 +642,105 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host) { (void)host; return 0; }
 uint64_t switchblade_mac_start_drag(uint64_t host) { (void)host; return 0; }
 uint64_t switchblade_mac_headless_step(uint64_t host) { (void)host; return 0; }
-uint64_t switchblade_mac_sync_frame(uint64_t host) { (void)host; return 0; }
+uint64_t switchblade_mac_sync_frame(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu) return 0;
+    gui2_linux_gpu_thumbs_sync(s->gpu);
+    return 1;
+}
 uint64_t switchblade_mac_resolve_thumb(uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len, uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli) {
-    (void)host; (void)kind; (void)spec; (void)spec_len; (void)w_pt_milli; (void)h_pt_milli; (void)radius_milli; return 0;
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu) return 0;
+    return gui2_linux_gpu_resolve_thumb(s->gpu, host, kind, spec, spec_len, w_pt_milli, h_pt_milli, radius_milli, s->scale);
 }
 uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_t path_len) {
-    (void)host; (void)path; (void)path_len; return 0;
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu) return 0;
+    return gui2_linux_gpu_evict_thumb(s->gpu, path, path_len);
+}
+
+static void on_portal_hotkey(void *ctx, uint32_t id) {
+    LinuxShell *s = (LinuxShell *)ctx;
+    if (!s || id == 0u) return;
+    push_ev(s, (HostEvent){ .kind = GUI2_EV_HOTKEY, .a = (int32_t)id, .t_ns = sb_sh_mono_ns() });
+    sb_sh_wake(s);
+}
+
+static SbHotkeyMgr *ensure_hotkey_mgr(LinuxShell *s) {
+    if (!s->hk) {
+        s->hk = (SbHotkeyMgr *)calloc(1, sizeof(SbHotkeyMgr));
+        if (s->hk) s->hk->recording = s->hk_recording;
+    }
+    return s->hk;
+}
+
+static void shutdown_hotkeys(LinuxShell *s) {
+    if (!s || !s->hk) return;
+    if (s->hk->portal) {
+        sb_hk_portal_destroy(s->hk->portal);
+        s->hk->portal = NULL;
+    }
+    if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_root) {
+        SbHkXcbCtx ctx = { .conn = s->xcb_conn, .root = s->xcb_root };
+        SbHkX11Ops ops = sb_hk_xcb_ops(&ctx);
+        sb_hk_x11_ungrab_all(s->hk, &ops);
+    }
+    free(s->hk);
+    s->hk = NULL;
+}
+
+uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+    BORROW_SHELL(s, host);
+    if (!s || s->headless) return 0uLL;
+    SbHotkeyMgr *mgr = ensure_hotkey_mgr(s);
+    if (!mgr) return 0uLL;
+    if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_root && s->xkb_map) {
+        SbHkXcbCtx ctx = { .conn = s->xcb_conn, .root = s->xcb_root };
+        SbHkX11Ops ops = sb_hk_xcb_ops(&ctx);
+        return sb_hk_x11_register(mgr, &ops, s->xkb_map, id, key_code, mods) ? 1uLL : 0uLL;
+    }
+    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
+        return sb_hk_portal_register(mgr, NULL, on_portal_hotkey, s, id, key_code, mods) ? 1uLL : 0uLL;
+    }
+    return 0uLL;
+}
+
+uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->hk) return 0uLL;
+    if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_root) {
+        SbHkXcbCtx ctx = { .conn = s->xcb_conn, .root = s->xcb_root };
+        SbHkX11Ops ops = sb_hk_xcb_ops(&ctx);
+        return sb_hk_x11_unregister(s->hk, &ops, id) ? 1uLL : 0uLL;
+    }
+    if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
+        return sb_hk_portal_unregister(s->hk, id) ? 1uLL : 0uLL;
+    }
+    return 0uLL;
+}
+
+uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled) {
+    BORROW_SHELL(s, host);
+    if (!s || s->headless) return 0uLL;
+    bool rec = enabled != 0uLL;
+    s->hk_recording = rec;
+    if (s->hk) {
+        if (s->kind == GUI2_LINUX_SURFACE_XCB && s->xcb_conn && s->xcb_root) {
+            SbHkXcbCtx ctx = { .conn = s->xcb_conn, .root = s->xcb_root };
+            SbHkX11Ops ops = sb_hk_xcb_ops(&ctx);
+            sb_hk_x11_set_recording(s->hk, &ops, s->xkb_map, rec);
+        } else if (s->kind == GUI2_LINUX_SURFACE_WAYLAND) {
+            sb_hk_portal_set_recording(s->hk, rec);
+        } else {
+            s->hk->recording = rec;
+        }
+    }
+    return 1uLL;
 }
 
 static void destroy_shell(LinuxShell *s) {
+    // Join the portal thread and release X11 grabs before closing wake_w, display, or inbox_mu.
+    shutdown_hotkeys(s);
     if (s->daemon_fd >= 0) {
         close(s->daemon_fd);
         if (s->sock_path[0]) unlink(s->sock_path);

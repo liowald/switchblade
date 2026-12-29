@@ -19,6 +19,7 @@ pub service Clipboard {
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str>
     fn source(host: HostHandle) -> (str, str)
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64
+    fn start_paste_secret(host: HostHandle, text: str) -> u64
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64
     fn start_paste_image(host: HostHandle, path: str) -> u64
 }
@@ -139,6 +140,12 @@ pub layer Clipboard.Live: Clipboard needs { switchblade_host.DesktopHost } {
         switchblade_host.DesktopHost.ax_paste_back(host.raw, b.view_of(), cursor_back)
     }
 
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 {
+        if host.raw == 0 || text.len() == 0 { return 0 }
+        let b = std.bytes.of_str(text)
+        switchblade_host.DesktopHost.ax_paste_back_secret(host.raw, b.view_of())
+    }
+
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 {
         if host.raw == 0 || text.len() == 0 { return 0 }
         let tb = std.bytes.of_str(text)
@@ -170,6 +177,7 @@ pub layer Clipboard.Demo: Clipboard {
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
 }

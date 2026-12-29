@@ -134,6 +134,7 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
 // that timer. Don't change unrelated apps or disable another AX client's request.
 static bool ax_warm_web_app(AXUIElementRef app, NSRunningApplication *target) {
     CFStringRef attr = ax_activation_attribute(target.bundleIdentifier);
+    if (!attr) attr = ax_activation_attribute_for_app(target.bundleIdentifier, ax_is_electron_app_url(target.bundleURL));
     if (!attr) return false;
     static NSMapTable<NSRunningApplication *, NSNumber *> *requested;
     if (!requested) requested = [NSMapTable strongToStrongObjectsMapTable];
@@ -212,7 +213,7 @@ static AxResult ax_sample(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, SBAXSe
         *value = CFBridgingRelease(ref);
         return err;
     };
-    AxResult result = ax_capture_selection(read, app, prior, SWITCHBLADE_AX_SEL_CAP, ^bool{
+    AxResult result = ax_capture_selection(read, ax_live_settable(pid, deadline, 0.08f), app, prior, SWITCHBLADE_AX_SEL_CAP, ^bool{
         return ax_validate_target(d, pid, seq) == AxReady && ax_warm_web_app((__bridge AXUIElementRef)app, target);
     }, ^bool(unsigned ms) {
         if (NSProcessInfo.processInfo.systemUptime + ms / 1000.0 > deadline) return false;
@@ -289,7 +290,7 @@ bool ax_selection_matches(SwitchbladeDesktop *d, pid_t pid, uint64_t seq) {
         (__bridge SBAXSelection *)d->ax.selection : nil;
     pthread_mutex_unlock(&d->ax_mu);
     SBAXSelection *current = nil;
-    if (!original) return false;
+    if (!ax_can_replace_selection(original)) return false;
     AxProbe probe = {0};
     AxResult result = ax_sample(d, pid, seq, original, &probe, &current);
     ax_report("paste", probe.stage, result);

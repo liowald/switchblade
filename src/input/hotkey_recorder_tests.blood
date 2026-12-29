@@ -390,7 +390,7 @@ test "inactive Hyper displays ordinary modifiers, summon is protected and stale 
             let vs = LauncherViewState.new()
             let st = rec_launcher()
             st.platform = Platform.MacOS
-            st.panel.active_hotkey_is_cmd = false
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
             OverrideStore.set_hotkey(mut st.overrides, "cmd:clipboard", 1, MOD_ALT, "⌥S")
             OverrideStore.set_hotkey(mut st.overrides, "cmd:windows", 9, MOD_HYPER, "✦V")
             OverrideStore.set_hotkey(mut st.overrides, "cmd:emoji", 49, MOD_ALT, "⌥Space")

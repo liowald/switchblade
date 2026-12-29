@@ -41,7 +41,7 @@ priv fn hotkey_list_rows(st: LauncherState) -> Vec<HotkeyListRow> {
             off: !app_hotkey_enabled(st, hk.key),
         })
     }
-    let summon = summon_user_hotkey(st.panel.active_hotkey_is_cmd)
+    let summon = if st.platform.is_linux() || !st.panel.active_hotkey_registered { UserHotkey { key: "", mac_keycode: 65535, mods: 0, label: "" } } else { summon_user_hotkey(st.panel.active_summon_hotkey) }
     for i: u64 in 0..out.len() {
         out[i].conflict = hotkey_conflict_label(st.overrides.hotkeys, titles, i, summon)
     }
@@ -56,13 +56,12 @@ priv fn settings_summon_conflict(st: LauncherState) -> str {
         let (title, _, _) = hotkey_row_label(st, hk.key)
         titles.push(title)
     }
-    summon_conflict_label(st.overrides.hotkeys, titles, summon_user_hotkey(st.panel.active_hotkey_is_cmd))
+    summon_conflict_label(st.overrides.hotkeys, titles, summon_user_hotkey(st.panel.active_summon_hotkey))
 }
 
 /// Filter across sections just like the fixed settings. Resolve conflicts before filtering
 /// so a hidden peer still owns its chord. Never include a bundle path in the search text.
 priv fn settings_hotkey_rows(st: LauncherState) -> Vec<HotkeyListRow> {
-    if st.platform.is_linux() { return [] }
     if settings_query_is_blank(st.query) {
         return if st.panel.settings.tab == SettingsSection.Hotkeys { hotkey_list_rows(st) } else { [] }
     }
@@ -126,11 +125,15 @@ priv fn app_settings_hotkey_remove(mut st: LauncherState, mut vs: LauncherViewSt
     app_clear_hotkey(mut st, mut vs, host, row.key, row.title, now_ns)
 }
 
-/// ⌘⌫ on a custom hotkey row removes it; false (untouched) for any other key or row, or while a
-/// sub-view shows.
+/// ⌘⌫ on a custom hotkey row removes it, and on Summon Hotkey resets an explicit override to default.
 priv fn app_settings_hotkeys_key(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, key: u32, m: KeyMods, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if !(st.mode is ViewMode.Settings) || settings_has_page(st) { return false }
-    if !(key == KEY_BACKSPACE && m.only_cmd()) || settings_selected_hotkey(st) is .None { return false }
+    if !(key == KEY_BACKSPACE && m.only_cmd()) { return false }
+    if settings_selected_row(st) is .Some(SettingRow.SummonHotkey) && !(st.overrides.summon_hotkey is SummonHotkey.Auto) {
+        app_set_summon_hotkey(mut st, host, SummonHotkey.Auto, now_ns)
+        return true
+    }
+    if settings_selected_hotkey(st) is .None { return false }
     app_settings_hotkey_remove(mut st, mut vs, host, now_ns)
     true
 }
@@ -143,9 +146,23 @@ priv fn app_settings_hotkey_click(mut st: LauncherState, mut vs: LauncherViewSta
 }
 
 priv fn build_settings_actions(st: LauncherState) -> Vec<RowAction> {
+    if !settings_has_page(st) && !st.platform.is_linux() && settings_selected_row(st) is .Some(SettingRow.SummonHotkey) {
+        return build_summon_hotkey_actions(st)
+    }
     let out: Vec<RowAction> = []
     push_list_bindings(mut out, st, selected_bindings(st))
     out
+}
+
+priv fn app_exec_settings_action(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, act: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    match act {
+        RowActionKind.SummonRecord => app_open_summon_hotkey_recorder(mut st, host)
+        RowActionKind.SummonCmdSpace => app_set_summon_hotkey(mut st, host, SummonHotkey.CmdSpace, now_ns)
+        RowActionKind.SummonOptSpace => app_set_summon_hotkey(mut st, host, SummonHotkey.OptSpace, now_ns)
+        RowActionKind.SummonCtrlSpace => app_set_summon_hotkey(mut st, host, SummonHotkey.CtrlSpace, now_ns)
+        RowActionKind.SummonReset => app_set_summon_hotkey(mut st, host, SummonHotkey.Auto, now_ns)
+        _ => app_exec_list_binding_action(mut st, mut vs, host, act, now_ns)
+    }
 }
 
 /// Select the custom hotkey row for `key` on the Hotkeys tab and scroll it into view.
@@ -182,7 +199,7 @@ priv fn app_settings_hotkeys_proof(mut st: LauncherState, host: HostHandle, name
         st.overrides.hotkeys = []
         app_settings_select_hotkey(mut st, "")
     } else if name == "hotkeys-conflict" {
-        let summon = summon_user_hotkey(st.panel.active_hotkey_is_cmd)
+        let summon = summon_user_hotkey(st.panel.active_summon_hotkey)
         st.overrides.hotkeys.push(UserHotkey { key: "cmd:emoji", mac_keycode: summon.mac_keycode, mods: summon.mods, label: summon.label.clone() })
         st.overrides.hotkeys.push(UserHotkey { key: "cmd:windows", mac_keycode: 9, mods: MOD_CMD | MOD_SHIFT, label: "⌘⇧V" })
         app_settings_select_hotkey(mut st, "cmd:emoji")
@@ -194,32 +211,4 @@ priv fn app_settings_hotkeys_proof(mut st: LauncherState, host: HostHandle, name
     } else if name == "hotkeys-change" {
         let _ = app_settings_hotkey_activate(mut st, host)
     }
-}
-
-priv fn windows_summon_label(ctrl: bool) -> str {
-    if ctrl { "Ctrl+Space" } else { "Alt+Space" }
-}
-
-/// The native window replaces a registration by id; restore the old chord on failure.
-priv fn app_toggle_windows_summon(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
-    let ctrl = !st.panel.active_hotkey_is_cmd
-    let next = if ctrl { MOD_CMD } else { MOD_ALT }
-    let chord = windows_summon_label(ctrl)
-    if OverrideStore.find_hotkey_key(st.overrides, KEYCODE_SPACE.to_u32(), next) is .Some(key) {
-        let (title, _, _) = hotkey_row_label(st, key)
-        app_set_toast(mut st, "$chord is already assigned to $title", now_ns)
-        return ()
-    }
-    if !host_register_summon_hotkey(host, KEYCODE_SPACE, next) {
-        let prev = if ctrl { MOD_ALT } else { MOD_CMD }
-        let restored = host_register_summon_hotkey(host, KEYCODE_SPACE, prev)
-        st.panel.active_hotkey_registered = restored
-        app_set_toast(mut st, if restored { "$chord is already in use" } else { "No summon shortcut available" }, now_ns)
-        return ()
-    }
-    st.panel.active_hotkey_is_cmd = ctrl
-    st.panel.active_hotkey_registered = true
-    st.overrides.summon_hotkey = if ctrl { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
-    save_override_store(st.home, st.overrides)
-    app_set_toast(mut st, "Summon hotkey set to $chord", now_ns)
 }

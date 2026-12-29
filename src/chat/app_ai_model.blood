@@ -20,7 +20,9 @@ pub struct AiModelEditor {
     pub note: str = ""
     pub overflow: bool = false
     pub sel: u64 = 0
+    pub scroll: f32 = 0.0
     pub browsing: bool = false
+    pub filtered: bool = false
     pub has_catalog: bool = false
     pub default_label: str = ""
     pub items: Vec<OcModelChoice> = []
@@ -58,6 +60,7 @@ priv fn ai_model_editor_with_status(model: str, status: OcServerStatus) -> AiMod
         draft: model.clone(),
         cursor: model.len(),
         sel,
+        scroll: slot_list_reveal(settings_model_viewport(items.len()), 0.0, sel),
         has_catalog: has_cat,
         default_label,
         items,
@@ -90,12 +93,31 @@ priv fn app_refresh_ai_model_catalog(mut st: LauncherState) {
     if st.panel.settings.page is SettingsPage.AiModel { editor } {
         let ed = editor.clone()
         let status = st.live.http.oc.status.clone()
-        let q = if ed.draft == ed.saved && !ed.browsing { "" } else { ed.draft.clone() }
+        let unfiltered = !ed.filtered && ed.draft == ed.saved
+        let q = if unfiltered { "" } else { ed.draft.clone() }
+        let prev_ref: Option<str> = if ed.sel < ed.items.len() {
+            .Some(ed.items[ed.sel].ref_str.clone())
+        } else {
+            .None
+        }
         ed.has_catalog = status.models.len() > 0 || status.default_model.len() > 0
         ed.default_label = if status.default_model_name.len() > 0 { status.default_model_name.clone() } else { status.default_model.clone() }
         if ed.has_catalog {
             ed.items = oc_build_model_choices(status, q)
-            if ed.sel >= ed.items.len() { ed.sel = 0 }
+            if prev_ref is .Some(want) {
+                ed.sel = for i in 0..ed.items.len() {
+                    if ed.items[i].ref_str == want { break i }
+                } else {
+                    if ed.sel < ed.items.len() { ed.sel } else { 0 }
+                }
+            } else if unfiltered && ed.saved.len() > 0 {
+                ed.sel = for i in 0..ed.items.len() {
+                    if ed.items[i].ref_str == ed.saved { break i }
+                } else { 0 }
+            } else if ed.sel >= ed.items.len() {
+                ed.sel = 0
+            }
+            ed.scroll = settings_model_viewport(ed.items.len()).clamp(ed.scroll)
         }
         app_set_ai_model_editor(mut st, ed)
     }
@@ -128,7 +150,9 @@ priv fn app_ai_model_insert(mut st: LauncherState, move ed: AiModelEditor, text:
         ed.anchor = anchor
         ed.note = ""
         ed.sel = 0
+        ed.scroll = 0.0
         ed.browsing = false
+        ed.filtered = true
         ai_model_refilter(mut ed, st.live.http.oc.status)
     }
     app_set_ai_model_editor(mut st, ed)
@@ -158,6 +182,7 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
         } else {
             ed.sel = if ed.sel > 0 { ed.sel - 1 } else { ed.items.len() - 1 }
         }
+        ed.scroll = slot_list_reveal(settings_model_viewport(ed.items.len()), ed.scroll, ed.sel)
         ed.browsing = true
         app_set_ai_model_editor(mut st, ed)
         return ()
@@ -215,6 +240,11 @@ priv fn app_ai_model_key(mut st: LauncherState, host: HostHandle, move ed: AiMod
 }
 
 @budget(max_heap_allocs: 0)
+priv fn settings_model_viewport(count: u64) -> ListViewport {
+    slot_list_viewport(SETTINGS_MODEL_ROW_TOP, SETTINGS_MODEL_ROW_PITCH, OC_MODEL_PICKER_ROWS, count)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn settings_model_row_rect(vi: u64) -> ui.Rect {
     ui.Rect { x: SETTINGS_PAGE_X, y: SETTINGS_MODEL_ROW_TOP + vi.to_f32() * SETTINGS_MODEL_ROW_PITCH, w: SETTINGS_PAGE_W, h: SETTINGS_MODEL_ROW_H }
 }
@@ -245,7 +275,7 @@ priv fn app_ai_model_click(mut st: LauncherState, move ed: AiModelEditor, px: f3
         return ()
     }
     if ed.has_catalog && ed.items.len() > 0 {
-        let (start, shown) = oc_picker_window(ed.items.len(), ed.sel, OC_MODEL_PICKER_ROWS)
+        let (start, shown) = slot_list_window(settings_model_viewport(ed.items.len()), ed.scroll)
         for vi in 0..shown {
             if hit_test_rect(settings_model_row_rect(vi), 0.0, px, py) {
                 let picked = ed.items[start + vi].ref_str.clone()
@@ -505,8 +535,9 @@ priv fn view_emit_model_choice_row(
             IconTint.Role { ink: Ink.AccentSoft, state: State.Rest },
         )
     }
+    // Keep text boxes <= size * 2.2 so macOS and Windows stay on the centered single-line path.
     view_ink_text(
-        mut vs, ui.Rect { x: title_x, y: r.y, w: title_w, h: r.h },
+        mut vs, ui.Rect { x: title_x, y: r.y + (r.h - 20.0) * 0.5, w: title_w, h: 20.0 },
         clip, view_fit_text(c.title, title_w, TYPE_LABEL, 0),
         TYPE_LABEL, 0, flags,
         if is_sel { Ink.Title } else { Ink.Text },
@@ -515,7 +546,7 @@ priv fn view_emit_model_choice_row(
     if c.subtitle.len() > 0 {
         let sx = r.x + r.w - right_pad - sub_w
         view_ink_text(
-            mut vs, ui.Rect { x: sx, y: r.y, w: sub_w, h: r.h },
+            mut vs, ui.Rect { x: sx, y: r.y + (r.h - 16.0) * 0.5, w: sub_w, h: 16.0 },
             clip, view_fit_text(c.subtitle, sub_w, TYPE_MICRO, 0),
             TYPE_MICRO, 0, flags | 2, Ink.Faint, State.Rest,
         )

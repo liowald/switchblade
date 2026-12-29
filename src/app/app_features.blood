@@ -87,6 +87,10 @@ priv fn app_timers_commit(mut st: LauncherState, host: HostHandle, now_s: i64) n
 priv fn app_start_timer_spec(mut st: LauncherState, host: HostHandle, spec: TimerSpec, now_s: i64, now_ns: u64) needs { AppServices } {
     app_timers_ensure_notify_auth(mut st, host)
     let _ = TimersState.start(mut st.live.timers, spec.secs, spec.label, now_s)
+    if st.mode is ViewMode.Timers {
+        st.selected = st.live.timers.selected
+        st.scroll_y = timers_reveal_scroll(st.scroll_y, st.live.timers.items.len(), st.live.timers.selected)
+    }
     app_timers_commit(mut st, host, now_s)
     let dur = timer_format_duration(spec.secs)
     let msg = if spec.label.len() > 0 { "Started $dur timer · ${spec.label}" } else { "Started $dur timer" }
@@ -194,6 +198,8 @@ priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32,
                     app_set_query_plain(mut st, "")
                     app_sync_query_metrics(mut st, host)
                 }
+                st.selected = st.live.timers.selected
+                st.scroll_y = timers_reveal_scroll(st.scroll_y, st.live.timers.items.len(), st.live.timers.selected)
                 app_timers_commit(mut st, host, now_s)
                 if msg.len() > 0 { app_set_toast(mut st, msg, now_ns) }
             }
@@ -216,18 +222,7 @@ priv fn app_timers_handle_key(mut st: LauncherState, host: HostHandle, key: u32,
         }
         if st.live.timers.selected < n_items { st.live.timers.last_timer = st.live.timers.selected }
         st.selected = st.live.timers.selected
-        let max_s = timers_max_scroll(n_items)
-        if st.live.timers.selected < n_items && max_s > 0.0 {
-            let rtop: f32 = st.live.timers.selected.to_f32() * TIMERS_ROW_H
-            let rbot: f32 = rtop + TIMERS_ROW_H
-            if rtop < st.scroll_y {
-                st.scroll_y = rtop
-            } else if rbot > st.scroll_y + TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD {
-                st.scroll_y = std.num.min(rbot - (TIMERS_LIST_VISIBLE_H - SCROLL_CRISP_PAD), max_s)
-            }
-        } else if key == KEY_DOWN && st.live.timers.selected == 0 {
-            st.scroll_y = 0.0
-        }
+        st.scroll_y = timers_reveal_scroll(st.scroll_y, n_items, st.live.timers.selected)
         st.dirty = true
     }
 }

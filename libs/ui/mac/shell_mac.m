@@ -1157,6 +1157,17 @@ static NSString *plain_string_from_ime(id string) {
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 
+- (void)flagsChanged:(NSEvent *)e {
+    if (self.inputContext && [self.inputContext handleEvent:e]) return;
+    [super flagsChanged:e];
+}
+
+- (void)keyDown:(NSEvent *)e {
+    // Only reached when the poll loop forwards an input-source or otherwise
+    // unhandled key event to AppKit; offer it to the input context without NSBeep.
+    if (self.inputContext) (void)[self.inputContext handleEvent:e];
+}
+
 - (void)mouseDown:(NSEvent *)e {
     {
         BORROW_SHELL(s, self.shellHandle);
@@ -1703,20 +1714,35 @@ static void remove_focus_watch(MacShell *s) {
 @implementation UiWinDelegate
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s) {
-        s->left_drag_owner = 0u;
-        inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
-        post_wakeup_event();
+    NSTextInputContext *ic = nil;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) {
+            s->left_drag_owner = 0u;
+            if (s->is_panel && !s->activating && !s->no_key && s->metal_view) {
+                ic = s->metal_view.inputContext;
+            }
+            inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
+            post_wakeup_event();
+        }
     }
+    if (ic) [ic deactivate];
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
-    BORROW_SHELL(s, self.shellHandle);
-    if (s) {
-        inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
-        post_wakeup_event();
+    NSTextInputContext *ic = nil;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s) {
+            if (s->is_panel && !s->activating && !s->no_key && s->metal_view &&
+                s->window && s->window.firstResponder == s->metal_view) {
+                ic = s->metal_view.inputContext;
+            }
+            inbox_push(s, (HostEvent){ .kind = UI_EV_FOCUS, .t_ns = shell_now_ns(s) });
+            post_wakeup_event();
+        }
     }
+    if (ic) [ic activate];
 }
 - (void)windowWillClose:(NSNotification *)n {
     (void)n;
@@ -2516,6 +2542,13 @@ static uint64_t blood_ui_poll_impl(
                         tl_live_poll.in_appkit_send = true;
                         [NSApp sendEvent:e];
                         tl_live_poll.in_appkit_send = false;
+                    } else if (t == NSEventTypeKeyDown &&
+                        ui_should_forward_key_to_appkit(e.keyCode, translate_mods(e.modifierFlags), dst->shortcut_capture)) {
+                        end_shell_borrow(dst);
+                        dst = NULL;
+                        tl_live_poll.in_appkit_send = true;
+                        [NSApp sendEvent:e];
+                        tl_live_poll.in_appkit_send = false;
                     } else if (t == NSEventTypeKeyDown) {
                         uint32_t mods = translate_mods(e.modifierFlags);
                         int32_t named = named_key_code(e.keyCode);
@@ -2561,17 +2594,29 @@ static uint64_t blood_ui_poll_impl(
                                 }
                             }
                         }
+                        bool handled_key = false;
                         if (!dst || by_menu || by_ime) {
                             // closed during dispatch, or handled by its menu item or NSTextInputClient IME
+                            handled_key = true;
                         } else if (named != 0) {
                             inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = named, .b = hw_kc, .t_ns = ts });
+                            handled_key = true;
                         } else if ((mods & (1u | 4u | 8u)) != 0) {
                             // Cmd, Option, or Ctrl chords name the unshifted base key, lowercase, so
                             // Cmd+Shift+] is ']' and Option+E is 'e' (active IME Option input ran above).
-                            NSString *base = [e charactersByApplyingModifiers:0];
+                            // Keep Command applied so layouts with a Command table (Dvorak - QWERTY Cmd,
+                            // Russian, Greek, Hebrew, Arabic) yield their shortcut key, then fall back
+                            // to the ASCII-capable layout for any remaining non-ASCII or empty Cmd/Ctrl key.
+                            NSString *base = (mods & UI_MOD_CMD) != 0
+                                ? [e charactersByApplyingModifiers:NSEventModifierFlagCommand]
+                                : nil;
+                            if (!base.length) base = [e charactersByApplyingModifiers:0];
                             uint32_t ch = first_scalar(base.length ? base : e.charactersIgnoringModifiers);
-                            if (ch >= 'A' && ch <= 'Z') ch += 32u;
-                            if (ch >= 32u && ch < 0xF700u) inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
+                            ch = ui_resolve_shortcut_scalar_current(ch, mods, e.keyCode);
+                            if (ch >= 32u && ch < 0xF700u) {
+                                inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = (int32_t)ch, .b = hw_kc, .t_ns = ts });
+                                handled_key = true;
+                            }
                         } else {
                             // Typed text: the character with Shift and Option applied; AppKit's private-use
                             // function keys (F1, Home, ...) are not text. Carry hw_kc in .a for shortcut recorders,
@@ -2579,13 +2624,22 @@ static uint64_t blood_ui_poll_impl(
                             uint32_t ch = first_scalar(e.characters);
                             if (ch >= 32u && ch != 127u && (ch < 0xF700u || ch > 0xF8FFu)) {
                                 inbox_push(dst, (HostEvent){ .kind = 8u, .mods = mods, .a = hw_kc, .b = (int32_t)ch, .t_ns = ts });
+                                handled_key = true;
                             } else if ((mods & 4u) != 0) {
                                 uint32_t raw = first_scalar(e.charactersIgnoringModifiers);
                                 if (raw >= 'A' && raw <= 'Z') raw += 32u;
                                 if (raw >= 32u && raw != 127u && raw < 0xF700u) {
                                     inbox_push(dst, (HostEvent){ .kind = 7u, .mods = mods, .a = (int32_t)raw, .b = hw_kc, .t_ns = ts });
+                                    handled_key = true;
                                 }
                             }
+                        }
+                        if (!handled_key && dst) {
+                            end_shell_borrow(dst);
+                            dst = NULL;
+                            tl_live_poll.in_appkit_send = true;
+                            [NSApp sendEvent:e];
+                            tl_live_poll.in_appkit_send = false;
                         }
                     } else if (t == NSEventTypeKeyUp) {
                         bool block_sibling = overlay_active && dst->window
@@ -2601,6 +2655,13 @@ static uint64_t blood_ui_poll_impl(
                     } else if (t == NSEventTypeFlagsChanged) {
                         uint32_t mods = translate_mods(e.modifierFlags);
                         inbox_push(dst, (HostEvent){ .kind = UI_EV_MODS, .mods = mods, .a = 0, .b = 0, .t_ns = ts });
+                        // Forward modifier edges to AppKit so Caps Lock / Fn / Globe input-source
+                        // switching and active input contexts are not swallowed while the panel is key.
+                        end_shell_borrow(dst);
+                        dst = NULL;
+                        tl_live_poll.in_appkit_send = true;
+                        [NSApp sendEvent:e];
+                        tl_live_poll.in_appkit_send = false;
                     } else {
                         end_shell_borrow(dst);
                         dst = NULL;

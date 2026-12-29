@@ -188,6 +188,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.CmdTabSwitcher => view_emit_widget_switch(mut vs, cy, s.cmd_tab_switcher, clip)
         SettingRow.Hyperkey => view_emit_settings_drill(mut vs, cy, s.hyperkey, is_sel, clip)
         SettingRow.WindowGaps => view_emit_settings_value(mut vs, cy, s.window_gaps, is_sel, clip)
+        SettingRow.Applications => view_emit_settings_drill(mut vs, cy, apps_hidden_label(s.hidden_apps_n), is_sel, clip)
         SettingRow.Aliases => view_emit_settings_drill(mut vs, cy, aliases_count_label(s.aliases_n), is_sel, clip)
         SettingRow.FallbackCommands => view_emit_settings_drill(mut vs, cy, s.fallbacks_label, is_sel, clip)
         SettingRow.ImportLauncher => view_emit_settings_drill(mut vs, cy, "", is_sel, clip)
@@ -203,6 +204,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.ClipEnterAction => view_emit_settings_value(mut vs, cy, s.clip_enter_action, is_sel, clip)
         SettingRow.ClipIgnoredApps => view_emit_settings_drill(mut vs, cy, settings_ignored_label(s.clip_ignored_n), is_sel, clip)
         SettingRow.ClipIgnoredPatterns => view_emit_settings_drill(mut vs, cy, settings_ignored_patterns_label(s.clip_ignored_patterns_n), is_sel, clip)
+        SettingRow.ClipIgnoreSecrets => view_emit_widget_switch(mut vs, cy, s.ignore_secrets, clip)
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
         SettingRow.FilesInSearch => view_emit_widget_switch(mut vs, cy, s.files_in_search, clip)
@@ -253,12 +255,12 @@ priv fn settings_enter_label(row: SettingRow) -> str {
         SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => "Next"
         SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
-        SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
+        SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
         SettingRow.DefaultCurrency => "Choose"
         SettingRow.OpenCodeCliHint => "Copy"
         SettingRow.AiCommandsModel => "Edit"
         SettingRow.SummonHotkey => "Change"
-        SettingRow.CmdTabSwitcher | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
+        SettingRow.CmdTabSwitcher | SettingRow.LoginItem | SettingRow.DockIcon | SettingRow.MenuBarIcon | SettingRow.MeetingNotifications | SettingRow.SnippetsAutoExpand | SettingRow.ClipboardHistory | SettingRow.ClipIgnoreSecrets | SettingRow.LinkPreviews | SettingRow.ClipInSearch | SettingRow.FilesInSearch | SettingRow.ScreenShare | SettingRow.GlassKnobs | SettingRow.AutoUpdates | SettingRow.LabsHideRowTypes | SettingRow.LabsInlineGhost | SettingRow.LabsGifMode => "Toggle"
         SettingRow.CheckUpdates => "Check"
         SettingRow.ExtensionsFolder | SettingRow.AppIcon | SettingRow.ImportLauncher | SettingRow.SendFeedback | SettingRow.Widgets | SettingRow.Accessibility | SettingRow.Camera | SettingRow.Calendar | SettingRow.Contacts => "Open"
     }
@@ -286,7 +288,11 @@ priv fn render_settings_view(
         view_text(mut vs, settings_match_count_rect(), full_clip, if cnt == 1 { "1 match" } else { "$cnt matches" }, size: TYPE_MICRO, align: 2, ink: Ink.Faint)
     }
     if cnt == 0 {
-        view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings", message: "Try another word, like Clipboard or Accent" }, full_clip)
+        if !s.filtering && s.tab == SettingsSection.Hotkeys {
+            view_emit_empty_state(mut vs, EmptyState { symbol: "keyboard", headline: "No custom hotkeys", message: "Uses X11 or GlobalShortcuts; otherwise bind switchblade --show.", hint_label: "Add from an item", hint_keys: "⌘K" }, full_clip)
+        } else {
+            view_emit_empty_state(mut vs, EmptyState { symbol: "gearshape", headline: "No matching settings", message: "Try another word, like Clipboard or Accent" }, full_clip)
+        }
     } else {
         let lv = settings_list_viewport(cnt)
         let list_clip = lv.clip(scroll_y, 0.0, PANEL_W)
@@ -320,6 +326,7 @@ priv fn render_settings_view(
             }
         } else { settings_enter_label(sel_row) }
         hints.push(FooterHint { label: enter, keys: ["↵"], primary: true })
+        if sel_row is SettingRow.SummonHotkey { hints.push(footer_actions_hint_for(s.platform)) }
     } else if selected < ext_end {
         hints.push(FooterHint { label: if s.ext_rows[selected - fixed].on { "Turn Off" } else { "Turn On" }, keys: ["↵"], primary: true })
     } else if selected < cnt {

@@ -716,3 +716,41 @@ test "Contacts detail card omits orphaned address labels and shows +N more on ov
         assert false
     }
 }
+test "Contacts rows and detail labels give single-line text boxes room for Windows descenders" {
+    let st = test_launcher(ViewMode.Contacts, true)
+    st.platform = Platform.Windows
+    let emails: Vec<LabeledContactValue> = []
+    for i: u64 in 0..8 {
+        emails.push(LabeledContactValue { label: "work", value: "peggy$i@example.com" })
+    }
+    let rich = ContactEntry {
+        id: "desc",
+        full_name: "Peggy Nguyen",
+        organization: "Typography Guild",
+        birthday: ContactBirthday { year: 1990, month: 5, day: 12 },
+        emails,
+        phones: [LabeledContactValue { label: "mobile", value: "+1 555 0100" }],
+        addresses: [LabeledContactValue { label: "home", value: "10 Spring Way\nQuincy, MA" }],
+    }
+    st.live.contacts = ContactsState { status: ContactsStatus.Ready, items: [rich], filtered: [0] }
+    let vs = LauncherViewState.new()
+    LauncherViewState.settle_motion(mut vs)
+    provide { TextMeasure.Fixed } {
+        render_launcher(mut vs, st, FrameOptions { mode: ViewMode.Contacts, headless: true }, 1000000000, 1000000000)
+        let snap = build_ui_snapshot(st, vs)
+        assert snap.audit_warnings.len() == 0
+    }
+    assert vt_find_run(vs, "Birthday") is .Some
+    for run in vs.buffers.runs {
+        let sz = run.size_milli.to_f32() / 16.0
+        let h = vt_rect(run.rect).h
+        if h <= sz * 2.2 {
+            assert h >= (sz * 1.35).ceil()
+        }
+    }
+    if vt_find_run(vs, "Birthday") is .Some(b) {
+        let sz = b.size_milli.to_f32() / 16.0
+        let h = vt_rect(b.rect).h
+        assert h >= (sz * 1.35).ceil() && h < sz * 2.2
+    }
+}

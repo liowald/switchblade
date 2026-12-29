@@ -21,6 +21,7 @@ pub layer Clipboard.None: Clipboard {
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
 }
@@ -122,7 +123,7 @@ pub layer ClipboardSimStore(): ClipboardSimControl {
         std.sync.Shared.with_mutex<ClipboardSimState, ()>(state, { mut st: ClipboardSimState =>
             if !st.reject_writes && !st.reject_pastes {
                 ticket = st.next_ticket; st.next_ticket = st.next_ticket + 1
-                st.writes.push(ClipboardSimWrite { tag: tag.clone(), value: value.clone(), secret: false })
+                st.writes.push(ClipboardSimWrite { tag: tag.clone(), value: value.clone(), secret: tag == "paste_secret" })
             }
         })
         ticket
@@ -184,6 +185,7 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; if home.len() == 0 { .None } else { ClipboardSimControl.pop_poll_image() } }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ClipboardSimControl.get_source() }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = cursor_back; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste", text) } }
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_secret", text) } }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = rtf; let _ = html; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_rich", text) } }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; if path.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_image", path) } }
 }

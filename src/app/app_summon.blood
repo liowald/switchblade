@@ -13,6 +13,7 @@ priv fn app_summon(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
     let resume = summon_resume_mode(st.mode, st.panel.reset_to_root_on_show, st.panel.last_hidden_ns, std.sys.Clock.now())
     if st.is_live() {
         st.live.ai.awaiting = .None
+        st.live.translator.pending_open_seq = 0
         st.input.context_sel = ""
         if st.platform.is_windows() && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }

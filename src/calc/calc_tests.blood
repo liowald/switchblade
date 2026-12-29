@@ -404,6 +404,16 @@ test "compact percentage subtraction is not mistaken for a YYYY-MM date" {
     assert calc_is_none("2024-11")
     assert calc_is_none("2024-11-25")
     assert calc_is_none("2024-11 - 2024-05")
+    // Fractional digits, digit separators, and base prefixes before YYYY-MM are arithmetic, not dates.
+    assert calc_matches("0.1250-10", "-9.875", "0.1250-10")
+    assert calc_matches("0.1250 - 10", "-9.875", "0.1250 - 10")
+    assert calc_matches("0.125-10", "-9.875", "0.125-10")
+    assert calc_matches("0.1250-13", "-12.875", "0.1250-13")
+    assert calc_matches("0x1000-10", "4086", "0x1000-10")
+    assert calc_matches("0b1000-10", "-2", "0b1000-10")
+    assert calc_matches("0o1000-10", "502", "0o1000-10")
+    assert calc_matches("0x1000-13", "4083", "0x1000-13")
+    assert calc_matches("1_1000-10", "10990", "1_1000-10")
 }
 
 test "ungrouped implicit multiplication with pi and tau evaluates" {
@@ -427,4 +437,34 @@ test "bases near one raised to exponents at or above 2^53 stay accurate" {
     assert calc_matches("(-1)^(2^53)", "1", "(-1)^(2^53)")
     assert calc_is_none("2^(2^53)")
     assert calc_matches("0.5^(2^53)", "0", "0.5^(2^53)")
+}
+
+test "magnitude suffixes shift the decimal point before parsing" {
+    assert calc_matches("1.001k + 0", "1001", "1.001k + 0")
+    assert calc_matches("1.001k mod 7", "0", "1.001k mod 7")
+    assert calc_matches("1.001 thousand mod 7", "0", "1.001 thousand mod 7")
+    assert calc_matches("1001 mod 7", "0", "1001 mod 7")
+    assert calc_matches("floor(1.001k)", "1001", "floor(1.001k)")
+    assert calc_matches("floor(1001)", "1001", "floor(1001)")
+    assert calc_matches("1.001k in hex", "0x3E9", "1.001k in hex")
+    assert calc_matches("1001 in hex", "0x3E9", "1001 in hex")
+    assert calc_matches("1.001m mod 7", "0", "1.001m mod 7")
+    assert calc_matches("1.001b mod 7", "0", "1.001b mod 7")
+    assert calc_matches("1.001t mod 7", "0", "1.001t mod 7")
+    assert calc_matches(".0005k + 0", "0.5", ".0005k + 0")
+    assert calc_matches("1.0015k + 0", "1001.5", "1.0015k + 0")
+    assert calc_is_none(".k + 0")
+}
+
+test "non-finite powers do not collapse to finite results in outer expressions" {
+    assert calc_is_none("0^-1")
+    assert calc_is_none("1 / (0^-1)")
+    assert calc_is_none("1 / (1 / 0)")
+    assert calc_is_none("10 + 1 / (0^-1)")
+    assert calc_is_none("10 + 1 / (1 / 0)")
+    assert calc_is_none("1 / (0^-0.5)")
+    assert calc_is_none("(0^-1)^0")
+    assert calc_is_none("1 / (10^400)")
+    assert calc_matches("1 / (2^-1)", "2", "1 / (2^-1)")
+    assert calc_matches("1 / (1 / 2)", "2", "1 / (1 / 2)")
 }

@@ -75,7 +75,7 @@ priv fn push_list_bindings(mut out: Vec<RowAction>, st: LauncherState, b: ItemBi
     let aliases = st.mode is ViewMode.Settings && st.panel.settings.page is SettingsPage.Aliases { .. }
     let hotkeys = st.mode is ViewMode.Settings && !aliases
     let start = out.len()
-    let has_hotkey = b.hotkey is Option.Some && !st.platform.is_linux() && !(st.mode is ViewMode.Quicklinks)
+    let has_hotkey = b.hotkey is Option.Some && !(st.mode is ViewMode.Quicklinks)
     if !hotkeys && b.alias.len() > 0 {
         out.push(RowAction { shortcut: if aliases { "↵" } else { "" }, ..act_set_alias(true) })
     }
@@ -172,6 +172,8 @@ priv fn app_after_aliases_changed(mut st: LauncherState, mut vs: LauncherViewSta
     } else if st.panel.settings.page is SettingsPage.Aliases { sel, .. } {
         app_aliases_page_select(mut st, sel, key)
         vs.hover_row = .None
+    } else if st.panel.settings.page is SettingsPage.Applications { query, sel, .. } {
+        app_apps_page_show(mut st, query.clone(), sel, key)
     } else if st.mode is ViewMode.Settings {
         settings_restore_hotkey_selection(mut st, key)
         vs.hover_row = .None

@@ -528,7 +528,7 @@ test "the Emoji header is just the search field: no count, no AI pill, and a pla
             assert cnt >= 5
             let vs_hits = LauncherViewState.new()
             provide { TextMeasure.Fixed } {
-                render_emoji_view(mut vs_hits, st.catalog.emojis, st.catalog.emoji_hits, st.query, 40.0, false, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", EmojiDraftState {}, full)
+                render_emoji_view(mut vs_hits, st.catalog.emojis, st.catalog.emoji_hits, 0, st.query, 40.0, false, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", EmojiDraftState {}, full)
             }
             let hits_txt = bytes_into_str(vs_hits.text)
             assert std.text.contains(hits_txt, "Paste") && std.text.contains(hits_txt, "Actions")
@@ -540,7 +540,7 @@ test "the Emoji header is just the search field: no count, no AI pill, and a pla
             assert st.catalog.emoji_hits.len() == 0 && !st.catalog.emoji_sem_inited
             let vs_empty = LauncherViewState.new()
             provide { TextMeasure.Fixed } {
-                render_emoji_view(mut vs_empty, st.catalog.emojis, st.catalog.emoji_hits, st.query, 40.0, false, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", EmojiDraftState {}, full)
+                render_emoji_view(mut vs_empty, st.catalog.emojis, st.catalog.emoji_hits, 0, st.query, 40.0, false, 0, 0.0, GlassConfig {}, ActionsMenuState {}, "", EmojiDraftState {}, full)
             }
             let empty_txt = bytes_into_str(vs_empty.text)
             assert std.text.contains(empty_txt, "No matching emoji") && std.text.contains(empty_txt, "Try another keyword or clear your filter")
@@ -575,4 +575,23 @@ test "signed :-1: and :-1 shortcodes find Thumbs Down without breaking :1: or :t
 
     let td_hyph = search_emojis(cat, ":thumbs-down:", usage, 0, 12)
     assert td_hyph.len() >= 1 && cat[td_hyph[0].emoji_idx].glyph == "👎"
+}
+
+test "double-hyphen :--: and :-- shortcodes find Em Dash without breaking hyphenated words" {
+    let cat = builtin_emojis()
+    let usage = UsageStore.new()
+    assert is_emoji_shortcode_query(":--:")
+    assert is_emoji_shortcode_query(":--")
+
+    for q in [":--:", ":--", "--", ":emdash:", ":em-dash:"] {
+        let hits = search_emojis(cat, q, usage, 0, 12)
+        assert hits.len() >= 1
+        assert cat[hits[0].emoji_idx].glyph == "—"
+    }
+
+    let td = search_emojis(cat, ":thumbs-down:", usage, 0, 12)
+    assert td.len() >= 1 && cat[td[0].emoji_idx].glyph == "👎"
+    let td_dbl = search_emojis(cat, ":thumbs--down:", usage, 0, 12)
+    assert td_dbl.len() >= 1 && cat[td_dbl[0].emoji_idx].glyph == "👎"
+    assert search_emojis(cat, ":-:", usage, 0, 12).len() == 0
 }

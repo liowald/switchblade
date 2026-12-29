@@ -360,13 +360,14 @@ priv fn build_root_rows_borrowed(
         return res_build_empty_suggestions(cat, idx, cmds, quicklinks, snippets, scripts, panes, exts, usage, overrides, scope, ctx)
     }
     let q_low = std.text.lower(q_trim)
+    let alias_owner = if scope is SearchScope.Root && overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
+    let has_alias = alias_owner.len() > 0 && !OverrideStore.is_hidden(overrides, alias_owner)
     if scope is SearchScope.Root {
         let port_only = parse_port_query(query) is .Some
         let colon_port = port_only || (parse_any_colon_port(query) is .Some)
         let emoji_sc = !port_only && is_emoji_shortcode_query(query)
-        let alias_owner = if overrides.aliases.len() > 0 { OverrideStore.alias_owner(overrides, q_low) } else { "" }
-        let has_alias = alias_owner.len() > 0 && !OverrideStore.is_hidden(overrides, alias_owner)
-        if (colon_port || emoji_sc) && !has_alias {
+        let has_ql_kw = (colon_port || emoji_sc) && quicklink_find_idx(quicklinks, q_low) is .Some && !OverrideStore.is_hidden(overrides, "ql:$q_low")
+        if (colon_port || emoji_sc) && !has_alias && !has_ql_kw {
             let out: Vec<DisplayRow> = []
             if colon_port {
                 let phits = filter_processes(procs, query)
@@ -505,7 +506,7 @@ priv fn build_root_rows_borrowed(
 
     let ranked_limit = if pinned_inline.len() < limit { limit - pinned_inline.len() } else { 0 }
     let typo_rows: Vec<DisplayRow> = []
-    if scope is SearchScope.Root && ranked_limit > 0 && single_term && q_low.len() >= 4 && !explicit_file && !res_has_nonfile_intent(ranked) && OverrideStore.alias_owner(overrides, q_low).len() == 0 {
+    if scope is SearchScope.Root && ranked_limit > 0 && single_term && q_low.len() >= 4 && !explicit_file && !res_has_nonfile_intent(ranked) && alias_owner.len() == 0 {
         for i: u64 in 0..cat.apps.len() {
             let a = cat.apps[i]
             if OverrideStore.is_hidden(overrides, a.uri_key) { continue }
@@ -544,7 +545,7 @@ priv fn build_root_rows_borrowed(
     let scan_files = in_files || (overrides.files_in_search && (q_low.len() >= 3 || explicit_file))
     if scan_files {
         let file_cap: u64 = if in_files || explicit_file || catalog_hits == 0 { std.num.max(limit, 24) } else { 24 }
-        let fres = search_files_two_phase(idx, terms, in_files, catalog_hits, file_cap)
+        let fres = search_files_two_phase_visible(idx, terms, in_files, catalog_hits, file_cap, overrides.hidden_keys)
         let has_scripts = !in_files && scripts.len() > 0
         let cold_file_state = usage.stats.len() == 0 && usage.affs.len() == 0 && overrides.hidden.len() == 0 && overrides.aliases.len() == 0
         for fh in fres.hits {
@@ -601,9 +602,20 @@ priv fn build_root_rows_borrowed(
             pinned_inline[pi].rank_key = pack_rank_key(7, 50000, 5000, 0, 10000 - pi)
         }
     }
-    pinned_inline.truncate(limit)
-    ranked.truncate(limit - pinned_inline.len())
-    let out: Vec<DisplayRow> = pinned_inline
+    let out: Vec<DisplayRow> = []
+    if has_alias && pinned_inline.len() > 0 && !(rates_cashtag(q_trim) is .Some) {
+        // An exact user alias puts its target ahead of inline answers (such as color or calc rows),
+        // while explicit $TICKER cashtag quotes stay pinned at row 0.
+        for ri: u64 in 0..ranked.len() {
+            if ranked[ri].receipt.stratum == 6 && ranked[ri].uri_key == alias_owner {
+                if (try ranked.remove(ri)).ok() is .Some(hit) { out.push(move hit) }
+                break ()
+            }
+        }
+    }
+    pinned_inline.truncate(limit - out.len())
+    out.append_move(move pinned_inline)
+    ranked.truncate(limit - out.len())
     out.append_move(move ranked)
     if scope is SearchScope.Root && !has_inline_answer && q_trim.len() >= 2 && out.len() < limit {
         if q_trim.len() >= 3 {

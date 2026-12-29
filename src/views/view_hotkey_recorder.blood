@@ -54,7 +54,7 @@ priv fn view_emit_hotkey_recorder(mut vs: LauncherViewState, rec: HotkeyRecorder
     let fy = REC_LINE_H + REC_BODY_H
     pop_footer_start(mut vs, lay, fy, clip)
     if rec.can_remove() {
-        let _ = pop_footer_hint(mut vs, lay, POP_SPINE_X, fy, "Delete", "⌫", clip)
+        let _ = pop_footer_hint(mut vs, lay, POP_SPINE_X, fy, rec.remove_label(), "⌫", clip)
     }
     let edge = POP_W - POP_CAPS_RIGHT
     if rec.pending is .Some {

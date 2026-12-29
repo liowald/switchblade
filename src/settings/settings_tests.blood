@@ -38,14 +38,14 @@ priv fn st_snapshot(query: str, accent: AccentPreset, ax: bool) -> SettingsSnaps
 
 test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions, OpenCode, Permissions, Updates and Labs as tabs at rest and search every tab while a query filters them" {
     let rows = st_rows("")
-    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 48
+    assert rows.len() == SETTING_ROW_COUNT && SETTING_ROW_COUNT == 50
     assert SettingRow.ClipRetention.title() == "Retention"
     assert rows == [
         SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.DockIcon, SettingRow.MeetingNotifications, SettingRow.SnippetsAutoExpand, SettingRow.DefaultCurrency, SettingRow.WindowGaps, SettingRow.ScreenShare, SettingRow.ImportLauncher,
-        SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Aliases, SettingRow.FallbackCommands,
+        SettingRow.FilesInSearch, SettingRow.ClipInSearch, SettingRow.LabsHideRowTypes, SettingRow.LabsInlineGhost, SettingRow.Applications, SettingRow.Aliases, SettingRow.FallbackCommands,
         SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale, SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon,
         SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey,
-        SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention, SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns,
+        SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention, SettingRow.ClipMaxItems, SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoredPatterns, SettingRow.ClipIgnoreSecrets,
         SettingRow.ExtensionsFolder,
         SettingRow.AiCommandsModel, SettingRow.OpenCodeUrl, SettingRow.OpenCodePassword, SettingRow.OpenCodeCliHint,
         SettingRow.Accessibility, SettingRow.Camera, SettingRow.Calendar, SettingRow.Contacts,
@@ -55,7 +55,7 @@ test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions,
     let secs = settings_sections_for(Platform.MacOS)
     assert secs.len() == 10
     let want_titles: Vec<str> = ["General", "Search", "Appearance", "Hotkeys", "Clipboard", "Extensions", "OpenCode", "Permissions", "Updates", "Labs"]
-    let want_counts: Vec<u64> = [9, 6, 7, 3, 8, 1, 4, 4, 3, 3]
+    let want_counts: Vec<u64> = [9, 7, 7, 3, 9, 1, 4, 4, 3, 3]
     let first_row: u64 = 0
     for si: u64 in 0..secs.len() {
         let tab_rows = settings_active_rows(secs[si], "", Platform.MacOS)
@@ -96,6 +96,9 @@ test "settings list General, Search, Appearance, Hotkeys, Clipboard, Extensions,
     assert st_rows("ignored")[0] == SettingRow.ClipIgnoredApps && st_rows("ignored")[1] == SettingRow.ClipIgnoredPatterns
     assert st_rows("ignored patterns")[0] == SettingRow.ClipIgnoredPatterns
     assert st_rows("wildcard")[0] == SettingRow.ClipIgnoredPatterns
+    assert st_rows("api keys")[0] == SettingRow.ClipIgnoreSecrets
+    assert st_rows("secrets")[0] == SettingRow.ClipIgnoreSecrets
+    assert settings_enter_label(SettingRow.ClipIgnoreSecrets) == "Toggle"
     assert st_rows("server url")[0] == SettingRow.OpenCodeUrl
     assert st_rows("configure via cli")[0] == SettingRow.OpenCodeCliHint
     let labs = st_rows("labs")
@@ -247,23 +250,23 @@ test "an empty ignore-list sub-view shows its icon tile, headline and hint below
 }
 
 test "Summon Hotkey row formats ⌘Space and ⌥Space Spotlight states in SettingsSnapshot and view" {
-    assert settings_summon_hotkey_label(ActiveSummonKey.CmdSpace, false) == "⌘ Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.CmdSpace, true) == "⌘ Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.OptSpace, true) == "⌥ Space · Click for ⌘Space"
-    assert settings_summon_hotkey_label(ActiveSummonKey.OptSpace, false) == "⌥ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.CmdSpace) == "⌘ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.OptSpace) == "⌥ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.CtrlSpace) == "⌃ Space"
+    assert summon_hotkey_display_label(Platform.MacOS, SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }) == "⌘⇧Space"
     assert !SettingRow.SummonHotkey.cycles() && settings_enter_label(SettingRow.SummonHotkey) == "Change"
     let st = test_launcher(ViewMode.Root, true)
     st.headless = false
     st.catalog.cmds = builtin_commands()
-    st.panel.active_hotkey_is_cmd = false
+    st.panel.active_summon_hotkey = SummonHotkey.OptSpace
     st.panel.spotlight_owns_cmd_space = true
     st.panel.settings.tab = SettingsSection.Hotkeys
     let snap = settings_snapshot(st)
-    assert snap.summon_hotkey == "⌥ Space · Click for ⌘Space"
+    assert snap.summon_hotkey == "⌥ Space"
     app_sync_hotkey_cmds(mut st)
     let t0 = for c in st.catalog.cmds { if c.action is SystemAction.ToggleSummonHotkey { break c.title.clone() } } else { "" }
     assert t0 == "Use ⌘Space (Disable Spotlight)"
-    st.panel.active_hotkey_is_cmd = true
+    st.panel.active_summon_hotkey = SummonHotkey.CmdSpace
     st.panel.spotlight_owns_cmd_space = false
     assert settings_snapshot(st).summon_hotkey == "⌘ Space"
     app_sync_hotkey_cmds(mut st)
@@ -272,7 +275,7 @@ test "Summon Hotkey row formats ⌘Space and ⌥Space Spotlight states in Settin
     provide { TextMeasure.Fixed } {
         let vs = LauncherViewState.new()
         render_settings_view(mut vs, snap, "", 0.0, FrameOptions { mode: ViewMode.Settings }, 0, 0.0, GlassConfig {}, "", ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H })
-        assert st_has_run(vs, "Summon Hotkey") && st_has_run(vs, "⌥ Space · Click for ⌘Space") && st_has_run(vs, "Change")
+        assert st_has_run(vs, "Summon Hotkey") && st_has_run(vs, "⌥ Space") && st_has_run(vs, "Change")
     }
 }
 
@@ -430,6 +433,17 @@ test "settings drill-in to App Icon 3D Studio, Escape back, and <-/-> stepping w
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 697)
             assert st.overrides.link_previews && st.overlay.toast == "Link Previews on"
 
+            app_set_query_plain(mut st, "api keys")
+            st.selected = 0
+            assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.ClipIgnoreSecrets)
+            assert st.overrides.ignore_secrets && settings_snapshot(st).ignore_secrets
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 697)
+            assert !st.overrides.ignore_secrets && !settings_snapshot(st).ignore_secrets && st.overlay.toast == "Ignore API Keys & Secrets off"
+            assert OverrideStore.encode_tsv(st.overrides).contains("IS\t0\n")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 697)
+            assert st.overrides.ignore_secrets && st.overlay.toast == "Ignore API Keys & Secrets on"
+            assert !OverrideStore.encode_tsv(st.overrides).contains("IS\t")
+
             app_set_query_plain(mut st, "configure via cli")
             st.selected = 0
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 698)
@@ -498,7 +512,7 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             st.platform = Platform.Linux
             st.catalog.cmds = builtin_commands_for(Platform.Linux)
             let rows = settings_visible_rows_for("", Platform.Linux)
-            assert rows.len() == 31 && settings_state_rows(st).len() == 2
+            assert rows.len() == 33 && settings_state_rows(st).len() == 2
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
 
             for _: u64 in 0..rows.len() {
@@ -512,12 +526,12 @@ test "Linux Settings keyboard navigation and clicks stay within the active tab's
             assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.DefaultCurrency)
 
             let _ = tabs_snapshot(mut vs, st)
-            let clip_tab = vs.settings_tabs[3].hit
+            let clip_tab = vs.settings_tabs[4].hit
             st.selected = 1
             app_settings_click(mut st, mut vs, host, clip_tab.x + clip_tab.w * 0.5, clip_tab.y + clip_tab.h * 0.5, 180)
             assert st.panel.settings.tab == SettingsSection.Clipboard && st.selected == 0
             let lv = settings_state_viewport(st)
-            assert lv.count == 8
+            assert lv.count == 9
             ClipboardHistory.set_recording(mut st.clipboard, true)
             app_settings_click(mut st, mut vs, host, PANEL_W * 0.5, lv.row_y(0.0, 0) + ROW_H * 0.5, 200)
             assert st.selected == 0

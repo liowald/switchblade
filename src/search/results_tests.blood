@@ -371,3 +371,38 @@ test "pinned OS and Switchblade settings stay in empty Root above suggestions" {
         }
     }
 }
+
+test "excluded files do not consume search result slots or hide the last exact match" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let st = test_launcher(ViewMode.Root, true)
+            st.scope = SearchScope.Files
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 0 }
+            let entries: Vec<FileEntry> = []
+            for i: u64 in 0..49 {
+                entries.push(res_entry("report.md", "/demo/set$i", "/demo", false, 2))
+            }
+            st.idx = SearchIndex.from_entries(entries)
+            app_set_query_plain(mut st, "report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 48
+            for i: u64 in 0..48 {
+                assert st.rows.len() > 0
+                app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.HideItem, 100 + i)
+                if i == 0 { assert st.rows.len() == 48 }
+            }
+            assert st.overrides.hidden.len() == 48
+            assert !OverrideStore.is_hidden(st.overrides, "file:/demo/set48/report.md")
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+
+            app_set_query_plain(mut st, "set48 report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+
+            app_set_query_plain(mut st, "report.md")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() == 1 && st.rows[0].uri_key == "file:/demo/set48/report.md"
+        }
+    }
+}

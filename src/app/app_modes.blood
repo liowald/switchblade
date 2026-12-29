@@ -260,7 +260,15 @@ priv fn app_exec_proc_action(mut st: LauncherState, mut vs: LauncherViewState, h
 priv fn app_rebuild_emoji_rows(mut st: LauncherState, host: HostHandle, now_s: i64) needs { Lookup } {
     let trimmed = std.text.trim(st.query)
     let emoji_limit: u64 = if trimmed.len() == 0 { st.catalog.emojis.len() } else { 200 }
-    st.catalog.emoji_hits = search_emojis(st.catalog.emojis, st.query, st.catalog.usage, now_s, emoji_limit)
+    let hits = search_emojis(st.catalog.emojis, st.query, st.catalog.usage, now_s, emoji_limit)
+    if trimmed.len() == 0 {
+        let (ordered, fav_cnt) = emoji_apply_favorites(st.catalog.emojis, move hits, st.catalog.emoji_favorites)
+        st.catalog.emoji_hits = ordered
+        st.catalog.emoji_fav_count = fav_cnt
+    } else {
+        st.catalog.emoji_hits = hits
+        st.catalog.emoji_fav_count = 0
+    }
     if emoji_semantic_wanted(trimmed, st.catalog.emoji_hits.len()) {
         if st.is_live() && st.platform.is_macos() {
             if !st.catalog.emoji_sem_inited {
@@ -291,6 +299,9 @@ priv fn app_exec_emoji_action(mut st: LauncherState, host: HostHandle, action: R
     } else if st.selected < st.catalog.emoji_hits.len() {
         let idx = st.catalog.emoji_hits[st.selected].emoji_idx
         match action {
+            RowActionKind.ToggleFavorite => if !emoji_draft_active(st) {
+                app_toggle_emoji_favorite(mut st, host, now_ns)
+            }
             RowActionKind.CopyName => {
                 let name = st.catalog.emojis[idx].name.clone()
                 app_copy_to_clipboard(mut st, host, name, "Copied $name", now_ns)

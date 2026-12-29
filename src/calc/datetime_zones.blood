@@ -403,22 +403,38 @@ priv fn dt_split_zones(rest: str) -> Option<DtZonePair> {
     found
 }
 
+priv fn dt_local_convert_target(tail_q: str) -> Option<DtZone> {
+    let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "as ") ?? dt_suffix(tail_q, "->") ?? return .None
+    dt_zone(std.text.trim(target))
+}
+
+/// UTC probe instant (`wall - local_offset_s`) for an implicit-local zone conversion such as
+/// `"3pm in utc"`, matching how `dt_eval_convert_zone` resolves a named source zone's DST offset.
+priv fn dt_local_convert_epoch_s(q: str, now_s: i64, local_offset_s: i64) -> Option<i64> {
+    let c = dt_parse_clock(q) ?? return .None
+    let tail_q: str = std.text.trim(q[c.end..q.len()])
+    if dt_split_zones(tail_q) is .Some { return .None }
+    if dt_local_convert_target(tail_q) is .None { return .None }
+    let day: i64 = dt_floor_div(now_s + local_offset_s, DT_DAY_S)
+    let wall: i64 = day * DT_DAY_S + c.minutes * 60
+    .Some(wall - local_offset_s)
+}
+
 /// "<time> [<zone>] (in|to|as|->) <zone>": wall-clock moment in another zone (defaults source to Local).
-priv fn dt_eval_convert_zone(q: str, now_s: i64, local_offset_s: i64) -> Option<DateTimeAnswer> {
+priv fn dt_eval_convert_zone(q: str, now_s: i64, local_offset_s: i64, target_offset_s: i64) -> Option<DateTimeAnswer> {
     let c = dt_parse_clock(q) ?? return Option<DateTimeAnswer>.None
     let tail_q: str = std.text.trim(q[c.end..q.len()])
-    let zones = match dt_split_zones(tail_q) {
-        .Some(zp) => zp
+    let (zones, from_local) = match dt_split_zones(tail_q) {
+        .Some(zp) => (zp, false)
         .None => {
-            let target = dt_suffix(tail_q, "in ") ?? dt_suffix(tail_q, "to ") ?? dt_suffix(tail_q, "as ") ?? dt_suffix(tail_q, "->") ?? return Option<DateTimeAnswer>.None
-            let to = dt_zone(std.text.trim(target)) ?? return Option<DateTimeAnswer>.None
-            DtZonePair { from: DtZone { name: "Local", std_offset_s: local_offset_s, rule: DtRule.Fixed }, to }
+            let to = dt_local_convert_target(tail_q) ?? return Option<DateTimeAnswer>.None
+            (DtZonePair { from: DtZone { name: "Local", std_offset_s: local_offset_s, rule: DtRule.Fixed }, to }, true)
         }
     }
     let guess: i64 = dt_offset_at(zones.from, now_s)
     let day: i64 = dt_floor_div(now_s + guess, DT_DAY_S)
     let wall: i64 = day * DT_DAY_S + c.minutes * 60
-    let from_off: i64 = dt_offset_at(zones.from, wall - guess)
+    let from_off: i64 = if from_local { target_offset_s } else { dt_offset_at(zones.from, wall - guess) }
     let at: i64 = wall - from_off
     let to_off: i64 = dt_offset_at(zones.to, at)
     let to_local: i64 = at + to_off

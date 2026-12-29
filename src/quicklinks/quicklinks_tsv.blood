@@ -91,10 +91,37 @@ priv fn quicklink_tsv_clean(s: str) -> str {
     std.text.trim(bytes_into_str(out))
 }
 
+/// True when `s` starts with an RFC 3986 `scheme:` rather than a bare `host:port`.
+@budget(max_heap_allocs: 0)
+priv fn quicklink_has_uri_scheme(s: str) -> bool {
+    if s.len() < 2 { return false }
+    let b0 = s.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z')) { return false }
+    let colon: u64 = 0
+    for i: u64 in 1..s.len() {
+        let b = s.byte(i)
+        if b == ':' { colon = i; break () }
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+        if !ok { return false }
+    }
+    if colon == 0 { return false }
+    // Keep bare host:port (e.g. example.com:8080/x, localhost:3000/a.b) eligible for https://.
+    let p = colon + 1
+    let digits: u64 = 0
+    while p < s.len() {
+        let b = s.byte(p)
+        if b == '/' || b == '?' || b == '#' { break () }
+        if b < '0' || b > '9' { return true }
+        digits = digits + 1
+        p = p + 1
+    }
+    digits == 0
+}
+
 /// Normalize a user-entered quicklink URL: auto-prefixes `https://` for bare `host.tld/...` inputs.
 priv fn quicklinks_normalize_url(raw: str) -> str {
     let trimmed = quicklink_tsv_clean(raw)
-    if trimmed.len() == 0 || quicklink_url_allowed(trimmed) || std.text.contains(trimmed, "://") {
+    if trimmed.len() == 0 || quicklink_url_allowed(trimmed) || std.text.contains(trimmed, "://") || quicklink_has_uri_scheme(trimmed) {
         trimmed
     } else if std.text.contains(trimmed, ".") && !std.text.contains(trimmed, " ") {
         "https://$trimmed"

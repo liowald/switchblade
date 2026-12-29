@@ -642,3 +642,40 @@ test "choosing Server default in Chat model picker overrides the saved model for
         assert lbl2 == "Fast"
     }
 }
+
+test "model picker rows and Chat picker chrome keep single-line text vertically centered" {
+    provide { std.sys.Host, AppTest } { provide { TextMeasure.Proportional } {
+        let clip = vt_full()
+        let choice = OcModelChoice { ref_str: "acme/alpha-1", title: "Alpha 1", subtitle: "Acme", free: true }
+        for row in [settings_model_row_rect(0), chat_picker_row_rect(0)] {
+            let vs = LauncherViewState.new()
+            view_emit_model_choice_row(mut vs, row, choice, true, true, clip, 0)
+            let mid = row.y + row.h * 0.5
+            assert vs.icons.len() == 1
+            let chk = vt_rect(vs.icons[0].rect)
+            assert chk.y + chk.h * 0.5 == mid
+            for label in ["Alpha 1", "Acme", "Free"] {
+                if vt_find_run(vs, label) is .Some(run) {
+                    let rr = vt_rect(run.rect)
+                    assert rr.y + rr.h * 0.5 == mid
+                    assert rr.h <= vt_size(run) * 2.2
+                } else { assert false }
+            }
+        }
+
+        let vs_empty = LauncherViewState.new()
+        let chat = ChatState.new(1)
+        chat.picker.open = true
+        chat.server.models_loaded = true
+        chat_emit_model_picker(mut vs_empty, chat, clip)
+        if vt_find_run(vs_empty, "Filter models or variants…") is .Some(ph) {
+            let ph_r = vt_rect(ph.rect)
+            assert ph_r.y + ph_r.h * 0.5 == CHAT_PICKER_Y + 10.0 + 16.0 && ph_r.h <= vt_size(ph) * 2.2
+        } else { assert false }
+        if vt_find_run(vs_empty, "No matching models") is .Some(empty) {
+            let empty_r = vt_rect(empty.rect)
+            let row0 = chat_picker_row_rect(0)
+            assert empty_r.y + empty_r.h * 0.5 == row0.y + row0.h * 0.5 && empty_r.h <= vt_size(empty) * 2.2
+        } else { assert false }
+    } }
+}

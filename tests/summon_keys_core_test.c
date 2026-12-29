@@ -838,6 +838,39 @@ static void test_hyper_quick_press_escape_and_caps_lock(void) {
     CHECK(u.v == SK_SWALLOW && (u.fx & SK_FX_HYPER_QUICK) == 0u);
 }
 
+static void test_hyper_quick_press_summon(void) {
+    SkCore c;
+    hk_core(&c, false, SK_QUICK_SUMMON);
+    // Tap alone within SK_HYPER_QUICK_NS requests SK_QUICK_SUMMON.
+    hk_send(&c, SK_IN_KEY_DOWN, KEY_F18, 0, false, 100 * MS, false);
+    HkOut u = hk_send(&c, SK_IN_KEY_UP, KEY_F18, 0, false, 180 * MS, false);
+    CHECK(u.v == SK_SWALLOW && (u.fx & SK_FX_HYPER_QUICK) && c.hyper_quick == SK_QUICK_SUMMON);
+
+    // Chorded Hyper+K (keycode 40) does not summon.
+    hk_send(&c, SK_IN_KEY_DOWN, KEY_F18, 0, false, 200 * MS, false);
+    HkOut k = hk_send(&c, SK_IN_KEY_DOWN, 40, 0, false, 220 * MS, false);
+    CHECK(k.v == SK_PASS && (k.fx & SK_FX_HYPER_MODS));
+    hk_send(&c, SK_IN_KEY_UP, 40, 0, false, 230 * MS, false);
+    u = hk_send(&c, SK_IN_KEY_UP, KEY_F18, 0, false, 240 * MS, false);
+    CHECK(u.v == SK_SWALLOW && (u.fx & SK_FX_HYPER_QUICK) == 0u);
+
+    // Hyper-click does not summon.
+    hk_send(&c, SK_IN_KEY_DOWN, KEY_F18, 0, false, 300 * MS, false);
+    hk_send(&c, SK_IN_MOUSE_DOWN, 0, 0, false, 310 * MS, false);
+    u = hk_send(&c, SK_IN_KEY_UP, KEY_F18, 0, false, 320 * MS, false);
+    CHECK(u.v == SK_SWALLOW && (u.fx & SK_FX_HYPER_QUICK) == 0u);
+
+    // Long hold at or past SK_HYPER_QUICK_NS does not summon.
+    hk_send(&c, SK_IN_KEY_DOWN, KEY_F18, 0, false, 1000 * MS, false);
+    u = hk_send(&c, SK_IN_KEY_UP, KEY_F18, 0, false, 1000 * MS + SK_HYPER_QUICK_NS, false);
+    CHECK(u.v == SK_SWALLOW && (u.fx & SK_FX_HYPER_QUICK) == 0u);
+
+    // Secure Event Input passes F18 through without summoning.
+    HkOut d = hk_send(&c, SK_IN_KEY_DOWN, KEY_F18, 0, false, 3000 * MS, true);
+    u = hk_send(&c, SK_IN_KEY_UP, KEY_F18, 0, false, 3020 * MS, true);
+    CHECK(d.v == SK_PASS && u.v == SK_PASS && (u.fx & SK_FX_HYPER_QUICK) == 0u);
+}
+
 static void test_hyper_chord_or_long_hold_is_not_a_quick_press(void) {
     SkCore c;
     hk_core(&c, false, SK_QUICK_ESCAPE);
@@ -984,6 +1017,7 @@ int main(void) {
     test_hyper_modifier_edges_and_mid_hold_changes();
     test_hyper_shift_option_adds_shift();
     test_hyper_quick_press_escape_and_caps_lock();
+    test_hyper_quick_press_summon();
     test_hyper_chord_or_long_hold_is_not_a_quick_press();
     test_hyper_secure_input_passes_f18_untouched();
     test_hyper_lets_go_when_the_tap_is_lost_or_the_release_was_unseen();

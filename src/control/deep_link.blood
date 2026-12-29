@@ -530,12 +530,16 @@ priv struct DeepLinkCatalogWire {
 /// JSON catalog of supported views, built-in commands, and Settings tabs for `platform`,
 /// derived from the same tables that `deep_link_parse` and `ctl` use.
 pub fn deep_link_catalog_json(platform: Platform) -> str {
+    deep_link_catalog_json_for_scheme(platform, SWITCHBLADE_URL_SCHEME)
+}
+
+priv fn deep_link_catalog_json_for_scheme(platform: Platform, scheme: str) -> str {
     let views: Vec<DeepLinkViewWire> = []
     for mode in DEEP_LINK_ALL_VIEWS {
         if !deep_link_view_support(mode).supports(platform) { continue }
         if deep_link_view_policy(mode) is DeepLinkViewPolicy.Open { accepts_query, accepts_tab } {
             let id = ctl_mode_name(mode)
-            views.push(DeepLinkViewWire { id: id.clone(), url: "switchblade://mode/$id", accepts_query, accepts_tab })
+            views.push(DeepLinkViewWire { id: id.clone(), url: "$scheme://mode/$id", accepts_query, accepts_tab })
         }
     }
     let builtins = builtin_commands_for(platform)
@@ -544,7 +548,7 @@ pub fn deep_link_catalog_json(platform: Platform) -> str {
         if c.bt_target is .Some { continue }
         let id = if c.slug.starts_with("cmd:") { c.slug[4..c.slug.len()].clone() } else { c.slug.clone() }
         let policy = if c.quit_scope is .Some { DeepLinkPolicy.Deny } else { deep_link_action_policy(c.action) }
-        let url = if policy is DeepLinkPolicy.Deny { "" } else { "switchblade://command/$id" }
+        let url = if policy is DeepLinkPolicy.Deny { "" } else { "$scheme://command/$id" }
         commands.push(DeepLinkCmdWire {
             id,
             slug: c.slug.clone(),
@@ -597,6 +601,7 @@ priv fn app_deep_link_apply_query(mut st: LauncherState, mut vs: LauncherViewSta
             app_tr_sync(mut st, host, now_ns)
             st.live.translator.due_ns = 0
             st.live.translator.awaiting_submit = true
+            st.live.translator.awaiting_context = false
             st.dirty = true
         }
         ViewMode.Weather => {

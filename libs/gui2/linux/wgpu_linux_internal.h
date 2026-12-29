@@ -2,6 +2,7 @@
 // Non-inline internal symbols use the sb_wgpu_* prefix to avoid cross-TU collisions.
 #pragma once
 
+#include "image_linux.h"
 #include "text_linux_atlas.h"
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
@@ -13,7 +14,16 @@
 #define MAX_CLIPS   (UI_CLIP_CAP + 2u * (MAX_ICONS + MAX_GLYPHS / 4u))
 #define MAX_STROKES 4096u
 _Static_assert(MAX_CLIPS < 65536u, "glyph slots have 16 bits");
-#define MAX_FROSTED 16u
+#define MAX_FROSTED           16u
+#define GUI2_LINUX_MAX_IMAGES 256u
+#define MAX_IMAGE_INSTS       1024u
+
+typedef struct {
+    WGPUTexture     tex;
+    WGPUTextureView view;
+    WGPUBindGroup   bg;
+    uint32_t        w, h;
+} SbWgpuImageSlot;
 
 typedef struct {
     float texel_step[2];
@@ -89,8 +99,22 @@ struct Gui2LinuxGpu {
     GlyphInst           *icon_scratch;
     StrokeInst          *stroke_scratch;
     ClipRect            *clip_scratch;
+
+    WGPUBindGroupLayout  image_bgl;
+    WGPUPipelineLayout   image_pl;
+    WGPURenderPipeline   image_pso;
+    WGPUBuffer           image_buf;
+    ImageInst           *image_scratch;
+    SbWgpuImageSlot     *images;
+    SbThumbCache        *thumbs;
+    uint64_t             thumb_host;
 };
 
+WGPURenderPipeline sb_wgpu_make_pso(
+    WGPUDevice dev, WGPUPipelineLayout pl, WGPUShaderModule sm,
+    const char *vs, const char *fs, WGPUTextureFormat fmt, bool blend_premul);
+void sb_wgpu_release_hidden_images(Gui2LinuxGpu *g);
+void sb_wgpu_destroy_images(Gui2LinuxGpu *g);
 void sb_wgpu_target_dims(const Gui2LinuxGpu *g, uint32_t *out_w, uint32_t *out_h);
 bool sb_wgpu_configure_targets(Gui2LinuxGpu *g);
 bool sb_wgpu_ensure_blur_targets(Gui2LinuxGpu *g);

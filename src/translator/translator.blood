@@ -90,6 +90,10 @@ pub struct TranslatorState {
     pub prefs_unreadable: bool = false
     /// True while text loaded on live entry is staged and waiting for an explicit submit or edit.
     pub awaiting_submit: bool = false
+    /// True after live entry without a selection until the summon's `ContextReady` arrives or the user edits/submits.
+    pub awaiting_context: bool = false
+    /// Non-zero while a macOS custom hotkey waits for its explicit hidden-panel AX capture before opening Translate.
+    pub pending_open_seq: u64 = 0
     pub result: str = ""
     /// What `result` answers (`tr_request_key`), so an edited source or a new language shows it stale.
     pub result_key: str = ""

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "wgpu_linux_internal.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -49,6 +50,208 @@ static void run_blur_pass(Gui2LinuxGpu *g, WGPUBindGroup bg, WGPUTextureView dst
     submit_and_release(g->queue, enc);
 }
 
+static void release_image_slot(SbWgpuImageSlot *sl, bool destroy_now) {
+    if (sl->bg) { wgpuBindGroupRelease(sl->bg); sl->bg = NULL; }
+    if (sl->view) { wgpuTextureViewRelease(sl->view); sl->view = NULL; }
+    if (sl->tex) {
+        if (destroy_now) wgpuTextureDestroy(sl->tex);
+        wgpuTextureRelease(sl->tex);
+        sl->tex = NULL;
+    }
+    sl->w = 0u;
+    sl->h = 0u;
+}
+
+uint32_t gui2_linux_gpu_upload_image(
+    Gui2LinuxGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h
+) {
+    if (!g || !g->device || !rgba || w == 0u || h == 0u || w > 8192u || h > 8192u) return 0u;
+    if ((uint64_t)w * (uint64_t)h * 4u > len) return 0u;
+    if (!g->images) {
+        g->images = (SbWgpuImageSlot *)calloc(GUI2_LINUX_MAX_IMAGES, sizeof(SbWgpuImageSlot));
+        if (!g->images) return 0u;
+    }
+    uint32_t slot = GUI2_LINUX_MAX_IMAGES;
+    if (image == 0u) {
+        for (uint32_t i = 0; i < GUI2_LINUX_MAX_IMAGES; i++) {
+            if (!g->images[i].tex) { slot = i; break; }
+        }
+        if (slot == GUI2_LINUX_MAX_IMAGES) return 0u;
+    } else if (image <= GUI2_LINUX_MAX_IMAGES) {
+        slot = image - 1u;
+    } else {
+        return 0u;
+    }
+
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    td.dimension = WGPUTextureDimension_2D;
+    td.size = (WGPUExtent3D){ w, h, 1u };
+    td.format = WGPUTextureFormat_RGBA8UnormSrgb;
+    td.mipLevelCount = 1u;
+    td.sampleCount = 1u;
+    WGPUTexture tex = wgpuDeviceCreateTexture(g->device, &td);
+    if (!tex) return 0u;
+    WGPUTextureView view = wgpuTextureCreateView(tex, NULL);
+    if (!view) { wgpuTextureRelease(tex); return 0u; }
+
+    // A fresh texture per upload ensures an in-flight frame reading the old slot is never overwritten.
+    upload_atlas_rect(g->queue, tex, rgba, w, w, h, 4u);
+    release_image_slot(&g->images[slot], false);
+    g->images[slot] = (SbWgpuImageSlot){ .tex = tex, .view = view, .bg = NULL, .w = w, .h = h };
+    return slot + 1u;
+}
+
+void gui2_linux_gpu_release_image(Gui2LinuxGpu *g, uint32_t image) {
+    if (!g || !g->images || image == 0u || image > GUI2_LINUX_MAX_IMAGES) return;
+    release_image_slot(&g->images[image - 1u], false);
+}
+
+static uint32_t thumb_op_upload(void *ctx, uint32_t slot, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    return gui2_linux_gpu_upload_image((Gui2LinuxGpu *)ctx, slot, rgba, len, w, h);
+}
+
+static void thumb_op_release(void *ctx, uint32_t slot, bool destroy_now) {
+    Gui2LinuxGpu *g = (Gui2LinuxGpu *)ctx;
+    if (!g || !g->images || slot == 0u || slot > GUI2_LINUX_MAX_IMAGES) return;
+    release_image_slot(&g->images[slot - 1u], destroy_now);
+}
+
+static void thumb_op_wake(void *ctx) {
+    Gui2LinuxGpu *g = (Gui2LinuxGpu *)ctx;
+    if (g && g->thumb_host != 0u) {
+        (void)blood_ui_post_event(g->thumb_host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_ANIMATION, 0);
+    }
+}
+
+void gui2_linux_gpu_thumbs_sync(Gui2LinuxGpu *g) {
+    if (g && g->thumbs) sb_thumb_sync(g->thumbs);
+}
+
+uint64_t gui2_linux_gpu_resolve_thumb(
+    Gui2LinuxGpu *g, uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len,
+    uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli, float scale
+) {
+    if (!g || host == 0u) return 0u;
+    if (kind != SWITCHBLADE_THUMB_MINI && kind != SWITCHBLADE_THUMB_CARD &&
+        kind != SWITCHBLADE_THUMB_PREVIEW) {
+        return 0u;
+    }
+    if (!g->thumbs) {
+        g->thumb_host = host;
+        SbThumbOps ops = { .ctx = g, .upload = thumb_op_upload, .release = thumb_op_release, .wake = thumb_op_wake };
+        g->thumbs = sb_thumb_create(&ops, g->headless, SB_THUMB_MAX_BYTES);
+        if (!g->thumbs) return 0u;
+    }
+    return sb_thumb_resolve(g->thumbs, kind, spec, spec_len, w_pt_milli, h_pt_milli, radius_milli, scale);
+}
+
+uint64_t gui2_linux_gpu_evict_thumb(Gui2LinuxGpu *g, const uint8_t *path, uint64_t path_len) {
+    return (g && g->thumbs) ? sb_thumb_evict(g->thumbs, path, path_len) : 0u;
+}
+
+void sb_wgpu_release_hidden_images(Gui2LinuxGpu *g) {
+    if (!g) return;
+    if (g->thumbs) sb_thumb_release_hidden(g->thumbs);
+    if (g->images) {
+        for (uint32_t i = 0; i < GUI2_LINUX_MAX_IMAGES; i++) {
+            if (g->images[i].bg) { wgpuBindGroupRelease(g->images[i].bg); g->images[i].bg = NULL; }
+        }
+    }
+    if (g->image_buf) {
+        wgpuBufferDestroy(g->image_buf);
+        wgpuBufferRelease(g->image_buf);
+        g->image_buf = NULL;
+    }
+    free(g->image_scratch);
+    g->image_scratch = NULL;
+}
+
+void sb_wgpu_destroy_images(Gui2LinuxGpu *g) {
+    if (!g) return;
+    if (g->thumbs) { sb_thumb_destroy(g->thumbs); g->thumbs = NULL; }
+    if (g->images) {
+        for (uint32_t i = 0; i < GUI2_LINUX_MAX_IMAGES; i++) release_image_slot(&g->images[i], false);
+        free(g->images);
+        g->images = NULL;
+    }
+    free(g->image_scratch); g->image_scratch = NULL;
+    if (g->image_buf) { wgpuBufferRelease(g->image_buf); g->image_buf = NULL; }
+    if (g->image_pso) { wgpuRenderPipelineRelease(g->image_pso); g->image_pso = NULL; }
+    if (g->image_pl)  { wgpuPipelineLayoutRelease(g->image_pl); g->image_pl = NULL; }
+    if (g->image_bgl) { wgpuBindGroupLayoutRelease(g->image_bgl); g->image_bgl = NULL; }
+}
+
+static bool ensure_image_resources(Gui2LinuxGpu *g) {
+    if (!g->image_bgl) {
+        WGPUBindGroupLayoutEntry e[3];
+        memset(e, 0, sizeof(e));
+        e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+        e[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        e[1].binding = 1; e[1].visibility = WGPUShaderStage_Fragment;
+        e[1].texture.sampleType = WGPUTextureSampleType_Float;
+        e[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        e[2].binding = 2; e[2].visibility = WGPUShaderStage_Fragment;
+        e[2].sampler.type = WGPUSamplerBindingType_Filtering;
+        WGPUBindGroupLayoutDescriptor d = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        d.entryCount = 3; d.entries = e;
+        g->image_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &d);
+        if (!g->image_bgl) return false;
+    }
+    if (!g->image_pl) {
+        WGPUBindGroupLayout layouts[2] = { g->main_bgl, g->image_bgl };
+        WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        pld.bindGroupLayoutCount = 2; pld.bindGroupLayouts = layouts;
+        g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
+        if (!g->image_pl) return false;
+    }
+    if (!g->image_pso) {
+        g->image_pso = sb_wgpu_make_pso(g->device, g->image_pl, g->shader, "image_vs", "image_fs", g->target_fmt, true);
+        if (!g->image_pso) return false;
+    }
+    if (!g->image_buf) {
+        WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+        bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+        bd.size = (uint64_t)MAX_IMAGE_INSTS * sizeof(ImageInst);
+        g->image_buf = wgpuDeviceCreateBuffer(g->device, &bd);
+        if (!g->image_buf) return false;
+    }
+    if (!g->image_scratch) {
+        g->image_scratch = (ImageInst *)calloc(MAX_IMAGE_INSTS, sizeof(ImageInst));
+        if (!g->image_scratch) return false;
+    }
+    return true;
+}
+
+static void draw_images(Gui2LinuxGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+    if (count == 0u || !g->images || !g->image_pso || !g->image_buf || !g->image_scratch) return;
+    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+    uint32_t i = first, end = first + count;
+    while (i < end) {
+        uint32_t img = g->image_scratch[i].image;
+        uint32_t j = i + 1u;
+        while (j < end && g->image_scratch[j].image == img) j++;
+        if (img >= 1u && img <= GUI2_LINUX_MAX_IMAGES) {
+            SbWgpuImageSlot *sl = &g->images[img - 1u];
+            if (sl->view && !sl->bg) {
+                WGPUBindGroupEntry e[3] = {
+                    { .binding = 0, .buffer = g->image_buf, .size = (uint64_t)MAX_IMAGE_INSTS * sizeof(ImageInst) },
+                    { .binding = 1, .textureView = sl->view },
+                    { .binding = 2, .sampler = g->linear_samp },
+                };
+                WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+                bgd.layout = g->image_bgl; bgd.entryCount = 3; bgd.entries = e;
+                sl->bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
+            }
+            if (sl->bg) {
+                wgpuRenderPassEncoderSetBindGroup(rp, 1, sl->bg, 0, NULL);
+                wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+            }
+        }
+        i = j;
+    }
+}
+
 uint64_t gui2_linux_gpu_render(
     Gui2LinuxGpu *g,
     const QuadInst *quads, uint32_t quad_count,
@@ -56,6 +259,7 @@ uint64_t gui2_linux_gpu_render(
     const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len,
     const StrokeInst *strokes, uint64_t stroke_count,
+    const ImageInst *images, uint64_t image_count,
     const ClipRect *clips, uint64_t clip_count,
     bool preview_backdrop
 ) {
@@ -84,6 +288,27 @@ uint64_t gui2_linux_gpu_render(
         sn = out;
     }
     if (sn) wgpuQueueWriteBuffer(g->queue, g->stroke_buf, 0, strokes, (size_t)sn * sizeof(StrokeInst));
+
+    // Partition images into base and overlay layers matching metal_mac.m, failing closed on bad clips.
+    uint32_t base_img_count = 0u, ov_img_count = 0u;
+    if (images && image_count > 0u && g->images && ensure_image_resources(g)) {
+        uint32_t in_n = 0u;
+        for (uint64_t i = 0; i < image_count && in_n < MAX_IMAGE_INSTS; i++) {
+            if ((images[i].flags & 4u) == 0u && inst_clip_ok(images[i].flags, frame_clips)) {
+                g->image_scratch[in_n++] = images[i];
+            }
+        }
+        base_img_count = in_n;
+        for (uint64_t i = 0; i < image_count && in_n < MAX_IMAGE_INSTS; i++) {
+            if ((images[i].flags & 4u) != 0u && inst_clip_ok(images[i].flags, frame_clips)) {
+                g->image_scratch[in_n++] = images[i];
+            }
+        }
+        ov_img_count = in_n - base_img_count;
+        if (in_n > 0u) {
+            wgpuQueueWriteBuffer(g->queue, g->image_buf, 0, g->image_scratch, (size_t)in_n * sizeof(ImageInst));
+        }
+    }
 
     // Partition quads into 3 exact layers matching metal_mac.m:
     //   base: (flags & 12) == 0, hud: (flags & 12) == 8, overlay: (flags & 4) != 0
@@ -240,6 +465,9 @@ uint64_t gui2_linux_gpu_render(
             wgpuRenderPassEncoderSetPipeline(rp, g->quad_pso);
             wgpuRenderPassEncoderDraw(rp, 6, hud_q_count, 0, hud_q_start);
         }
+        if (base_img_count > 0) {
+            draw_images(g, rp, 0u, base_img_count);
+        }
         if (base_s_count > 0) {
             wgpuRenderPassEncoderSetPipeline(rp, g->stroke_pso);
             wgpuRenderPassEncoderDraw(rp, 6, base_s_count, 0, 0);
@@ -288,7 +516,7 @@ uint64_t gui2_linux_gpu_render(
     }
 
     // Pass 3: Overlay layer (footer keycaps, Cmd+K actions popover quads + icons + glyphs)
-    if (sn > base_s_count || ov_q_count > 0 || ov_i_count > 0 || ov_g_count > 0) {
+    if (sn > base_s_count || ov_q_count > 0 || ov_img_count > 0 || ov_i_count > 0 || ov_g_count > 0) {
         WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view = g->target_view; ca.loadOp = WGPULoadOp_Load; ca.storeOp = WGPUStoreOp_Store;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
@@ -298,6 +526,9 @@ uint64_t gui2_linux_gpu_render(
         if (ov_q_count > 0) {
             wgpuRenderPassEncoderSetPipeline(rp, g->quad_pso);
             wgpuRenderPassEncoderDraw(rp, 6, ov_q_count, 0, ov_q_start);
+        }
+        if (ov_img_count > 0) {
+            draw_images(g, rp, base_img_count, ov_img_count);
         }
         if (sn > base_s_count) {
             wgpuRenderPassEncoderSetPipeline(rp, g->stroke_pso);

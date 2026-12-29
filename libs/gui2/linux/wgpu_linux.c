@@ -33,7 +33,7 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
     w->status = st; w->done = true;
 }
 
-static WGPURenderPipeline make_pso(
+WGPURenderPipeline sb_wgpu_make_pso(
     WGPUDevice dev, WGPUPipelineLayout pl, WGPUShaderModule sm,
     const char *vs, const char *fs, WGPUTextureFormat fmt, bool blend_premul
 ) {
@@ -353,6 +353,7 @@ void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) {
     }
     release_target_resources(g, true);
     release_atlas_resources(g, true);
+    sb_wgpu_release_hidden_images(g);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
 }
 
@@ -463,12 +464,12 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     pld.bindGroupLayoutCount = 3; pld.bindGroupLayouts = layouts_all;
     g->frost_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
 
-    g->stroke_pso = make_pso(g->device, g->main_pl, g->shader, "stroke_vs", "stroke_fs", g->target_fmt, true);
-    g->quad_pso  = make_pso(g->device, g->main_pl,  g->shader, "quad_vs",       "quad_fs",    g->target_fmt, true);
-    g->glyph_pso = make_pso(g->device, g->main_pl,  g->shader, "glyph_vs",      "glyph_fs",   g->target_fmt, true);
-    g->icon_pso  = make_pso(g->device, g->main_pl,  g->shader, "icon_vs",       "icon_fs",    g->target_fmt, true);
-    g->blur_pso  = make_pso(g->device, g->blur_pl,  g->shader, "vs_fullscreen", "fs_blur",    g->target_fmt, false);
-    g->frost_pso = make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",    "fs_frosted", g->target_fmt, true);
+    g->stroke_pso = sb_wgpu_make_pso(g->device, g->main_pl, g->shader, "stroke_vs", "stroke_fs", g->target_fmt, true);
+    g->quad_pso  = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "quad_vs",       "quad_fs",    g->target_fmt, true);
+    g->glyph_pso = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "glyph_vs",      "glyph_fs",   g->target_fmt, true);
+    g->icon_pso  = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "icon_vs",       "icon_fs",    g->target_fmt, true);
+    g->blur_pso  = sb_wgpu_make_pso(g->device, g->blur_pl,  g->shader, "vs_fullscreen", "fs_blur",    g->target_fmt, false);
+    g->frost_pso = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",    "fs_frosted", g->target_fmt, true);
     if (!g->stroke_pso || !g->quad_pso || !g->glyph_pso || !g->icon_pso || !g->blur_pso || !g->frost_pso) {
         gui2_linux_gpu_destroy(g); return NULL;
     }
@@ -677,6 +678,7 @@ void gui2_linux_gpu_destroy(Gui2LinuxGpu *g) {
     if (g->icon) gui2_linux_icon_destroy(g->icon);
     free(g->stroke_scratch);
     free(g->quad_scratch); free(g->glyph_scratch); free(g->icon_scratch); free(g->clip_scratch);
+    sb_wgpu_destroy_images(g);
     release_target_resources(g, false);
     release_atlas_resources(g, false);
     if (g->linear_samp) wgpuSamplerRelease(g->linear_samp);

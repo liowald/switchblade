@@ -37,7 +37,7 @@ pub struct PanelSessionState {
     pub cmd_held_since_ns: u64 = 0
     /// Whether the last presented frame showed the ⌘1..⌘9 badges, so the delay repaints exactly once.
     pub cmd_badges_shown: bool = false
-    pub active_hotkey_is_cmd: bool = true
+    pub active_summon_hotkey: SummonHotkey = SummonHotkey.CmdSpace
     /// False when registering the summon hotkey (and any fallback) failed, so no chord is active.
     pub active_hotkey_registered: bool = true
     pub spotlight_owns_cmd_space: bool = false
@@ -131,6 +131,10 @@ pub struct CatalogRuntimeState {
     pub emoji_sem_inited: bool = false
     /// Saved emoji combos; `emojis` carries them as `EmojiCategory.Combos` tiles after the built-ins.
     pub emoji_combos: EmojiComboStore = EmojiComboStore {}
+    /// Pinned individual emojis shown in the leading `Favorites` section on an empty Emoji query.
+    pub emoji_favorites: EmojiFavoriteStore = EmojiFavoriteStore {}
+    /// Number of leading entries in `emoji_hits` belonging to the `Favorites` section (0 while filtering).
+    pub emoji_fav_count: u64 = 0
     pub quicklinks: Vec<Quicklink> = []
     pub quicklink_indices: Vec<u64> = []
     /// Text templates, their filtered rows in the Snippets view, and the clipboard text its preview expands.

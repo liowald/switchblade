@@ -92,7 +92,7 @@ pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 
   --show, --toggle             show or toggle the running panel, or start visible
   --hidden, --background       start hidden; the hotkey summons the panel
-  --hotkey opt+space|cmd+space prefer this summon hotkey (Windows: alt+space or ctrl+space, default alt+space)
+  --hotkey CHORD               prefer this summon hotkey: opt+space, cmd+space, ctrl+space, or a chord (e.g. cmd+shift+space; Windows default alt+space)
   --root DIR                   index files under DIR (repeat for multiple folders)
   --glass PRESET               start on a glass preset, airiest to densest: mist, dusk, obsidian,
                                carbon, solid, or a saved custom1..custom6
@@ -114,6 +114,7 @@ pub const CLI_USAGE: str = "usage: switchblade [flag...] [switchblade://...]
 agent control & headless daemon (zero windows, zero CUA):
   --headless-daemon            persistent offscreen Metal/D3D12/Vulkan daemon controlled over --socket
   switchblade ctl <op> ...     status, inspect, screenshot, mode, search, run, open, commands, toast, logs, quit
+  switchblade config <op> ...  list, get, set or reset settings (config --help)
   switchblade ai-model         get, set or reset the default AI command model (ai-model --help)
   switchblade ext <op> ...     new, install, remove, validate, list, icons, logs (ext --help)
   switchblade mcp              stdio JSON-RPC 2.0 MCP server (--socket PATH optional)
@@ -150,7 +151,7 @@ proofs (synthetic data only):
   --settings-page NAME         open a Settings sub-view: ignored-apps, ignored-apps-empty,
                                ignored-patterns, opencode-password, ai-model, ai-model-set, hyperkey,
                                hyperkey-shift, hyperkey-ax, hyperkey-input, hyperkey-waiting, aliases, aliases-empty,
-                               aliases-edit, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
+                               aliases-edit, applications, fallbacks, currency, hotkey (the Cmd-K hotkey recorder over
                                Settings), personal-ai (sample prompt and bindings), extensions-off or extensions-pack-off (Extensions
                                scrolled to a switched-off command or pack), or hotkeys,
                                hotkeys-empty, hotkeys-conflict, hotkeys-actions,
@@ -365,9 +366,7 @@ pub fn parse_cli(args: Vec<str>) -> CliOptions {
             }
             i = i + 1
         } else if a == "--hotkey" {
-            let hk = std.text.lower(args[i + 1])
-            if hk == "opt+space" || (std.os.windows() && hk == "alt+space") { opts.cli_hotkey = SummonHotkey.OptSpace }
-            else if hk == "cmd+space" || (std.os.windows() && hk == "ctrl+space") { opts.cli_hotkey = SummonHotkey.CmdSpace }
+            if parse_summon_hotkey(args[i + 1], Platform.detect()) is .Some(hk) { opts.cli_hotkey = hk }
             i = i + 1
         } else if a == "--root" {
             explicit_root = true
@@ -433,7 +432,7 @@ priv fn proof_settings_page(name: str) -> SettingsPage {
 priv fn startup_wants_cmd_space(cli_hotkey: SummonHotkey, pref: SummonHotkey, spotlight_active: bool) -> bool {
     match cli_hotkey {
         SummonHotkey.CmdSpace => true
-        SummonHotkey.OptSpace => false
+        SummonHotkey.OptSpace | SummonHotkey.CtrlSpace | SummonHotkey.Custom { .. } => false
         SummonHotkey.Auto => resolve_summon_hotkey(pref, spotlight_active)
     }
 }

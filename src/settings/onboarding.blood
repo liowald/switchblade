@@ -225,9 +225,11 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
         app_watch_start(mut st, host)
     }
     if completed {
-        let msg = if st.platform.is_linux() { "All set" } else if st.platform.is_windows() {
-            if st.panel.active_hotkey_is_cmd { "All set — Ctrl+Space opens Switchblade" } else { "All set — Alt+Space opens Switchblade" }
-        } else if st.panel.active_hotkey_is_cmd { "All set — ⌘ Space opens Switchblade" } else { "All set — ⌥ Space opens Switchblade" }
+        let msg = if st.platform.is_linux() || !st.panel.active_hotkey_registered {
+            "All set"
+        } else {
+            "All set — ${summon_hotkey_display_label(st.platform, st.panel.active_summon_hotkey)} opens Switchblade"
+        }
         app_set_toast(mut st, msg, now_ns)
     }
 }
@@ -245,7 +247,8 @@ priv fn app_onboarding_next(mut st: LauncherState, mut vs: LauncherViewState, ho
 /// when needed.
 priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd: bool, now_ns: u64) needs { AppServices } {
     if st.platform.is_linux() { return () }
-    if cmd != st.panel.active_hotkey_is_cmd { app_toggle_summon_hotkey(mut st, host, now_ns) }
+    let want = if cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
+    if st.panel.active_summon_hotkey != want { app_set_summon_hotkey(mut st, host, want, now_ns) }
     host_haptic(host, HapticKind.Alignment)
     st.dirty = true
 }
@@ -339,47 +342,66 @@ priv fn app_onboarding_text(mut st: LauncherState, host: HostHandle, ch: i32) ne
 }
 
 /// A click anywhere on the walkthrough: the step dots, Skip, the footer, and the active step's controls.
-priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// Returns true when a control (or the try-it input field) handled the press, false on empty background.
+priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let linux = !st.platform.is_macos()
     let last = st.onboarding.ix + 1 >= onb_step_count(linux)
     if hit_test_onb_dot(px, py, onb_step_count(linux)) is .Some(di) {
         app_onboarding_go(mut st, di)
-    } else if !last && hit_test_onb_skip(px, py) {
+        return true
+    }
+    if !last && hit_test_onb_skip(px, py) {
         app_onboarding_finish(mut st, mut vs, host, false, now_ns)
-    } else if hit_test_footer_hint(vs, px, py) is .Some(lbl) {
+        return true
+    }
+    if hit_test_footer_hint(vs, px, py) is .Some(lbl) {
         if lbl == "Back" {
             if st.onboarding.ix > 0 { app_onboarding_go(mut st, st.onboarding.ix - 1) }
         } else {
             app_onboarding_next(mut st, mut vs, host, now_ns)
         }
-    } else {
-        match st.onb_step() {
-            OnbStep.Deploy => if hit_test_onb_hotkey(px, py, st.platform.is_linux()) is .Some(hi) {
-                app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
-            }
-            OnbStep.TryIt => if hit_test_onb_chip(px, py) is .Some(ci) {
-                app_onboarding_set_query(mut st, onb_sample(ci), .Some(ci))
-            }
-            OnbStep.Permissions => if !st.panel.ax_trusted && hit_test_onb_ax_btn(px, py) {
-                host_request_permission(host, PermissionKind.Accessibility)
-            }
-            OnbStep.Personalize => app_onboarding_personalize_click(mut st, mut vs, host, px, py, now_ns)
+        return true
+    }
+    match st.onb_step() {
+        OnbStep.Deploy => if hit_test_onb_hotkey(px, py, st.platform.is_linux()) is .Some(hi) {
+            app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
+            true
+        } else {
+            false
         }
+        OnbStep.TryIt => if hit_test_onb_chip(px, py) is .Some(ci) {
+            app_onboarding_set_query(mut st, onb_sample(ci), .Some(ci))
+            true
+        } else {
+            hit_test_rect(onb_field_rect(), 0.0, px, py)
+        }
+        OnbStep.Permissions => if !st.panel.ax_trusted && hit_test_onb_ax_btn(px, py) {
+            host_request_permission(host, PermissionKind.Accessibility)
+            true
+        } else {
+            false
+        }
+        OnbStep.Personalize => app_onboarding_personalize_click(mut st, mut vs, host, px, py, now_ns)
     }
 }
 
 /// A click on one of the `Set your feel` rows or the optional Raycast/Alfred import link.
-priv fn app_onboarding_personalize_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+/// Returns true when a control handled the press.
+priv fn app_onboarding_personalize_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, px: f32, py: f32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.platform.is_macos() && hit_test_onb_import(px, py) {
-        if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) }
-        else { app_import(mut st, mut vs, host, false, now_ns) }
-        return ()
+        if !st.is_live() {
+            app_set_toast(mut st, "Import disabled in demo", now_ns)
+        } else {
+            app_import(mut st, mut vs, host, false, now_ns)
+            if st.mode is ViewMode.Onboarding { app_sync_window_level(st, host) }
+        }
+        return true
     }
     match hit_test_onb_feel(px, py, st.platform.is_linux()) {
-        .Some(OnbFeelHit.Accent { ix }) => app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix))
-        .Some(OnbFeelHit.Size { ix }) => app_onboarding_set_scale(mut st, host, ui_scale_slug(ix))
-        .Some(OnbFeelHit.Panel { compact }) => app_onboarding_set_compact(mut st, host, compact)
-        .Some(OnbFeelHit.Finish { ix }) => app_settings_set_app_icon(mut st, host, app_icon_slug(ix), now_ns)
-        .None => ()
+        .Some(OnbFeelHit.Accent { ix }) => { app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix)); true }
+        .Some(OnbFeelHit.Size { ix }) => { app_onboarding_set_scale(mut st, host, ui_scale_slug(ix)); true }
+        .Some(OnbFeelHit.Panel { compact }) => { app_onboarding_set_compact(mut st, host, compact); true }
+        .Some(OnbFeelHit.Finish { ix }) => { app_settings_set_app_icon(mut st, host, app_icon_slug(ix), now_ns); true }
+        .None => false
     }
 }

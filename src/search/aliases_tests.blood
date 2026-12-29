@@ -291,7 +291,7 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
 
 test "Linux shows Search with Aliases right before Fallback Commands, and the empty Aliases page names Ctrl+K" {
     let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
-    assert rows.len() == 6 && rows[4] == SettingRow.Aliases && rows[5] == SettingRow.FallbackCommands
+    assert rows.len() == 7 && rows[5] == SettingRow.Aliases && rows[6] == SettingRow.FallbackCommands
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true
@@ -740,6 +740,39 @@ test "saved colon alias puts its command first in Root while unassigned shortcod
             app_set_query_plain(mut st, ":fire")
             app_refresh_results(mut st, mut vs, host)
             assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Emoji
+        }
+    }
+}
+
+test "exact alias outranks inline color answer while unassigned color stays first" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = al_launcher()
+
+            app_set_query_plain(mut st, "red")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Color && st.rows[0].copy_text == "#FF0000"
+
+            al_select(mut st, mut vs, host, "clipboard history", "cmd:clipboard")
+            assert st.rows[st.selected].uri_key == "cmd:clipboard"
+            app_open_alias_editor_for_row(mut st, st.selected)
+            al_type(mut st, mut vs, host, "red")
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+            assert st.overlay.toast == "Type \"red\" to open Clipboard"
+
+            app_set_query_plain(mut st, "red")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.selected == 0 && st.rows.len() >= 2
+            assert st.rows[0].uri_key == "cmd:clipboard" && st.rows[0].receipt.stratum == 6
+            assert st.rows[1].kind is DisplayRowKind.Color && st.rows[1].copy_text == "#FF0000"
+            assert al_snapshot(mut vs, st).audit_warnings.len() == 0
+
+            let fresh = al_launcher()
+            app_set_query_plain(mut fresh, "red")
+            app_refresh_results(mut fresh, mut vs, host)
+            assert fresh.rows.len() >= 1 && fresh.rows[0].kind is DisplayRowKind.Color && fresh.rows[0].copy_text == "#FF0000"
         }
     }
 }

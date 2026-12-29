@@ -1,0 +1,60 @@
+/// Extra (non-core) fiat currency lookup, ambiguity guards, and whole-unit formatting helpers.
+namespace switchblade
+
+/// Look up an extra fiat currency by exact 3-letter code (ASCII case-insensitive).
+@budget(max_heap_allocs: 0)
+priv fn conv_match_extra_fiat(name: str, rates: RateTable) -> Option<ConvUnit> {
+    let idx = rates_extra_fiat_index(rates, name) ?? return .None
+    .Some(conv_scale(ConvKind.Money, rates.extra_fiat[idx].usd_per, rates.extra_fiat[idx].code.clone()))
+}
+
+/// Look up a core or extra fiat currency directly, bypassing physical units (used for explicit
+/// currency targets such as `default_currency` where `CUP` means Cuban Peso, not volume).
+@budget(max_heap_allocs: 0)
+priv fn conv_match_fiat(name: str, rates: RateTable) -> Option<ConvUnit> {
+    if rates_fiat_index(name) is .Some(i) {
+        return .Some(conv_scale(ConvKind.Money, rates.fiat_usd_per[i], rates_fiat_code(i)))
+    }
+    conv_match_extra_fiat(name, rates)
+}
+
+/// True when a 3-letter uppercase ISO currency code collides with a common English word or unit,
+/// so a lowercase bare query (like `100 all` or `100 try`) must not trigger a conversion without
+/// either uppercase input (`100 ALL`, `100 TRY`) or an explicit currency target (`100 all to usd`).
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_is_ambiguous(code: str) -> bool {
+    match code {
+        "ALL" | "CUP" | "TOP" | "TRY" | "PEN" | "MAD" | "BAM" | "GEL" | "BOB" | "SOS"
+        | "RON" | "ANG" | "MOP" | "STD" | "IMP" | "ERN" | "KID" | "MAN" | "GIP"
+        | "BTN" | "YER" | "TON" | "BAR" | "BIT" => true
+        _ => false
+    }
+}
+
+/// True when `raw` is exactly 3 ASCII uppercase letters.
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_is_upper_code(raw: str) -> bool {
+    raw.len() == 3
+        && std.text.is_ascii_upper(raw.byte(0))
+        && std.text.is_ascii_upper(raw.byte(1))
+        && std.text.is_ascii_upper(raw.byte(2))
+}
+
+/// True when a parsed source unit is an ambiguous extra fiat code typed without all-caps,
+/// meaning it requires an explicit, exact currency target to convert.
+@budget(max_heap_allocs: 0)
+priv fn conv_fx_source_needs_explicit_target(from_unit: ConvUnit, raw_token: str) -> bool {
+    from_unit.kind is ConvKind.Money
+        && conv_fx_is_ambiguous(from_unit.label)
+        && !conv_fx_is_upper_code(raw_token)
+}
+
+/// Currencies written in whole units (ISO 4217 minor-unit 0, plus IDR and HUF).
+@budget(max_heap_allocs: 0)
+priv fn conv_money_is_whole(code: str) -> bool {
+    match code {
+        "BIF" | "CLP" | "DJF" | "GNF" | "HUF" | "IDR" | "ISK" | "JPY" | "KMF" | "KRW"
+        | "PYG" | "RWF" | "UGX" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => true
+        _ => false
+    }
+}

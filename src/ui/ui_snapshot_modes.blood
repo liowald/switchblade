@@ -20,6 +20,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.CmdTabSwitcher => (UiRole.Switch, "", Option<bool>.Some(snap.cmd_tab_switcher)),
         SettingRow.Hyperkey => (UiRole.Row, snap.hyperkey.clone(), Option<bool>.None),
         SettingRow.WindowGaps => (UiRole.Row, snap.window_gaps.clone(), Option<bool>.None),
+        SettingRow.Applications => (UiRole.Row, apps_hidden_label(snap.hidden_apps_n), Option<bool>.None),
         SettingRow.Aliases => (UiRole.Row, aliases_count_label(snap.aliases_n), Option<bool>.None),
         SettingRow.FallbackCommands => (UiRole.Row, snap.fallbacks_label.clone(), Option<bool>.None),
         SettingRow.ImportLauncher => (UiRole.Row, "", Option<bool>.None),
@@ -35,6 +36,7 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
         SettingRow.ClipEnterAction => (UiRole.Row, snap.clip_enter_action.clone(), Option<bool>.None),
         SettingRow.ClipIgnoredApps => (UiRole.Row, settings_ignored_label(snap.clip_ignored_n), Option<bool>.None),
         SettingRow.ClipIgnoredPatterns => (UiRole.Row, settings_ignored_patterns_label(snap.clip_ignored_patterns_n), Option<bool>.None),
+        SettingRow.ClipIgnoreSecrets => (UiRole.Switch, "", Option<bool>.Some(snap.ignore_secrets)),
         SettingRow.LinkPreviews => (UiRole.Switch, "", Option<bool>.Some(snap.link_previews)),
         SettingRow.ClipInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.clip_in_search)),
         SettingRow.FilesInSearch => (UiRole.Switch, "", Option<bool>.Some(snap.files_in_search)),
@@ -64,9 +66,8 @@ priv fn ui_setting_row_state(snap: SettingsSnapshot, row: SettingRow) -> (UiRole
 priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool, hover: Option<u64>, mut els: Vec<UiElement>) {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items } | SettingsPage.IgnoredPatterns { draft, note, items } => {
-            let total = items.len()
-            let (start, shown) = ignored_list_window(total)
+        SettingsPage.IgnoredApps { draft, note, items, scroll } | SettingsPage.IgnoredPatterns { draft, note, items, scroll } => {
+            let (start, shown) = slot_list_window(ignored_list_viewport(items.len()), scroll)
             els.push(UiElement { ref_id: "settings:ignored:input", role: UiRole.SearchBox, label: if page is SettingsPage.IgnoredApps { .. } { "Bundle ID" } else { "Pattern" }, subtitle: note.clone(), value: draft.clone(), rect: settings_page_input_rect() })
             for ii: u64 in 0..shown {
                 els.push(UiElement { ref_id: "settings:ignored:remove:$ii", role: UiRole.Button, label: items[start + ii].clone(), rect: settings_ignored_remove_rect(ii) })
@@ -106,6 +107,7 @@ priv fn ui_emit_settings_page(page: SettingsPage, mod_p: str, redact_clip: bool,
                 if it.on && i + 1 < on_n { els.push(UiElement { ref_id: "settings:fallback:down:$i", parent_ref: row_ref, role: UiRole.Button, label: "Move ${it.title} Down", rect: fallback_move_rect(ry, false) }) }
             }
         }
+        SettingsPage.Applications { items, sel, scroll, .. } => ui_emit_apps_page(items, sel, scroll, hover, mut els)
         SettingsPage.Currency { query, sel, scroll, saved } => ui_emit_currency_page(query, sel, scroll, saved, hover, mut els)
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => {
             for i: u64 in 0..HYPERKEY_ROW_COUNT {
@@ -186,11 +188,11 @@ priv fn ui_mode_scroll_metrics(st: LauncherState) -> (f32, f32, ui.Rect, ui.Rect
         } else {
             (0.0, 0.0, ui.Rect.zero(), ui.Rect.zero())
         }
-    } else if app_list_viewport(st) is .Some(lv) {
+    } else if app_scroll_list(st) is .Some((lv, y)) {
         let max_s = lv.max_scroll()
         let lv_r = ui.Rect.new(0.0, lv.top, PANEL_W, lv.h)
         let crisp_b = if max_s > 0.0 { lv.top + lv.h - SCROLL_CRISP_PAD } else { lv.top + lv.h }
-        (st.scroll_y, max_s, lv_r, ui.Rect.new(0.0, lv.top, PANEL_W, crisp_b - lv.top))
+        (y, max_s, lv_r, ui.Rect.new(0.0, lv.top, PANEL_W, crisp_b - lv.top))
     } else {
         (0.0, 0.0, ui.Rect.zero(), ui.Rect.zero())
     }

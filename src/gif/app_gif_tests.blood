@@ -348,3 +348,39 @@ test "app_gif_imported only clears the query and selects the import when the req
         assert st.live.gif.items[st.live.gif.hits[st.selected]].path == "$lib/aaa.gif"
     }
 }
+
+test "Reload Library keeps the selected GIF in range after files are removed" {
+    provide { std.sys.Host, AppTest } {
+        let tmp = "${std.sys.temp_dir()}/sb-gif-reload-${std.sys.Process.pid()}"
+        defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+        let home = resolve_store_home(tmp, "$tmp/sb")
+        let lib = host_config_path(home, "gifs")
+        std.sys.Fs.make_dir_all(lib)?
+        gif_test_write("$lib/alpha.gif", "GIF89a-a")?
+        gif_test_write("$lib/zeta.gif", "GIF89a-z")?
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Gif, false)
+        st.home = home.clone()
+        st.rt.user_home = tmp.clone()
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.overrides.labs_gif_mode = true
+        let vs = LauncherViewState.new()
+        app_gif_tick(mut st)
+        app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 100)
+        assert st.selected == 1
+        assert st.live.gif.items[st.live.gif.hits[1]].path == "$lib/zeta.gif"
+
+        std.sys.Fs.rename("$lib/alpha.gif", "$lib/alpha.bak")?
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 200)
+        assert st.live.gif.hits.len() == 1 && st.selected == 0
+        assert build_gif_actions(st)[0].title == "Copy GIF"
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 300)
+        assert st.overlay.toast == "Copied zeta"
+
+        std.sys.Fs.rename("$lib/zeta.gif", "$lib/zeta.bak")?
+        app_handle_key(mut st, mut vs, host, 'r', MOD_CMD, 400)
+        assert st.live.gif.hits.len() == 0 && st.selected == 0
+        assert build_gif_actions(st)[0].title == "Reload Library"
+    }
+}

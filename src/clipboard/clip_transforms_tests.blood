@@ -25,6 +25,11 @@ test "clipboard text transforms strip tracking URLs, pretty-print JSON, join lin
     let bare = clip_strip_tracking_url("https://example.com/post?utm_medium=email")
     assert bare is .Some("https://example.com/post")
     assert clip_strip_tracking_url("https://example.com/post?id=42") is .None
+    let frag_q = clip_strip_tracking_url("https://example.org/page?utm_source=x#faq?si=7")
+    assert frag_q is .Some("https://example.org/page#faq?si=7")
+    assert clip_strip_tracking_url("https://example.org/page#faq?si=7") is .None
+    assert clip_strip_tracking_url("https://example.org/page?si=7#faq") is .Some("https://example.org/page#faq")
+    assert clip_strip_tracking_url("https://example.org/page?id=1#faq?utm_source=x") is .None
     let pj = clip_pretty_json("{\"a\":1,\"b\":[2,3]}")
     assert pj is .Some(s) && s.contains("\n  \"a\": 1,\n")
     assert clip_pretty_json("not json") is .None
@@ -34,6 +39,22 @@ test "clipboard text transforms strip tracking URLs, pretty-print JSON, join lin
     assert clip_trim_clean("\n  foo  \n  bar \n") == "foo\nbar"
     assert clip_title_case("hello WORLD from switchblade") == "Hello World From Switchblade"
     assert clip_upper("switchblade") == "SWITCHBLADE"
+}
+
+test "clip_strip_tracking_url decodes percent-encoded query parameter keys" {
+    assert clip_strip_tracking_url("https://example.org/?q=tea&utm%5Fsource=news&fbclid=abc#menu")
+        is .Some("https://example.org/?q=tea#menu")
+    assert clip_strip_tracking_url("https://example.org/?q=tea&UTM%5fmedium=email&%5Fhsenc=1")
+        is .Some("https://example.org/?q=tea")
+    assert clip_strip_tracking_url("https://example.org/?utm%5Fsource=news")
+        is .Some("https://example.org/")
+    // Key-only pairs without '=' are decoded and stripped too.
+    assert clip_strip_tracking_url("https://example.org/?q=tea&utm%5Fsource&%66bclid")
+        is .Some("https://example.org/?q=tea")
+    // Ordinary encoded keys and malformed escapes stay verbatim.
+    assert clip_strip_tracking_url("https://example.org/?foo%5Fbar=1&bad%ZZ=2&utm%5Fsource=x")
+        is .Some("https://example.org/?foo%5Fbar=1&bad%ZZ=2")
+    assert clip_strip_tracking_url("https://example.org/?foo%5Fbar=1&utm%255Fsource=x") is .None
 }
 
 test "clipboard TSV preserves source-app provenance and Root search surfaces clipboard OCR hits" {
@@ -67,4 +88,25 @@ test "inject_root_clipboard_hits clamps tie-breaker past 15000 items without und
     let rows: Vec<DisplayRow> = []
     inject_root_clipboard_hits(mut rows, h, true, "needle", 10, 12)
     assert rows.len() == 1 && rows[0].uri_key == "clip:15001"
+}
+
+test "inject_root_clipboard_hits finds a short word-start match after an earlier mid-word match" {
+    for (text, want) in [("bobcat cat", true), ("bobkit cat", true), ("cat bobcat", true), ("bobcat", false), ("bobcat scatter cat", true)] {
+        let h = ClipboardHistory.new()
+        h.recording = true
+        assert ClipboardHistory.record(mut h, text, 100)
+        let rows: Vec<DisplayRow> = []
+        inject_root_clipboard_hits(mut rows, h, true, "cat", 110, 12)
+        assert (rows.len() == 1) == want
+        let off: Vec<DisplayRow> = []
+        inject_root_clipboard_hits(mut off, h, false, "cat", 110, 12)
+        assert off.len() == 0
+    }
+    // Terms of 5+ bytes still match mid-word.
+    let h = ClipboardHistory.new()
+    h.recording = true
+    assert ClipboardHistory.record(mut h, "unhappy", 100)
+    let rows: Vec<DisplayRow> = []
+    inject_root_clipboard_hits(mut rows, h, true, "happy", 110, 12)
+    assert rows.len() == 1
 }

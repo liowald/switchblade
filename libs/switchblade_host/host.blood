@@ -66,6 +66,7 @@ pub const HYPERKEY_ON: u64 = 1
 pub const HYPERKEY_SHIFT: u64 = 2
 pub const HYPERKEY_QUICK_ESCAPE: u64 = 4
 pub const HYPERKEY_QUICK_CAPS: u64 = 8
+pub const HYPERKEY_QUICK_SUMMON: u64 = 12
 /// Bits 4-5 carry the chosen key for the Windows hook (0 Caps Lock, 1 Right Ctrl, 2 Right Alt); the
 /// macOS remap reads the key from its `hidutil` document and ignores these bits.
 pub const HYPERKEY_KEY_OFFSET: u64 = 4
@@ -307,6 +308,8 @@ pub extern service DesktopHost {
 
     fn ax_read_context(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_ax_read_context"
     fn ax_paste_back(host: u64, text: [u8], cursor_back: u64) -> u64 = "switchblade_mac_ax_paste_back"
+    /// Paste `text` into the previous frontmost app with concealed and transient clipboard markers.
+    fn ax_paste_back_secret(host: u64, text: [u8]) -> u64 = "switchblade_mac_ax_paste_back_secret"
     fn ax_paste_back_image(host: u64, path: [u8]) -> u64 = "switchblade_mac_ax_paste_back_image"
     /// Paste `text` with its RTF and HTML flavors into the previous frontmost app via the pasteboard + ⌘V.
     fn ax_paste_back_rich(host: u64, text: [u8], rtf: [u8], html: [u8]) -> u64 = "switchblade_mac_ax_paste_back_rich"

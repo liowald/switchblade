@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
 
-priv const SETTING_ROW_COUNT: u64 = 48
+priv const SETTING_ROW_COUNT: u64 = 50
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -39,10 +39,11 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
         .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
         .WindowGaps => SettingMeta { row: SettingRow.WindowGaps, support: PlatformSupport.All, slug: "window_gaps", title: "Window Gaps", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "window gaps tile tiling snap margin padding spacing border general", linux_keywords: "", cycles: true }
+        .Applications => SettingMeta { row: SettingRow.Applications, support: PlatformSupport.All, slug: "applications", title: "Applications", symbol: "macwindow", section: SettingsSection.Search, keywords: "applications apps app hide hidden unhide show visible alias search root", linux_keywords: "", cycles: false }
         .Aliases => SettingMeta { row: SettingRow.Aliases, support: PlatformSupport.All, slug: "aliases", title: "Aliases", symbol: "tag", section: SettingsSection.Search, keywords: "aliases alias nickname abbreviation short name keyword search root", linux_keywords: "", cycles: false }
         .FallbackCommands => SettingMeta { row: SettingRow.FallbackCommands, support: PlatformSupport.All, slug: "fallback_commands", title: "Fallback Commands", symbol: "arrow.turn.down.right", section: SettingsSection.Search, keywords: "fallback fallbacks no results nothing matches search web google github ask ai quicklinks order", linux_keywords: "", cycles: false }
         .ImportLauncher => SettingMeta { row: SettingRow.ImportLauncher, support: PlatformSupport.MacOnly, slug: "import_launcher", title: "Import from Raycast or Alfred", symbol: "square.and.arrow.down", section: SettingsSection.General, keywords: "import migrate raycast alfred snippets quicklinks json alfredsnippets general", linux_keywords: "", cycles: false }
-        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt space toggle hotkeys", linux_keywords: "", cycles: false }
+        .SummonHotkey => SettingMeta { row: SettingRow.SummonHotkey, support: PlatformSupport.MacAndWindows, slug: "summon_hotkey", title: "Summon Hotkey", symbol: "command.square", section: SettingsSection.Hotkeys, keywords: "shortcut keybind spotlight cmd command option alt ctrl control space custom record toggle hotkeys", linux_keywords: "", cycles: false }
         .ClipboardHistory => SettingMeta { row: SettingRow.ClipboardHistory, support: PlatformSupport.All, slug: "clipboard_history", title: "Clipboard History", symbol: "doc.on.clipboard", section: SettingsSection.Clipboard, keywords: "clipboard record recording pause paste history", linux_keywords: "", cycles: false }
         .ClipRetention => SettingMeta { row: SettingRow.ClipRetention, support: PlatformSupport.All, slug: "clip_retention", title: "Retention", symbol: "clock.arrow.circlepath", section: SettingsSection.Clipboard, keywords: "clipboard keep clips for retention expiry expire prune age days history", linux_keywords: "", cycles: true }
         .ClipMaxItems => SettingMeta { row: SettingRow.ClipMaxItems, support: PlatformSupport.All, slug: "clip_max_items", title: "History Size", symbol: "tray.full", section: SettingsSection.Clipboard, keywords: "clipboard limit cap size items history", linux_keywords: "", cycles: true }
@@ -50,6 +51,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .ClipEnterAction => SettingMeta { row: SettingRow.ClipEnterAction, support: PlatformSupport.All, slug: "clip_enter_action", title: "Return Key", symbol: "return", section: SettingsSection.Clipboard, keywords: "clipboard enter return paste copy default behavior", linux_keywords: "", cycles: true }
         .ClipIgnoredApps => SettingMeta { row: SettingRow.ClipIgnoredApps, support: PlatformSupport.All, slug: "clip_ignored_apps", title: "Ignored Apps", symbol: "hand.raised.slash", section: SettingsSection.Clipboard, keywords: "clipboard ignore skip exclude bundle id app recording", linux_keywords: "", cycles: false }
         .ClipIgnoredPatterns => SettingMeta { row: SettingRow.ClipIgnoredPatterns, support: PlatformSupport.All, slug: "clip_ignored_patterns", title: "Ignored Patterns", symbol: "text.badge.xmark", section: SettingsSection.Clipboard, keywords: "clipboard ignored patterns ignore pattern wildcard glob secret token skip exclude recording", linux_keywords: "", cycles: false }
+        .ClipIgnoreSecrets => SettingMeta { row: SettingRow.ClipIgnoreSecrets, support: PlatformSupport.All, slug: "clip_ignore_secrets", title: "Ignore API Keys & Secrets", symbol: "lock.shield", section: SettingsSection.Clipboard, keywords: "clipboard ignore api key keys secret secrets token tokens credential credentials private pem skip exclude recording", linux_keywords: "", cycles: false }
         .LinkPreviews => SettingMeta { row: SettingRow.LinkPreviews, support: PlatformSupport.All, slug: "link_previews", title: "Link Previews", symbol: "link", section: SettingsSection.Clipboard, keywords: "clipboard link preview previews url rich card metadata github fetch unfurl", linux_keywords: "", cycles: false }
         .ClipInSearch => SettingMeta { row: SettingRow.ClipInSearch, support: PlatformSupport.All, slug: "clip_in_search", title: "Show Clipboard Items in Search", symbol: "magnifyingglass", section: SettingsSection.Search, keywords: "clipboard history clips root search results command palette", linux_keywords: "", cycles: false }
         .FilesInSearch => SettingMeta { row: SettingRow.FilesInSearch, support: PlatformSupport.All, slug: "files_in_search", title: "Show Files in Search", symbol: "doc.text", section: SettingsSection.Search, keywords: "files folders documents root search results hide", linux_keywords: "", cycles: false }
@@ -79,15 +81,16 @@ pub fn SettingRow.from_ix(i: u64) -> SettingRow {
         0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
         4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .ScreenShare
         8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .ClipInSearch, 11 => .LabsHideRowTypes
-        12 => .LabsInlineGhost, 13 => .Aliases, 14 => .FallbackCommands, 15 => .Appearance
-        16 => .Glass, 17 => .Accent, 18 => .UiScale, 19 => .LabsFocusedSearch
-        20 => .Widgets, 21 => .AppIcon, 22 => .SummonHotkey, 23 => .CmdTabSwitcher
-        24 => .Hyperkey, 25 => .ClipboardHistory, 26 => .ClipEnterAction, 27 => .LinkPreviews
-        28 => .ClipRetention, 29 => .ClipMaxItems, 30 => .ClipMaxBytes, 31 => .ClipIgnoredApps
-        32 => .ClipIgnoredPatterns, 33 => .ExtensionsFolder, 34 => .AiCommandsModel, 35 => .OpenCodeUrl
-        36 => .OpenCodePassword, 37 => .OpenCodeCliHint, 38 => .Accessibility, 39 => .Camera
-        40 => .Calendar, 41 => .Contacts, 42 => .AutoUpdates, 43 => .CheckUpdates
-        44 => .SendFeedback, 45 => .LabsExpandMotion, 46 => .GlassKnobs, _ => .LabsGifMode
+        12 => .LabsInlineGhost, 13 => .Applications, 14 => .Aliases, 15 => .FallbackCommands
+        16 => .Appearance, 17 => .Glass, 18 => .Accent, 19 => .UiScale
+        20 => .LabsFocusedSearch, 21 => .Widgets, 22 => .AppIcon, 23 => .SummonHotkey
+        24 => .CmdTabSwitcher, 25 => .Hyperkey, 26 => .ClipboardHistory, 27 => .ClipEnterAction
+        28 => .LinkPreviews, 29 => .ClipRetention, 30 => .ClipMaxItems, 31 => .ClipMaxBytes
+        32 => .ClipIgnoredApps, 33 => .ClipIgnoredPatterns, 34 => .ClipIgnoreSecrets, 35 => .ExtensionsFolder
+        36 => .AiCommandsModel, 37 => .OpenCodeUrl, 38 => .OpenCodePassword, 39 => .OpenCodeCliHint
+        40 => .Accessibility, 41 => .Camera, 42 => .Calendar, 43 => .Contacts
+        44 => .AutoUpdates, 45 => .CheckUpdates, 46 => .SendFeedback, 47 => .LabsExpandMotion
+        48 => .GlassKnobs, _ => .LabsGifMode
     }
 }
 
@@ -230,35 +233,17 @@ priv fn perm_state_from_bits(bits: u64, shift: u64) -> PermState {
     if v == 1 { PermState.Granted } else if v == 0 { PermState.NotAsked } else { PermState.Denied }
 }
 
-@derive(Eq, Copy)
-pub enum ActiveSummonKey {
-    CmdSpace,
-    OptSpace,
-    None,
-}
-
-priv fn settings_summon_hotkey_label(active: ActiveSummonKey, spotlight_owns_cmd_space: bool) -> str {
-    if active is ActiveSummonKey.None {
-        "None (unavailable)"
-    } else if active is ActiveSummonKey.CmdSpace {
-        "⌘ Space"
-    } else if spotlight_owns_cmd_space {
-        "⌥ Space · Click for ⌘Space"
-    } else {
-        "⌥ Space"
-    }
-}
-
 priv fn app_sync_hotkey_cmds(mut st: LauncherState) {
     if !st.platform.is_macos() { return () }
+    let cur = summon_hotkey_compact_label(st.platform, st.panel.active_summon_hotkey)
     let (title, sub) = if !st.panel.active_hotkey_registered {
         ("Switch Summon Hotkey", "No summon hotkey active · select to retry")
-    } else if st.panel.active_hotkey_is_cmd {
+    } else if st.panel.active_summon_hotkey is SummonHotkey.CmdSpace {
         ("Switch Summon Hotkey", "Currently ⌘Space · switch to ⌥Space")
     } else if st.panel.spotlight_owns_cmd_space {
-        ("Use ⌘Space (Disable Spotlight)", "Disable macOS Spotlight ⌘Space and switch from ⌥Space")
+        ("Use ⌘Space (Disable Spotlight)", "Disable macOS Spotlight ⌘Space and switch from $cur")
     } else {
-        ("Switch Summon Hotkey", "Currently ⌥Space · switch to ⌘Space")
+        ("Switch Summon Hotkey", "Currently $cur · switch to ⌘Space")
     }
     let kws = "summon hotkey shortcut use cmd space disable spotlight opt option toggle switch"
     for i: u64 in 0..st.catalog.cmds.len() {
@@ -326,6 +311,7 @@ pub struct SettingsSnapshot {
     pub cmd_tab_switcher: bool = false
     pub hyperkey: str = "Off"
     pub window_gaps: str = "0 pt"
+    pub hidden_apps_n: u64 = 0
     pub aliases_n: u64 = 0
     pub fallbacks_label: str = "Google, GitHub"
     pub snippets_auto_expand: bool = true
@@ -336,6 +322,7 @@ pub struct SettingsSnapshot {
     pub clip_enter_action: str = "Paste to App"
     pub clip_ignored_n: u64 = 0
     pub clip_ignored_patterns_n: u64 = 0
+    pub ignore_secrets: bool = true
     pub link_previews: bool = true
     pub clip_in_search: bool = true
     pub files_in_search: bool = true
@@ -404,16 +391,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         glass: glass_preset_name(st.panel.glass.preset),
         glass_backdrop: if st.platform.is_windows() { glass_backdrop_name(st.panel.glass.backdrop) } else { "" },
         knobs_open: st.panel.knobs_open,
-        summon_hotkey: if st.platform.is_linux() {
-            ""
-        } else if !st.panel.active_hotkey_registered {
-            settings_summon_hotkey_label(ActiveSummonKey.None, false)
-        } else if st.platform.is_windows() {
-            windows_summon_label(st.panel.active_hotkey_is_cmd)
-        } else {
-            let active_key = if st.panel.active_hotkey_is_cmd { ActiveSummonKey.CmdSpace } else { ActiveSummonKey.OptSpace }
-            settings_summon_hotkey_label(active_key, st.panel.spotlight_owns_cmd_space)
-        },
+        summon_hotkey: summon_hotkey_settings_label(st),
         login_item: st.panel.login_item_enabled,
         dock_icon: st.overrides.show_dock_icon,
         menu_bar_icon: st.overrides.show_menu_bar_icon,
@@ -421,6 +399,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
         hyperkey: hyperkey_settings_summary(st),
         window_gaps: if st.platform.is_windows() { "${st.overrides.window_gaps_pt} px" } else { win_gaps_label(st.overrides.window_gaps_pt) },
+        hidden_apps_n: settings_hidden_apps(st),
         aliases_n: st.overrides.aliases.len(),
         fallbacks_label: fallback_summary(app_fallback_items(st)),
         snippets_auto_expand: snippet_auto_expand_enabled(st.platform, st.overrides),
@@ -431,6 +410,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         clip_enter_action: st.overrides.clip_enter_action.label(),
         clip_ignored_n: st.overrides.clip_ignore.len(),
         clip_ignored_patterns_n: st.overrides.ignored_patterns.len(),
+        ignore_secrets: st.overrides.ignore_secrets,
         link_previews: st.overrides.link_previews,
         clip_in_search: st.overrides.clip_in_search,
         files_in_search: st.overrides.files_in_search,
@@ -512,6 +492,12 @@ priv fn app_toggle_files_in_search(mut st: LauncherState, host: HostHandle, now_
     st.overrides.files_in_search = next
     if !next { st.rows.retain(|r: DisplayRow| -> bool { !(r.kind is DisplayRowKind.Entry) }) }
     app_commit_override_toggle(mut st, host, next, "Files shown in search", "Files hidden from search", now_ns)
+}
+
+priv fn app_toggle_ignore_secrets(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    let next = !st.overrides.ignore_secrets
+    st.overrides.ignore_secrets = next
+    app_commit_override_toggle(mut st, host, next, "Ignore API Keys & Secrets on", "Ignore API Keys & Secrets off", now_ns)
 }
 
 priv fn app_toggle_link_previews(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
@@ -694,9 +680,10 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.AppIcon => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.AppIcon, SettingRow.AppIcon)
         SettingRow.Widgets => app_enter_mode_from_settings(mut st, mut vs, host, ViewMode.Widgets, SettingRow.Widgets)
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
-        SettingRow.SummonHotkey => app_toggle_summon_hotkey(mut st, host, now_ns)
+        SettingRow.SummonHotkey => app_open_summon_hotkey_recorder(mut st, host)
         SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
+        SettingRow.Applications => app_open_apps_page(mut st)
         SettingRow.Aliases => app_open_aliases_page(mut st)
         SettingRow.FallbackCommands => app_open_fallbacks_page(mut st)
         SettingRow.ImportLauncher => if !st.is_live() { app_set_toast(mut st, "Import disabled in demo", now_ns) } else { app_import(mut st, mut vs, host, false, now_ns) }
@@ -709,6 +696,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction => app_settings_step(mut st, host, true, now_ns)
         SettingRow.ClipIgnoredApps => app_open_ignored_apps_page(mut st)
         SettingRow.ClipIgnoredPatterns => app_open_ignored_patterns_page(mut st)
+        SettingRow.ClipIgnoreSecrets => app_toggle_ignore_secrets(mut st, host, now_ns)
         SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
         SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
         SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)

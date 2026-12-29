@@ -670,7 +670,7 @@ priv fn app_oc_reply_permission(mut st: LauncherState, host: HostHandle, sid: st
 }
 
 /// Apply queued link-preview wire records (e.g. eviction `ERR\t...`) without `LauncherViewState`.
-priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) needs { Store } {
+priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) needs { Store, std.sys.Clock } {
     let any_updated = false
     for rec in recs {
         if link_parse_wire_record(rec, now_s) is .Some((url, meta)) {
@@ -682,7 +682,7 @@ priv fn app_apply_lp_errs_at(mut st: LauncherState, recs: Vec<str>, now_s: i64) 
     }
     if any_updated {
         app_save_clipboard(st)
-        if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_at(mut st, app_selected_clip_id(st), now_s) }
+        if st.mode is ViewMode.Clipboard { app_refresh_clip_keep_local(mut st, app_selected_clip_id(st), now_s) }
         if widget_tick_visible(st) && st.live.widgets_cfg.is_enabled(WidgetKind.Clipboard) {
             app_sync_live_widgets(mut st, now_s)
         }

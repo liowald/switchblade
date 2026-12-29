@@ -66,6 +66,8 @@ test "macOS updater relaunches silently in the background and probes display-sle
     provide { std.sys.FsSys, std.sys.SystemFs } {
         let m: str = std.sys.Fs.read_text("libs/switchblade_host/mac/update_mac.m")?
         assert std.text.contains(m, "exec \\\"$3\\\" -g -n \\\"$2\\\" --args --background")
+        assert std.text.contains(m, "POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT")
+        assert std.text.contains(m, "switchblade_mac_ctl_stop(0)")
         assert std.text.contains(m, "UPD_HEALTHY_UPTIME_NS")
         assert std.text.contains(m, "upd_cleanup_previous_if_healthy")
         assert std.text.contains(m, "upd_restore_previous_bundle")

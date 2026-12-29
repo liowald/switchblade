@@ -141,6 +141,8 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
                             app_run_system_action(mut st, mut vs, host, act, now_ns)
                         } else if st.visible && st.mode == view && !(view is ViewMode.Root) && !(act is SystemAction.SaveCurrentPage) && !(act is SystemAction.CreateSnippet && !snip_editor_open(st)) && !(act is SystemAction.EditAiModel && !(st.panel.settings.page is SettingsPage.AiModel { .. })) && !(act is SystemAction.OpenPasteDeck && !st.overlay.paste_deck.open) {
                             app_hide(mut st, host)
+                        } else if act is SystemAction.OpenTranslator {
+                            app_tr_launch(mut st, mut vs, host, now_ns)
                         } else {
                             if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
                             app_run_system_action(mut st, mut vs, host, act, now_ns)
@@ -157,7 +159,7 @@ priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, 
 priv fn hotkey_item_title(cmds: Vec<SystemCmd>, key: str) -> str {
     if key.starts_with("app:") {
         let low = std.text.lower(key)
-        let end = if key.ends_with(".app") || low.ends_with(".exe") || low.ends_with(".lnk") { key.len() - 4 } else { key.len() }
+        let end = if key.ends_with(".app") || low.ends_with(".exe") || low.ends_with(".lnk") { key.len() - 4 } else if low.ends_with(".desktop") { key.len() - 8 } else { key.len() }
         let start: u64 = end
         while start > 4 && key.byte(start - 1) != '/' && key.byte(start - 1) != '\\' { start = start - 1 }
         if start == end { "Application" } else { key[start..end].clone() }
@@ -199,6 +201,20 @@ priv fn app_open_hotkey_recorder(mut st: LauncherState, host: HostHandle, key: s
     if !st.overlay.actions.open { ActionsMenuState.open_with(mut st.overlay.actions, []) }
     st.overlay.actions.rec = HotkeyRecorderState.for_item(HotkeyRecorderTarget { key: key.clone(), title: title.clone(), existing: existing.clone(), icon_path: icon_path.clone(), symbol: symbol.clone() })
     st.overlay.actions.rec.existing = app_hotkey_label(st, existing)
+    app_suspend_custom_hotkeys(host)
+    host_hotkey_recorder(host, true)
+    st.dirty = true
+}
+
+/// Open the ⌘K popover's recorder for the global Summon Hotkey.
+priv fn app_open_summon_hotkey_recorder(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    if st.platform.is_linux() { return () }
+    let existing = if st.panel.active_hotkey_registered { summon_hotkey_raw_label(st.panel.active_summon_hotkey) } else { "" }
+    app_open_actions(mut st, host)
+    if !st.overlay.actions.open { ActionsMenuState.open_with(mut st.overlay.actions, []) }
+    st.overlay.actions.rec = HotkeyRecorderState.for_item(HotkeyRecorderTarget { key: SUMMON_RECORDER_KEY, title: SUMMON_HOTKEY_TITLE, existing: existing.clone(), icon_path: "", symbol: "command.square" })
+    st.overlay.actions.rec.existing = app_hotkey_label(st, existing)
+    st.overlay.actions.rec.summon_can_reset = !(st.overrides.summon_hotkey is SummonHotkey.Auto)
     app_suspend_custom_hotkeys(host)
     host_hotkey_recorder(host, true)
     st.dirty = true
@@ -292,7 +308,11 @@ priv fn app_set_recorder_note(mut st: LauncherState, msg: str) {
 }
 
 priv fn app_recorder_summon_note(mut st: LauncherState) {
-    app_set_recorder_note(mut st, "Reserved for Summon Switchblade")
+    if st.overlay.actions.rec.is_summon() {
+        app_set_recorder_note(mut st, "Already your summon shortcut")
+    } else {
+        app_set_recorder_note(mut st, "Reserved for Summon Switchblade")
+    }
 }
 
 priv fn app_recorder_mods(mut st: LauncherState, mods: u32) {
@@ -323,7 +343,8 @@ priv fn app_recorder_offer(mut st: LauncherState, owner: UserHotkey) {
 }
 
 priv fn app_recorder_reserved(st: LauncherState, kc: u32, mods: u32) -> bool {
-    let summon = summon_user_hotkey(st.panel.active_hotkey_is_cmd)
+    if st.platform.is_linux() || !st.panel.active_hotkey_registered { return false }
+    let summon = summon_user_hotkey(st.panel.active_summon_hotkey)
     kc == summon.mac_keycode && mods == summon.mods
 }
 
@@ -338,7 +359,7 @@ priv fn app_finish_hotkey_registration(mut st: LauncherState, mut vs: LauncherVi
         st.overrides.hotkeys = original.clone()
         app_probe_hotkey_apps(mut st)
         app_suspend_custom_hotkeys(host)
-        let reason = if too_many { "Remove a shortcut first (limit $HOTKEY_CUSTOM_MAX)" } else if taken { "$display is in use by another app" } else { "Couldn’t save shortcuts" }
+        let reason = if too_many { "Remove a shortcut first (limit $HOTKEY_CUSTOM_MAX)" } else if taken { if st.platform.is_linux() { "Shortcut unavailable (in use, or no X11/GlobalShortcuts portal)" } else { "$display is in use by another app" } } else { "Couldn’t save shortcuts" }
         app_set_recorder_note(mut st, reason)
         return ()
     }
@@ -349,8 +370,95 @@ priv fn app_finish_hotkey_registration(mut st: LauncherState, mut vs: LauncherVi
     app_set_toast(mut st, "Shortcut $display saved for $title", now_ns)
 }
 
+priv fn app_recorder_bind_summon(mut st: LauncherState, host: HostHandle, kc: u32, mods: u32, label: str, confirm: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let next = summon_hotkey_from_chord(kc, mods)
+    if st.panel.active_hotkey_registered && next == st.panel.active_summon_hotkey && st.overrides.summon_hotkey == next {
+        app_set_recorder_note(mut st, "Already your summon shortcut")
+        return ()
+    }
+    if confirm && st.overlay.actions.rec.before != st.overrides.hotkeys {
+        app_set_recorder_note(mut st, "Shortcuts changed. Press the keys again.")
+        return ()
+    }
+    let owners: Vec<str> = []
+    for h in st.overrides.hotkeys {
+        if h.mac_keycode == kc && h.mods == mods { owners.push(h.key.clone()) }
+    }
+    if owners.len() > 1 {
+        app_set_recorder_note(mut st, "Multiple owners. Remove duplicates in Hotkeys.")
+        return ()
+    }
+    if confirm && owners.len() == 0 {
+        app_set_recorder_note(mut st, "Shortcut changed. Press the keys again.")
+        return ()
+    }
+    if owners.len() == 1 {
+        app_probe_hotkey_apps(mut st)
+        if !confirm {
+            app_recorder_offer(mut st, UserHotkey { key: owners[0].clone(), mac_keycode: kc, mods, label: app_hotkey_label(st, label) })
+            return ()
+        }
+        if !(st.overlay.actions.rec.pending is .Some(owner) && owner.key == owners[0]) {
+            app_set_recorder_note(mut st, "Shortcut changed. Press the keys again.")
+            return ()
+        }
+    }
+    let original_hotkeys = st.overrides.hotkeys.clone()
+    let prev_pref = st.overrides.summon_hotkey
+    let prev_active = st.panel.active_summon_hotkey
+    let prev_reg = st.panel.active_hotkey_registered
+    let prev_sp = st.panel.spotlight_owns_cmd_space
+    if owners.len() == 1 { let _ = OverrideStore.clear_hotkey(mut st.overrides, owners[0]) }
+    match app_apply_summon_hotkey(mut st, host, next, true) {
+        .Err(err) => {
+            st.overrides.hotkeys = original_hotkeys
+            app_set_recorder_note(mut st, err)
+        }
+        .Ok(msg) => {
+            if !app_save_bindings(st) {
+                st.overrides.hotkeys = original_hotkeys
+                app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+                app_set_recorder_note(mut st, "Couldn’t save shortcuts")
+                return ()
+            }
+            app_recorder_close(mut st, host)
+            app_rebuild_rows(mut st, host)
+            app_set_toast(mut st, msg, now_ns)
+        }
+    }
+}
+
+priv fn app_recorder_reset_summon(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let sp = if st.platform.is_macos() && st.is_live() { host_spotlight_cmd_space_active() } else { st.panel.spotlight_owns_cmd_space }
+    let target = summon_resolve_target(st.platform, SummonHotkey.Auto, sp)
+    let (kc, mods) = summon_hotkey_chord(target)
+    if OverrideStore.find_hotkey_key(st.overrides, kc, mods) is .Some(key) {
+        let (title, _, _) = hotkey_row_label(st, key)
+        app_set_recorder_note(mut st, "Default is used by $title")
+        return ()
+    }
+    let prev_pref = st.overrides.summon_hotkey
+    let prev_active = st.panel.active_summon_hotkey
+    let prev_reg = st.panel.active_hotkey_registered
+    let prev_sp = st.panel.spotlight_owns_cmd_space
+    match app_apply_summon_hotkey(mut st, host, SummonHotkey.Auto, true) {
+        .Err(err) => app_set_recorder_note(mut st, err)
+        .Ok(msg) => {
+            if !app_save_bindings(st) {
+                app_rollback_summon_hotkey(mut st, host, prev_pref, prev_active, prev_reg, prev_sp)
+                app_set_recorder_note(mut st, "Couldn’t save shortcuts")
+                return ()
+            }
+            app_recorder_close(mut st, host)
+            app_rebuild_rows(mut st, host)
+            app_set_toast(mut st, msg, now_ns)
+        }
+    }
+}
+
 priv fn app_recorder_bind(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, kc: u32, mods: u32, label: str, confirm: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     let key = st.overlay.actions.rec.key.clone()
+    if key == SUMMON_RECORDER_KEY { app_recorder_bind_summon(mut st, host, kc, mods, label, confirm, now_ns); return () }
     if app_recorder_reserved(st, kc, mods) { app_recorder_summon_note(mut st); return () }
     if confirm && st.overlay.actions.rec.before != st.overrides.hotkeys {
         app_set_recorder_note(mut st, "Shortcuts changed. Press the keys again.")
@@ -409,12 +517,15 @@ priv fn app_recorder_key(mut st: LauncherState, mut vs: LauncherViewState, host:
             app_recorder_close(mut st, host)
         }
     } else if key == KEY_BACKSPACE && bare {
-        if st.overlay.actions.rec.can_remove() {
+        if st.overlay.actions.rec.is_summon() {
+            if st.overlay.actions.rec.can_remove() { app_recorder_reset_summon(mut st, host, now_ns) }
+            else { app_set_recorder_note(mut st, "Already using default shortcut") }
+        } else if st.overlay.actions.rec.can_remove() {
             app_clear_hotkey(mut st, mut vs, host, st.overlay.actions.rec.key.clone(), st.overlay.actions.rec.title.clone(), now_ns)
         } else { app_set_recorder_note(mut st, "No shortcut to remove") }
     } else {
         match hotkey_chord(mods, key, mac_keycode) {
-            HotkeyChord.NeedsModifier => app_set_recorder_note(mut st, if st.platform.is_windows() { "Add Ctrl, Alt, or Win" } else { "Add ⌘, ⌥, or ⌃ (F-keys work bare)" })
+            HotkeyChord.NeedsModifier => app_set_recorder_note(mut st, if st.platform.is_windows() { "Add Ctrl, Alt, or Win" } else if st.platform.is_linux() { "Add Ctrl, Alt, or Super (F-keys work bare)" } else { "Add ⌘, ⌥, or ⌃ (F-keys work bare)" })
             HotkeyChord.Unsupported => app_set_recorder_note(mut st, "Unsupported key for a shortcut")
             HotkeyChord.Reserved { label } => {
                 let note = if st.platform.is_windows() { "${shortcut_text(st.platform, label)} is reserved — try adding Shift or Alt" } else { "$label is reserved — try adding ⇧ or ⌥" }
@@ -433,7 +544,7 @@ priv fn app_recorder_click(mut st: LauncherState, mut vs: LauncherViewState, hos
         app_recorder_close(mut st, host)
     } else if hint == "Replace" && st.overlay.actions.rec.pending is .Some {
         app_recorder_key(mut st, mut vs, host, KEY_RETURN, 0, 0, now_ns)
-    } else if hint == "Delete" && st.overlay.actions.rec.can_remove() {
+    } else if hint == st.overlay.actions.rec.remove_label() && st.overlay.actions.rec.can_remove() {
         app_recorder_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 0, now_ns)
     }
 }

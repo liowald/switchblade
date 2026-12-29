@@ -442,7 +442,7 @@ static void *ctl_accept_thread(void *arg) {
     while (!atomic_load(&g_ctl_stop_flag)) {
         int lfd = atomic_load(&g_ctl_listen);
         if (lfd < 0) break;
-        int cfd = accept(lfd, NULL, NULL);
+        int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) {
             if (errno == EINTR) continue;
             break;

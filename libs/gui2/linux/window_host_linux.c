@@ -1,8 +1,14 @@
 // WindowHost services outside the Linux shell. Desktop-specific operations that
 // have no Linux implementation return unsupported and leave outputs untouched.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "gui2_linux.h"
+#include "a11y_linux_atspi.h"
 
-uint64_t blood_ui_capabilities(void) { return UI_CAP_ICONS | UI_CAP_GLASS | UI_CAP_UI_SCALE | UI_CAP_IME; }
+uint64_t blood_ui_capabilities(void) {
+    return UI_CAP_ICONS | UI_CAP_GLASS | UI_CAP_UI_SCALE | UI_CAP_A11Y | UI_CAP_IME;
+}
 uint64_t blood_ui_set_window_level(uint64_t host, uint64_t level) { (void)host; (void)level; return 0; }
 void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) { gui2_linux_shell_set_logical_size(host, w_pt, h_pt); }
 uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
@@ -22,13 +28,11 @@ uint64_t blood_ui_a11y_update(
     const uint8_t *text_bytes, uint64_t text_len,
     uint64_t focus_id, uint64_t has_focus
 ) {
-    (void)host; (void)nodes; (void)node_count; (void)removed; (void)removed_count;
-    (void)text_bytes; (void)text_len; (void)focus_id; (void)has_focus;
-    return 0;
+    return sb_a11y_linux_update(host, nodes, node_count, removed, removed_count,
+                                text_bytes, text_len, focus_id, has_focus);
 }
 uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
-    (void)host; (void)text; (void)text_len; (void)polite;
-    return 0;
+    return sb_a11y_linux_announce(host, text, text_len, polite);
 }
 uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint64_t count) {
     return gui2_linux_shell_set_ime_cursor(host, cursor, count);

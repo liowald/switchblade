@@ -142,7 +142,7 @@ priv fn app_running_announcement(mut st: LauncherState) -> str {
     ""
 }
 
-/// Keep the Windows IMM32 context active and anchored at the search caret in text-accepting modes.
+/// Keep the Windows IMM32 and Linux Wayland text-input-v3 context active and anchored at the search caret in text-accepting modes.
 priv fn app_win_ime_cursor(st: LauncherState, host: HostHandle) needs { Panel } {
     let no_text = !st.overlay.actions.open && (st.mode is ViewMode.Camera | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall)
     if !st.visible || st.overlay.actions.recording() || !(st.overlay.card is PanelCard.None) || no_text {
@@ -167,7 +167,7 @@ priv fn app_present(host: HostHandle, mut st: LauncherState, mut vs: LauncherVie
     }
     if !st.headless {
         if st.mode is ViewMode.Translate { app_tr_ime_cursor(mut st, host) }
-        else if st.platform.is_windows() { app_win_ime_cursor(st, host) }
+        else if st.platform.is_windows() || st.platform.is_linux() { app_win_ime_cursor(st, host) }
     }
     host_weather_sync(host, mut st, t_ns)
     app_encode_frame(mut st, mut vs, t_ns)
@@ -207,13 +207,9 @@ priv fn app_hit_mode_row(st: LauncherState, px: f32, py: f32) -> Option<u64> {
             hit_test_list_row(ql_picker_viewport(st.overlay.ql_editor.picker), px, py, st.scroll_y)
         } else if st.overlay.ql_editor.editing { .None }
         else { hit_test_ql_row(px, py, st.scroll_y, st.catalog.quicklink_indices.len()) }
-        ViewMode.Settings => if st.panel.settings.page is SettingsPage.Aliases { items, scroll, .. } {
-            alias_page_hit(aliases_page_viewport(items.len()), px, py, scroll)
-        } else if st.panel.settings.page is SettingsPage.Hyperkey {
+        ViewMode.Settings => if st.panel.settings.page is SettingsPage.Hyperkey {
             hit_test_hyperkey_row(px, py)
-        } else if st.panel.settings.page is SettingsPage.Currency { query, scroll, .. } {
-            hit_test_list_row(currency_page_viewport(currency_matches(query).len()), px, py, scroll)
-        } else if settings_has_page(st) { .None } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
+        } else if settings_has_page(st) { settings_page_hit_row(st.panel.settings.page, px, py) } else { hit_test_list_row(settings_state_viewport(st), px, py, st.scroll_y) }
         ViewMode.AppIcon => hit_test_studio3d_finish_card(px, py)
         ViewMode.Timers => hit_test_timer_row(px, py, st.scroll_y, st.live.timers.items.len())
         ViewMode.Gif => hit_test_gif_tile(px, py, st.scroll_y, st.live.gif.hits.len())
@@ -258,6 +254,7 @@ priv fn app_begin_event_batch(mut st: LauncherState) {
 priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ev: ui.HostEvent, latest_t: u64) needs { AppServices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let was_visible = st.visible
     let was_translate = st.mode is ViewMode.Translate
+    let was_onboarding = st.mode is ViewMode.Onboarding
     let was_actions = st.overlay.actions.open
     let was_card_none = st.overlay.card is PanelCard.None
     let kind = host_event_kind(ev)
@@ -465,7 +462,11 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
                 app_oc_sync_password(mut st)
                 st.dirty = true
             }
-            if st.mode is ViewMode.Onboarding { app_onboarding_tick(mut st, host, latest_t) }
+            if st.mode is ViewMode.Onboarding {
+                // macOS restores NSStatusWindowLevel on NSWindowDidBecomeKeyNotification.
+                app_sync_window_level(st, host)
+                app_onboarding_tick(mut st, host, latest_t)
+            }
             app_contacts_on_focus(mut st, host)
             app_menu_items_on_focus(mut st, host, now_epoch_s())
         }
@@ -499,7 +500,8 @@ priv fn app_dispatch_event(mut st: LauncherState, mut vs: LauncherViewState, hos
     }
     // Some system commands switch directly to Root without going through app_enter_mode.
     if was_translate && !(st.mode is ViewMode.Translate) { app_tr_leave(mut st, host) }
-    if was_visible && !st.visible && st.platform.is_windows() && !st.headless {
+    if was_onboarding != (st.mode is ViewMode.Onboarding) { app_sync_window_level(st, host) }
+    if was_visible && !st.visible && (st.platform.is_windows() || st.platform.is_linux()) && !st.headless {
         host_tr_ime_cursor(host, ui.ImeCursor.inactive())
     }
     app_resume_hotkeys_after_recorder(mut st, host)

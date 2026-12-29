@@ -199,6 +199,8 @@ static void test_options_and_hardware(void) {
     assert(armed && shiftOn && quickPress == 1 && attempts == 1 && guards == 1);
     assert(finish(9, nil, nil) == SWITCHBLADE_HYPERKEY_ACTIVE);
     assert(armed && !shiftOn && quickPress == 2 && attempts == 1 && guards == 1);
+    assert(finish(SWITCHBLADE_HYPERKEY_ON | SWITCHBLADE_HYPERKEY_QUICK_SUMMON, nil, nil) == SWITCHBLADE_HYPERKEY_ACTIVE);
+    assert(armed && !shiftOn && quickPress == SK_QUICK_SUMMON && attempts == 1 && guards == 1);
     NSString *right = @"{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":0x700000039,\"HIDKeyboardModifierMappingDst\":0x700000029},{\"HIDKeyboardModifierMappingSrc\":0x7000000E7,\"HIDKeyboardModifierMappingDst\":0x70000006D}]}";
     assert(finish(17, nil, nil) == SWITCHBLADE_HYPERKEY_READY);
     assert([baseline() isEqual:hk_decode(restore)]);

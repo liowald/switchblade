@@ -66,6 +66,15 @@ test "Espanso YAML handles CRLF, BOM, indent-0 dash, Unicode-whitespace triggers
     assert import_espanso_decode("matches:\n  - trigger: \":keep\"\n    replace: |+\n      hi\n\n").items[0].value == "hi\n\n"
 }
 
+test "Espanso YAML folded block scalars preserve blank lines around more-indented text" {
+    let yaml = "matches:\n  - trigger: \":usage\"\n    replace: >-\n      To use the app:\n\n          switchblade ctl status\n\n      Check the result.\n  - trigger: \":spec\"\n    replace: >\n      folded\n      line\n\n      next\n      line\n        * bullet\n\n        * list\n        * lines\n\n      last\n      line\n  - trigger: \":lead\"\n    replace: >-\n\n      hello\n      world\n"
+    let b = import_espanso_decode(yaml)
+    assert b.issue.len() == 0 && b.rejected == 0 && b.items.len() == 3
+    assert b.items[0].value == "To use the app:\n\n    switchblade ctl status\n\nCheck the result."
+    assert b.items[1].value == "folded line\nnext line\n  * bullet\n\n  * list\n  * lines\n\nlast line\n"
+    assert b.items[2].value == "\nhello world"
+}
+
 test "CSV and TSV parse RFC 4180 quoting, escaped quotes, CRLF, headers, quicklinks, and headerless 2-col" {
     let csv = "\u{feff}Name,Trigger,Body,URL,Open With\r\n\"Quote, Test\",;qt,\"She said \"\"hello\"\"\r\nline 2\",,\r\nDocs,docsx,,\"https://example.org/search?q={argument name=\"\"Term\"\"}\",Safari\r\nBadLink,bad,,javascript:alert(1),\r\nBoth,both,text,https://example.org,\r\nFormula,;fx,\"=CMD|' /C calc'!A0\",,\r\n"
     let b = import_csv_decode(csv, "export.csv")
@@ -200,4 +209,56 @@ test "Auto-detection, Tinycast quicklinks JSON, import_items, and T-framed decod
     assert ImportFormat.parse("macos-plist") == .Some(ImportFormat.MacosPlist)
     assert ImportFormat.parse("textexpander") == .Some(ImportFormat.TextExpander)
     assert ImportFormat.parse("bogus") is .None
+}
+
+test "Espanso YAML block scalars omit synthetic trailing newline at EOF and decode NBSP escape" {
+    let clip = import_espanso_decode("matches:\n  - trigger: \":signclip\"\n    replace: |\n      Warm regards")
+    let keep = import_espanso_decode("matches:\n  - trigger: \":signkeep\"\n    replace: |+\n      Warm regards")
+    let strip = import_espanso_decode("matches:\n  - trigger: \":signstrip\"\n    replace: |-\n      Warm regards")
+    let line = import_espanso_decode("matches:\n  - trigger: \":signline\"\n    replace: |\n      Warm regards\n")
+    let strip_nl = import_espanso_decode("matches:\n  - trigger: \":signstripnl\"\n    replace: |-\n      Warm regards\n")
+    let keep_sp = import_espanso_decode("matches:\n  - trigger: \":signkeepsp\"\n    replace: |+\n      Warm regards\n   ")
+    assert clip.items.len() == 1 && clip.items[0].value == "Warm regards"
+    assert keep.items.len() == 1 && keep.items[0].value == "Warm regards"
+    assert strip.items.len() == 1 && strip.items[0].value == "Warm regards"
+    assert line.items.len() == 1 && line.items[0].value == "Warm regards\n"
+    assert strip_nl.items.len() == 1 && strip_nl.items[0].value == "Warm regards"
+    assert keep_sp.items.len() == 1 && keep_sp.items[0].value == "Warm regards\n"
+
+    let nbsp = import_espanso_decode("matches:\n  - trigger: \":short\"\n    replace: \"10\\_kg\"\n  - trigger: \":long\"\n    replace: \"10\\u00A0kg\"\n")
+    assert nbsp.issue.len() == 0 && nbsp.rejected == 0 && nbsp.items.len() == 2
+    assert nbsp.items[0].value == "10\u{00a0}kg"
+    assert nbsp.items[0].value == nbsp.items[1].value
+}
+
+test "macOS JSON import treats all numeric zero spellings of on as disabled" {
+    let raw = "{\"NSUserReplacementItems\":[{\"replace\":\";a\",\"with\":\"Int\",\"on\":0},{\"replace\":\";b\",\"with\":\"Dec\",\"on\":0.0},{\"replace\":\";c\",\"with\":\"Exp\",\"on\":0e0},{\"replace\":\";d\",\"with\":\"Enabled\",\"on\":1},{\"replace\":\";e\",\"with\":\"Neg\",\"on\":-0},{\"replace\":\";f\",\"with\":\"ExpPos\",\"on\":0E+5},{\"replace\":\";g\",\"with\":\"Frac\",\"on\":0.5}]}"
+    let b = import_macos_plist_decode(raw)
+    assert b.issue.len() == 0 && b.items.len() == 2 && b.rejected == 5
+    assert b.items[0].keyword == ";d" && b.items[0].value == "Enabled"
+    assert b.items[1].keyword == ";g" && b.items[1].value == "Frac"
+}
+
+test "Framed C and V imports preserve CSV and TSV hints for headerless files" {
+    for (tag, sep) in [("C", ","), ("V", "\t")] {
+        let row = ";hi${sep}Hello\n"
+        let header = "keyword${sep}text\n"
+        let plain = launcher_import_decode_framed(std.bytes.of_str("$tag\n$row").view_of())
+        let headed = launcher_import_decode_framed(std.bytes.of_str("$tag\n$header$row").view_of())
+        assert plain != "ERROR" && headed != "ERROR"
+        let bp = import_items(plain)
+        let bh = import_items(headed)
+        assert bp.items.len() == 1 && bp.items[0].keyword == ";hi" && bp.items[0].value == "Hello"
+        assert bh.items.len() == 1 && bh.items[0].keyword == ";hi" && bh.items[0].value == "Hello"
+        assert launcher_import_decode_framed(std.bytes.of_str("$tag\n").view_of()) == "ERROR"
+        assert launcher_import_decode_framed(std.bytes.of_str("$tag\na\0b").view_of()) == "ERROR"
+    }
+    // TSV delimiter stays tab even when the value contains commas.
+    let tsv_comma = launcher_import_decode_framed(std.bytes.of_str("V\n;hi\tHello, world, friend\n").view_of())
+    let bc = import_items(tsv_comma)
+    assert bc.items.len() == 1 && bc.items[0].keyword == ";hi" && bc.items[0].value == "Hello, world, friend"
+    // Extensionless T\n text still refuses headerless 2-column guessing.
+    let plain_t = launcher_import_decode_framed(std.bytes.of_str("T\n;hi,Hello\n").view_of())
+    let bt = import_items(plain_t)
+    assert bt.items.len() == 0 && bt.rejected == 0 && bt.issue.len() == 0
 }

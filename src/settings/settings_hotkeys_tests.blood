@@ -9,7 +9,7 @@ priv fn hk_launcher() -> LauncherState {
     st.catalog.cat = CatalogIndex.demo()
     st.catalog.cmds = builtin_commands_for(Platform.MacOS)
     st.overrides = OverrideStore.demo()
-    st.panel.active_hotkey_is_cmd = false
+    st.panel.active_summon_hotkey = SummonHotkey.OptSpace
     st.panel.settings.tab = SettingsSection.Hotkeys
     st
 }
@@ -27,9 +27,10 @@ priv fn hk_has_key(st: LauncherState, key: str) -> bool {
 }
 
 test "a chord conflicts with the Summon Hotkey first, then with the first other hotkey that holds it" {
-    let summon = summon_user_hotkey(false)
+    let summon = summon_user_hotkey(SummonHotkey.OptSpace)
     assert summon.mac_keycode == 49 && summon.mods == MOD_ALT && summon.label == "⌥Space"
-    assert summon_user_hotkey(true).mods == MOD_CMD && summon_user_hotkey(true).label == "⌘Space"
+    assert summon_user_hotkey(SummonHotkey.CmdSpace).mods == MOD_CMD && summon_user_hotkey(SummonHotkey.CmdSpace).label == "⌘Space"
+    assert summon_user_hotkey(SummonHotkey.CtrlSpace).mods == MOD_CTRL && summon_user_hotkey(SummonHotkey.CtrlSpace).label == "⌃Space"
     let hks: Vec<UserHotkey> = [
         hk("cmd:clipboard", 9, MOD_CMD | MOD_SHIFT, "⌘⇧V"),
         hk("cmd:emoji", 49, MOD_ALT, "⌥Space"),
@@ -46,7 +47,7 @@ test "a chord conflicts with the Summon Hotkey first, then with the first other 
     assert hotkey_conflict_label(hks, titles, 1, summon) == SUMMON_HOTKEY_TITLE
     assert hotkey_conflict_label(hks, titles, 3, summon) == "" && hotkey_conflict_label(hks, titles, 4, summon) == ""
     assert summon_conflict_label(hks, titles, summon) == "Emoji"
-    assert summon_conflict_label(hks, titles, summon_user_hotkey(true)) == ""
+    assert summon_conflict_label(hks, titles, summon_user_hotkey(SummonHotkey.CmdSpace)) == ""
     assert hotkey_conflict_note("Emoji") == "Same keys as Emoji"
 }
 
@@ -230,14 +231,17 @@ test "a click on a hotkey row opens its recorder, and the footer's Change Hotkey
     }
 }
 
-test "Linux shows no Hotkeys tab, no custom hotkey rows and no Summon Hotkey conflict" {
+test "Linux shows the Hotkeys tab and custom hotkey rows without a Summon Hotkey conflict" {
     let st = hk_launcher()
     st.platform = Platform.Linux
     st.overrides.hotkeys.push(hk("cmd:emoji", 49, MOD_ALT, "⌥Space"))
-    assert settings_sections_for(Platform.Linux).len() == 8
-    for sec in settings_sections_for(Platform.Linux) { assert sec != SettingsSection.Hotkeys }
-    assert settings_hotkey_rows(st).len() == 0 && settings_summon_conflict(st) == ""
-    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.General
+    let secs = settings_sections_for(Platform.Linux)
+    assert secs.len() == 9 && secs[3] == SettingsSection.Hotkeys
+    let rows = settings_hotkey_rows(st)
+    assert rows.len() == 3 && rows.any(|r: HotkeyListRow| -> bool { r.key == "cmd:emoji" && r.conflict == "" })
+    assert hotkey_item_title(st.catalog.cmds, "app:/usr/share/applications/org.gnome.Calculator.desktop") == "org.gnome.Calculator"
+    assert settings_summon_conflict(st) == ""
+    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.Hotkeys
 }
 
 test "Windows Hotkeys switches chords without Spotlight and keeps the old binding on a custom collision" {
@@ -394,27 +398,26 @@ priv layer Input.CmdOnly: Input {
 test "macOS Summon Hotkey reports failed registration, restores the old chord or shows none active" {
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
-        let vs = LauncherViewState.new()
         let st = test_launcher(ViewMode.Settings, false)
         st.platform = Platform.MacOS
         st.panel.settings.tab = SettingsSection.Hotkeys
-        st.panel.active_hotkey_is_cmd = true
+        st.panel.active_summon_hotkey = SummonHotkey.CmdSpace
         st.overrides.summon_hotkey = SummonHotkey.CmdSpace
         assert settings_selected_row(st) == Option<SettingRow>.Some(SettingRow.SummonHotkey)
         assert settings_snapshot(st).summon_hotkey == "⌘ Space"
 
         // ⌥Space rejected, ⌘Space recovery succeeds: stay on ⌘Space and keep preference.
         provide { Input.CmdOnly } {
-            app_settings_activate(mut st, mut vs, host, 1000)
+            app_toggle_summon_hotkey(mut st, host, 1000)
             assert st.overlay.toast == "⌥Space is held by another app — staying on ⌘Space"
-            assert st.panel.active_hotkey_is_cmd && st.panel.active_hotkey_registered
+            assert st.panel.active_summon_hotkey == SummonHotkey.CmdSpace && st.panel.active_hotkey_registered
             assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
             assert settings_snapshot(st).summon_hotkey == "⌘ Space"
         }
 
         // ⌥Space rejected and ⌘Space recovery also fails: keep preference and show none active.
         provide { Input.Untrusted } {
-            app_settings_activate(mut st, mut vs, host, 2000)
+            app_toggle_summon_hotkey(mut st, host, 2000)
             assert st.overlay.toast == "⌥Space is unavailable — no summon shortcut active"
             assert !st.panel.active_hotkey_registered
             assert st.overrides.summon_hotkey == SummonHotkey.CmdSpace
@@ -423,22 +426,22 @@ test "macOS Summon Hotkey reports failed registration, restores the old chord or
         }
 
         // Once registration succeeds again, switching to ⌥Space marks it active and updates preference.
-        app_settings_activate(mut st, mut vs, host, 3000)
+        app_toggle_summon_hotkey(mut st, host, 3000)
         assert st.overlay.toast == "Summon hotkey set to ⌥Space"
-        assert !st.panel.active_hotkey_is_cmd && st.panel.active_hotkey_registered
+        assert st.panel.active_summon_hotkey == SummonHotkey.OptSpace && st.panel.active_hotkey_registered
         assert st.overrides.summon_hotkey == SummonHotkey.OptSpace
         assert settings_snapshot(st).summon_hotkey == "⌥ Space"
 
         // ⌘Space rejected and ⌥Space recovery also fails: keep preference and show none active.
         provide { Input.Untrusted } {
-            app_settings_activate(mut st, mut vs, host, 4000)
+            app_toggle_summon_hotkey(mut st, host, 4000)
             assert st.overlay.toast == "⌘Space is unavailable — no summon shortcut active"
             assert !st.panel.active_hotkey_registered
             assert st.overrides.summon_hotkey == SummonHotkey.OptSpace
             assert settings_snapshot(st).summon_hotkey == "None (unavailable)"
 
             // Restoring Spotlight when ⌥Space cannot register must not claim ⌥Space is active.
-            st.panel.active_hotkey_is_cmd = true
+            st.panel.active_summon_hotkey = SummonHotkey.CmdSpace
             st.panel.active_hotkey_registered = true
             st.overrides.summon_hotkey = SummonHotkey.CmdSpace
             app_restore_spotlight_hotkey(mut st, host, 5000)

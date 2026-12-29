@@ -128,6 +128,7 @@ priv fn actions_cmd_letter(key: u32) -> str {
         'l' => "⌘L"
         'm' => "⌘M"
         'o' => "⌘O"
+        'p' => "⌘P"
         'h' => "⌘H"
         'w' => "⌘W"
         _ => ""
@@ -191,7 +192,10 @@ priv fn app_handle_actions_key(mut st: LauncherState, mut vs: LauncherViewState,
         }
     } else if key == KEY_BACKSPACE && st.overlay.actions.query.len() > 0 {
         let nq = if st.overlay.actions.query_sel_all || (mods.cmd && !win) { "" }
-            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) { pop_last_word(st.overlay.actions.query) }
+            else if (mods.cmd && win) || mods.alt || (mods.ctrl && !win) {
+                let end = ti_prev_word(st.overlay.actions.query, st.overlay.actions.query.len())
+                st.overlay.actions.query[0..end].clone()
+            }
             else { pop_last_utf8_char(st.overlay.actions.query) }
         app_set_actions_query(mut st, host, nq)
     } else if NavStep.for_key_on(key, mods, st.platform) is .Some(step) {
@@ -279,7 +283,7 @@ priv fn app_dispatch_picked_action(mut st: LauncherState, mut vs: LauncherViewSt
         ViewMode.Bluetooth => app_exec_bluetooth_action(mut st, host, act_kind, now_ns)
         ViewMode.Snippets => app_exec_snippet_action(mut st, host, act_kind, now_ns)
         ViewMode.Quicklinks => app_exec_quicklink_action(mut st, mut vs, host, act_kind, now_ns)
-        ViewMode.Settings => app_exec_list_binding_action(mut st, mut vs, host, act_kind, now_ns)
+        ViewMode.Settings => app_exec_settings_action(mut st, mut vs, host, act_kind, now_ns)
         ViewMode.MenuItems => if act_kind is RowActionKind.MenuItemsRefresh { app_refresh_menu_items(mut st, host) }
         ViewMode.AppIcon => app_exec_studio3d_action(mut st, host, act_kind, now_ns)
         ViewMode.Widgets | ViewMode.Onboarding => ()

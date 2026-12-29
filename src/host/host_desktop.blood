@@ -477,6 +477,11 @@ priv fn host_start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 n
     Clipboard.start_paste(host, text, cursor_back)
 }
 
+/// Paste a secret into the previous frontmost app with concealed and transient clipboard markers.
+priv fn host_ax_paste_back_secret(host: HostHandle, text: str) -> bool needs { Clipboard } {
+    Clipboard.start_paste_secret(host, text) != 0
+}
+
 /// Paste the image at `path` into the previous frontmost app via pasteboard + synthetic ⌘V.
 priv fn host_ax_paste_back_image(host: HostHandle, path: str) -> bool needs { Clipboard } {
     host_start_paste_image(host, path) != 0

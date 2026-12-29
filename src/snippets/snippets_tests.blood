@@ -148,6 +148,14 @@ test "fresh_keyword takes the first word and avoids taken keywords" {
     let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";hello", name: "Hello", symbol: "", content: "Hello" })
     assert SnippetStore.fresh_keyword(st, "hello again") == ";hello2"
     assert SnippetStore.fresh_keyword(st, "!!!") == ";snip"
+    assert SnippetStore.fresh_keyword(st, "Café") == ";café"
+    assert SnippetStore.fresh_keyword(st, "CAFÉ") == ";café"
+    assert SnippetStore.fresh_keyword(st, "会議 tomorrow") == ";会議"
+    assert SnippetStore.fresh_keyword(st, "こんにちは") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "「こんにちは」") == ";こんにちは"
+    assert SnippetStore.fresh_keyword(st, "あいうえおかきくけこさしすせそ") == ";あいうえおかきくけこさし"
+    let _ = SnippetStore.add(mut st, SnippetInput { keyword: ";café", name: "Coffee", symbol: "", content: "Café" })
+    assert SnippetStore.fresh_keyword(st, "Café latte") == ";café2"
 }
 
 test "snippet_key prefers the keyword and gives keywordless snippets stable non-colliding keys" {
@@ -549,4 +557,15 @@ test "macOS global snippet expansion routes through the pending/take/apply ABI w
         assert app.contains("host_snippets_take") && app.contains("snippet_pending_expand") && app.contains("host_snippets_apply")
         assert app.contains("snippet_uses_clipboard(payload)")
     }
+}
+
+test "snippet date patterns expand narrow and short month and weekday widths" {
+    let ctx = SnippetExpandContext { now_s: 0, tz_offset_s: 0 }
+    assert snippet_expand("{date format=\"MMM EEE\"}", ctx) == "Jan Thu"
+    assert snippet_expand("{date format=\"MMMM EEEE\"}", ctx) == "January Thursday"
+    let tpl = "{date format=\"MMMMM EEEEE EEEEEE\"}"
+    assert snippet_editor_placeholder_issue(tpl) == ""
+    assert snippet_expand(tpl, ctx) == "J T Th"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 9, 20, 12, 0)) == "S S Su"
+    assert snippet_expand("{date format=\"MMMMM EEEEE EEEEEE\"}", snip_at(2026, 12, 22, 12, 0)) == "D T Tu"
 }

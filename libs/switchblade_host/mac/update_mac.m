@@ -490,7 +490,7 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
     };
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
@@ -504,6 +504,8 @@ static BOOL upd_relaunch_and_exit(NSString *dest_app, NSString **err_out) {
         if (err_out) *err_out = [NSString stringWithFormat:@"could not start relaunch helper (%s)", strerror(sp)];
         return NO;
     }
+    // Close and unlink the control socket before exiting; the helper waits for our PID to exit.
+    (void)switchblade_mac_ctl_stop(0);
     _exit(0);
 }
 

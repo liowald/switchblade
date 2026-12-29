@@ -313,14 +313,7 @@ priv fn app_gif_imported(mut st: LauncherState, host: HostHandle, done_req: GifR
                 st.live.gif.resolved_query = st.query.clone()
                 st.live.gif.hits = if st.live.gif.request is .Some { [] } else { gif_library_filter(st.live.gif.items, st.query) }
             }
-            let n = st.live.gif.hits.len()
-            if n == 0 {
-                st.selected = 0
-            } else if prev_path.len() > 0 {
-                st.selected = for i: u64 in 0..n { if st.live.gif.items[st.live.gif.hits[i]].path == prev_path { break i } } else { std.num.min(st.selected, n - 1) }
-            } else {
-                st.selected = std.num.min(st.selected, n - 1)
-            }
+            st.selected = gif_restore_selection(st.live.gif, st.selected, prev_path)
         }
     }
     let leaf = gif_file_leaf(dest)
@@ -369,15 +362,28 @@ priv fn build_gif_actions(st: LauncherState) -> Vec<RowAction> {
     out
 }
 
+priv fn gif_restore_selection(g: GifState, prev_sel: u64, prev_path: str) -> u64 {
+    let n = g.hits.len()
+    if n == 0 { return 0 }
+    if prev_path.len() > 0 {
+        for i: u64 in 0..n {
+            if g.items[g.hits[i]].path == prev_path { return i }
+        }
+    }
+    std.num.min(prev_sel, n - 1)
+}
+
 priv fn app_gif_action(mut st: LauncherState, host: HostHandle, kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     st.dirty = true
     match kind {
         RowActionKind.GifConvert => return app_gif_convert(mut st, host, now_ns)
         RowActionKind.GifRefresh => {
+            let prev_path = if GifState.selected_item(st.live.gif, st.selected) is .Some(it) { it.path.clone() } else { "" }
             st.live.gif.loaded = false
             app_gif_on_enter(mut st)
             app_gif_rebuild(mut st)
             app_gif_tick(mut st)
+            st.selected = gif_restore_selection(st.live.gif, st.selected, prev_path)
             app_set_toast(mut st, "${st.live.gif.items.len()} GIFs", now_ns)
             return ()
         }

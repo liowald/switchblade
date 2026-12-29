@@ -88,6 +88,67 @@ priv fn ti_spans_all(n: u64, c: u64, a: u64) -> bool {
     n > 0 && ((c == 0 && a == n) || (a == 0 && c == n))
 }
 
+/// Search-field font size in sixteenths of a point (`TYPE_SEARCH * 16`).
+priv const QUERY_SIZE_X16: u64 = 296
+
+/// Nearest UTF-8 scalar boundary in `s` to horizontal offset `x` (points from the start of `s`).
+priv fn ti_caret_at_x(host: HostHandle, s: str, x: f32) -> u64 needs { Panel } {
+    if x <= 0.0 || s.len() == 0 { return 0 }
+    let lo: u64 = 0
+    let hi = s.len()
+    while lo < hi {
+        let mid = ti_clamp(s, (lo + hi) / 2)
+        let after = ti_next_char(s, mid)
+        let a = if mid == 0 { 0.0 } else { host_measure_pt(host, s[0..mid], QUERY_SIZE_X16) }
+        let b = host_measure_pt(host, s[0..after], QUERY_SIZE_X16)
+        if x < (a + b) * 0.5 { hi = mid } else { lo = after }
+    }
+    lo
+}
+
+/// The active view's rendered header search-field rect when it is bound to `st.query`.
+priv fn query_search_rect(st: LauncherState, vs: LauncherViewState) -> Option<ui.Rect> needs { TextMeasure } {
+    if st.mode is ViewMode.Root {
+        if root_has_staged_create_event(st) { return .None }
+        if vs.scope_pill_w > 0.0 {
+            let x = SCOPE_PILL_RECT.x + vs.scope_pill_w + 10.0
+            return .Some(ui.Rect.new(x, 11.0, PANEL_W - x - SPINE_X, 34.0))
+        }
+        let tab_t = app_root_tab_target(st)
+        let top_is_ans = st.rows.len() > 0 && row_is_answer(st.rows[0])
+        let ask_on = !st.overlay.dev_inspect.open
+            && (st.input.active_arg is .None)
+            && (tab_t == RootTabTarget.AskStage || tab_t == RootTabTarget.AskSubmit)
+            && !top_is_ans
+            && (st.scope is SearchScope.Root)
+            && should_show_ask_hint(st.query, st.rows.len())
+        let w = if ask_on { PANEL_W - SPINE_X * 2.0 - view_ask_hint_w_for(vs.linux_keys) - 16.0 } else { PANEL_W - SPINE_X * 2.0 }
+        return .Some(ui.Rect.new(SPINE_X, 11.0, w, 34.0))
+    }
+    if ql_picker_open(st) || settings_has_page(st) { return .None }
+    if st.mode is ViewMode.Chat && st.chat.picker.open { return .None }
+    if st.mode is ViewMode.Clipboard && st.overlay.paste_deck.open { return .None }
+    if st.mode is ViewMode.Quicklinks && st.overlay.ql_editor.editing { return .None }
+    if st.mode is ViewMode.Storage && st.storage.cleanup.reviewing { return .None }
+    if st.mode is ViewMode.Plugin && !plugin_has_search(st.live.plugin) { return .None }
+    if st.mode is ViewMode.Translate | ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall | ViewMode.Camera | ViewMode.Onboarding {
+        return .None
+    }
+    vs.mode_search
+}
+
+/// Place (or with Shift, extend) the search-field caret when clicking a non-empty `st.query` bar.
+priv fn app_try_query_click(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, px: f32, py: f32, mods: u32) -> bool needs { Panel, TextMeasure } {
+    if st.query.len() == 0 { return false }
+    let .Some(r) = query_search_rect(st, vs) else { return false }
+    let hit = ui.Rect.new(r.x - 6.0, r.y - 2.0, r.w + 6.0, r.h + 4.0)
+    if !hit_test_rect(hit, 0.0, px, py) { return false }
+    let cx_rel = if st.input.query_caret_x >= 0.0 { st.input.query_caret_x } else { st.input.query_w }
+    let scroll_x = ti_scroll_x(st.input.query_w, cx_rel, r.w)
+    let target = ti_caret_at_x(host, st.query, px - r.x + scroll_x)
+    app_commit_query_move(mut st, host, target, (mods & MOD_SHIFT) != 0)
+}
+
 priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { Panel } {
     let n = st.query.len()
     if st.input.query_sel_all && n > 0 && !((st.mode is ViewMode.Translate || st.platform.is_windows()) && st.input.query_anchor == n && st.input.query_cursor == 0) {
@@ -102,7 +163,7 @@ priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { 
         st.input.query_w = 0.0
         return ()
     }
-    st.input.query_w = host_measure_pt(host, st.query, 296)
+    st.input.query_w = host_measure_pt(host, st.query, QUERY_SIZE_X16)
     if n == 0 {
         st.input.query_caret_x = 0.0
         st.input.query_sel_x0 = 0.0
@@ -110,12 +171,12 @@ priv fn app_sync_query_metrics(mut st: LauncherState, host: HostHandle) needs { 
         return ()
     }
     let cur = st.input.query_cursor
-    let caret_x = if cur == n { st.input.query_w } else if cur == 0 { 0.0 } else { host_measure_pt(host, st.query[0..cur], 296) }
+    let caret_x = if cur == n { st.input.query_w } else if cur == 0 { 0.0 } else { host_measure_pt(host, st.query[0..cur], QUERY_SIZE_X16) }
     st.input.query_caret_x = caret_x
     let (lo, hi) = ti_sel_range(st.query, cur, st.input.query_anchor)
     if hi > lo {
-        let x0 = if lo == 0 { 0.0 } else if lo == cur { caret_x } else { host_measure_pt(host, st.query[0..lo], 296) }
-        let x1 = if hi == n { st.input.query_w } else if hi == cur { caret_x } else { host_measure_pt(host, st.query[0..hi], 296) }
+        let x0 = if lo == 0 { 0.0 } else if lo == cur { caret_x } else { host_measure_pt(host, st.query[0..lo], QUERY_SIZE_X16) }
+        let x1 = if hi == n { st.input.query_w } else if hi == cur { caret_x } else { host_measure_pt(host, st.query[0..hi], QUERY_SIZE_X16) }
         st.input.query_sel_x0 = x0
         st.input.query_sel_x1 = x1
     } else {
@@ -201,7 +262,7 @@ priv fn app_try_query_edit_key(
         let settings_cycles = (st.mode is ViewMode.Settings) && !mods.cmd && !mods.alt && !mods.shift && (settings_selected_row(st) ?? SettingRow.DockIcon).cycles_for(st.platform)
         let take_arrow = if n == 0 || settings_cycles {
             false
-        } else if st.mode is ViewMode.Emoji || (st.mode is ViewMode.Plugin && plugin_is_grid(st.live.plugin)) {
+        } else if st.mode is ViewMode.Emoji || (st.mode is ViewMode.Gif && st.live.gif.request is .None) || (st.mode is ViewMode.Plugin && plugin_is_grid(st.live.plugin)) {
             (mods.alt && !win) || mods.shift || mods.cmd
         } else if !win && (st.mode is ViewMode.Settings || st.mode is ViewMode.Audio) && mods.cmd && !mods.shift {
             false

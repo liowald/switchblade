@@ -224,6 +224,7 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_HYPERKEY_SHIFT        2u
 #define SWITCHBLADE_HYPERKEY_QUICK_ESCAPE 4u
 #define SWITCHBLADE_HYPERKEY_QUICK_CAPS   8u
+#define SWITCHBLADE_HYPERKEY_QUICK_SUMMON 12u
 // What switchblade_mac_hyperkey_set reports; 0 is off.
 #define SWITCHBLADE_HYPERKEY_ACTIVE       1u
 #define SWITCHBLADE_HYPERKEY_NEEDS_AX     2u
@@ -419,6 +420,7 @@ uint64_t switchblade_mac_confetti_fire(uint64_t host, const ConfettiParticle *pa
 // Accessibility context, paste-back & global snippet auto-expansion.
 uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *buf, uint64_t len, uint64_t cursor_back);
+uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf, uint64_t len);
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_open_dialog_status(uint64_t host);
 uint64_t switchblade_mac_open_dialog_use(uint64_t host, uint64_t expected_seq, const uint8_t *path, uint64_t path_len);

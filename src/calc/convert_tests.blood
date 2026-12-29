@@ -326,3 +326,111 @@ test "leading plus sign is accepted in unit conversions" {
     assert eval_convert("++5 km to m") is .None
     assert eval_convert("+ 5 km to m") is .None
 }
+
+priv fn fx_test_table() -> RateTable {
+    let rs = RatesState {}
+    let wire = "FIAT\t2026-12-11\tEUR=0.8\tMXN=20\tSGD=1.25\tPLN=4\tTHB=35\tVND=25000\tCZK=24\tZAR=18\tBRL=5\tMYR=4.5\tPHP=56\tCLP=950\tCOP=4000\tTRY=35\tALL=90\tCUP=24\tTOP=2.4\tPEN=3.75\tMAD=10\tKGS=85\tKMF=450\n"
+    let _ = rates_apply_wire_record(mut rs, wire, 1_000_000)
+    rs.table
+}
+
+priv fn fx_title(q: str, rates: RateTable, dc: str) -> str {
+    if eval_convert_with(q, rates, dc) is .Some(a) { a.title } else { "none" }
+}
+
+test "extra fiat currencies convert, format whole-unit codes, and respect offline fallback" {
+    let t = fx_test_table()
+    assert fx_title("10 eur in pln", t, "USD") == "50.00 PLN"
+    assert fx_title("500 thb to usd", t, "USD") == "$14.29"
+    assert fx_title("1000 vnd in eur", t, "USD") == "€0.03"
+    assert fx_title("10 usd to vnd", t, "USD") == "250,000 VND"
+    assert fx_title("10 usd to clp", t, "USD") == "9,500 CLP"
+    assert fx_title("100 usd to czk", t, "USD") == "2,400.00 CZK"
+    assert fx_title("100 usd to zar", t, "USD") == "1,800.00 ZAR"
+    assert fx_title("100 usd to mxn", t, "USD") == "2,000.00 MXN"
+    assert fx_title("100 usd to brl", t, "USD") == "500.00 BRL"
+    assert fx_title("100 usd to sgd", t, "USD") == "125.00 SGD"
+    assert fx_title("100 usd to myr", t, "USD") == "450.00 MYR"
+    assert fx_title("100 usd to php", t, "USD") == "5,600.00 PHP"
+    assert fx_title("50000 cop", t, "USD") == "$12.50"
+    assert fx_title("100 pln", t, "USD") == "$25.00"
+    // Offline fallback stays intact for core currencies and rejects unloaded extra codes.
+    assert fx_title("$100 to eur", RateTable.offline(), "USD") == "€92.59"
+    assert fx_title("100 usd to pln", RateTable.offline(), "USD") == "none"
+    // Cold crypto conversion against a loaded extra currency still reports status, while `km` never hits `KMF`.
+    assert eval_convert_crypto_status("0.5 btc to pln", t, true, "USD") is .Some
+    assert eval_convert_crypto_status("0.5 btc to km", t, false, "USD") is .None
+}
+
+test "physical units beat extra fiat codes and ambiguous English-word codes require caps or explicit target" {
+    let t = fx_test_table()
+    // Physical units (and their plurals) always win.
+    assert fx_title("2 cup", t, "USD") == "none"
+    assert fx_title("2 CUP", t, "USD") == "none"
+    assert fx_title("2 cup to ml", t, "USD") == "473.1765 mL"
+    assert fx_title("2 cups to ml", t, "USD") == "473.1765 mL"
+    assert fx_title("5 kgs to lb", t, "USD") == "11.0231 lb"
+    assert fx_title("5 kgs", t, "USD") == "11.0231 lb"
+    // Explicit money source can still target unit-colliding currency codes.
+    assert fx_title("10 usd to cup", t, "USD") == "240.00 CUP"
+    assert fx_title("10 usd to kgs", t, "USD") == "850.00 KGS"
+    // Extra fiat codes are never plural-stripped.
+    assert fx_title("100 pens", t, "USD") == "none"
+    assert fx_title("100 tops", t, "USD") == "none"
+    assert fx_title("100 cops", t, "USD") == "none"
+    // Ambiguous English-word codes need uppercase or an explicit exact currency target.
+    for q in ["100 all", "100 all in", "100 all in a", "100 try", "100 Try", "100 pen", "100 top", "100 mad"] {
+        assert fx_title(q, t, "USD") == "none"
+    }
+    assert fx_title("100 usd to try", t, "USD") == "3,500.00 TRY"
+    assert fx_title("350 TRY", t, "USD") == "$10.00"
+    assert fx_title("350 try to usd", t, "USD") == "$10.00"
+    assert fx_title("900 ALL", t, "USD") == "$10.00"
+    assert fx_title("900 all to usd", t, "USD") == "$10.00"
+    assert fx_title("900 all as eur", t, "USD") == "€8.00"
+}
+
+test "default currency works with a dynamic code and falls back cleanly when offline" {
+    let t = fx_test_table()
+    assert fx_title("10 usd", t, "PLN") == "40.00 PLN"
+    assert fx_title("10 eur", t, "PLN") == "50.00 PLN"
+    assert fx_title("100 pln", t, "PLN") == "$25.00"
+    // Unit-colliding default currency resolves to fiat, not volume.
+    assert fx_title("10 usd", t, "CUP") == "240.00 CUP"
+    // Before the first fetch (offline), a dynamic default currency falls back to EUR (for USD) or USD.
+    assert fx_title("1 usd", RateTable.offline(), "PLN") == "€0.93"
+    assert fx_title("10 eur", RateTable.offline(), "PLN") == "$10.80"
+}
+
+test "decimal power-of-10 conversions avoid f64 rounding drift" {
+    let tb1 = conv_answer("1.001 TB to bytes")
+    assert tb1.title == "1001000000000 B" && tb1.copy_text == "1001000000000"
+    let tb2 = conv_answer("1.005 TB to bytes")
+    assert tb2.title == "1005000000000 B" && tb2.copy_text == "1005000000000"
+    let tb3 = conv_answer("8192.2 TB to B")
+    assert tb3.title == "8192200000000000 B" && tb3.copy_text == "8192200000000000"
+    assert conv_answer("8192200 GB to B").copy_text == "8192200000000000"
+    assert conv_answer("1.001 TB to GB").title == "1001 GB"
+    assert conv_answer("1001 GB to bytes").title == "1001000000000 B"
+    let half = conv_answer("0.0005 KB to bytes")
+    assert half.title == "0.5 B" && half.copy_text == "0.5"
+    assert conv_answer("-1.001 TB to B").copy_text == "-1001000000000"
+    assert conv_answer("0.0 TB to B").copy_text == "0"
+    assert conv_answer("1 B to TB").copy_text == "1e-12"
+    assert conv_answer("999999 B to MB").copy_text == "1"
+    assert conv_answer("50 B to MB").copy_text == "0.0001"
+    assert conv_answer("1.001 km to mm").copy_text == "1001000"
+}
+
+test "leading-dot decimal numbers convert like zero-prefixed decimals" {
+    let half = conv_answer(".5 kg to g")
+    assert half.title == "500 g" && half.copy_text == "500"
+    let zero_half = conv_answer("0.5 kg to g")
+    assert zero_half.title == "500 g" && zero_half.copy_text == "500"
+    assert conv_answer("-.5 kg to g").copy_text == "-500"
+    assert conv_answer("+.5 kg to g").copy_text == "500"
+    assert conv_answer(".001 TB to B").copy_text == "1000000000"
+    assert conv_rejects(". kg to g")
+    assert conv_rejects("-. kg to g")
+    assert conv_rejects("..5 kg to g")
+}

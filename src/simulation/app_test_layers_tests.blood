@@ -5,6 +5,7 @@ namespace switchblade
 /// No-op `Panel` layer returning safe defaults matching `HostHandle { raw: 0 }` behavior.
 pub layer Panel.None: Panel {
     fn set_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool { let _ = host; let _ = level; false }
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { let _ = host; let _ = wait_ms; let _ = ev_buf.len(); 0 }
     fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }

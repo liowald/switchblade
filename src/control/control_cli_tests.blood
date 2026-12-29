@@ -316,3 +316,180 @@ test "MCP stdio reader handles Unicode-escaped requests over 128 KiB and reports
         }
     }
 }
+
+test "CLI_USAGE lists config subcommand alongside CTL_USAGE" {
+    assert CLI_USAGE.contains("switchblade config") && CLI_USAGE.contains("config --help")
+}
+
+test "offline ctl quicklinks.list and status distinguish unreadable quicklinks.tsv from missing" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ql_unreadable")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            let path = host_config_path(iso_home, "quicklinks.tsv")
+            let default_count = merge_quicklinks_tsv("").len()
+            let after_rm_count = default_count - 1
+
+            // Missing file returns built-in defaults including Google (g).
+            let miss_list = ctl_dispatch_offline(iso_home, "{\"op\":\"quicklinks.list\"}")
+            assert ctl_response_is_ok(miss_list) && miss_list.contains("\"keyword\":\"g\"")
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"quicklinks\":$default_count")
+
+            // Removing g persists and drops the count by one.
+            let rm = ctl_req_json("quicklinks.remove", CtlKeywordArgs { keyword: "g" })
+            assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, rm))
+            let rm_list = ctl_dispatch_offline(iso_home, "{\"op\":\"quicklinks.list\"}")
+            assert ctl_response_is_ok(rm_list) && !rm_list.contains("\"keyword\":\"g\"")
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"quicklinks\":$after_rm_count")
+
+            // Unreadable via invalid UTF-8 (works even under root/Windows).
+            let saved = std.sys.Fs.read(path)?
+            let bad_utf8: Vec<u8> = [0xffu8, 0xfeu8, 0x00u8]
+            std.sys.Fs.write(path, bad_utf8)?
+            let bad_list = ctl_dispatch_offline(iso_home, "{\"op\":\"quicklinks.list\"}")
+            assert !ctl_response_is_ok(bad_list) && bad_list.contains("Could not read quicklinks")
+            let bad_status = ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}")
+            assert ctl_response_is_ok(bad_status) && bad_status.contains("\"quicklinks\":null")
+            let bad_add = ctl_req_json("quicklinks.add", CtlQuicklinkAddArgs { keyword: "ex", url: "https://example.org", name: "Ex", symbol: "" })
+            let bad_mut = ctl_dispatch_offline(iso_home, bad_add)
+            assert !ctl_response_is_ok(bad_mut) && bad_mut.contains("Could not read quicklinks")
+
+            // Unreadable via I/O error (directory in place of file).
+            std.sys.Fs.remove(path)?
+            std.sys.Fs.make_dir_all(path)?
+            assert !ctl_response_is_ok(ctl_dispatch_offline(iso_home, "{\"op\":\"quicklinks.list\"}"))
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"quicklinks\":null")
+            std.sys.Fs.remove_tree(path)?
+
+            // Restoring the readable file brings back the saved state without Google.
+            std.sys.Fs.write(path, saved)?
+            let back = ctl_dispatch_offline(iso_home, "{\"op\":\"quicklinks.list\"}")
+            assert ctl_response_is_ok(back) && !back.contains("\"keyword\":\"g\"")
+            assert ctl_dispatch_offline(iso_home, "{\"op\":\"status\"}").contains("\"quicklinks\":$after_rm_count")
+        }
+    }
+}
+
+test "ctl quicklinks add rejects missing flag values without saving" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_ql_add_flags")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "docq", "https://example.org/docs", "--app"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "docq", "https://example.org/docs", "--app", ""], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "docq", "https://example.org/docs", "--app", "--name", "Docs"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "helpq", "https://example.org/help", "--name"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "pageq", "https://example.org/page", "--symbol"], iso_home) is .Some(2)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "badq", "https://example.org/bad", "--bogus"], iso_home) is .Some(2)
+            assert host_read_config(iso_home, "quicklinks.tsv") is ConfigRead.Missing
+
+            // Retrying docq with a value succeeds and saves Safari.
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "docq", "https://example.org/docs", "--app", "Safari"], iso_home) is .Some(0)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "wikiq", "https://example.org/wiki", "--name", "Wiki", "--symbol", "book", "--app", "Safari"], iso_home) is .Some(0)
+            assert cli_try_run_subcommand(["ctl", "quicklinks", "add", "plainq", "https://example.org/plain"], iso_home) is .Some(0)
+
+            let links = merge_quicklinks_tsv(load_quicklinks_tsv_raw(iso_home))
+            if ctl_find_quicklink(links, "docq") is .Some(d) { assert d.app == "Safari" } else { assert false }
+            if ctl_find_quicklink(links, "wikiq") is .Some(w) {
+                assert w.name == "Wiki" && w.symbol == "book" && w.app == "Safari"
+            } else { assert false }
+            if ctl_find_quicklink(links, "plainq") is .Some(p) { assert p.app == "" } else { assert false }
+            assert ctl_find_quicklink(links, "helpq") is .None
+            assert ctl_find_quicklink(links, "pageq") is .None
+        }
+    }
+}
+
+test "ctl snippets.add trims Unicode whitespace before duplicate keyword checks" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = std.os.temp_dir("/tmp", "sb_snip_nbsp")?
+            defer { let _ = (try std.os.remove_all(tmp)).is_ok() }
+            let iso_home = resolve_store_home("/Users/demo", tmp)
+            assert save_snippets_tsv_raw(iso_home, "SWITCHBLADE_SNIPPETS_V1\n", .None)
+
+            let first = ctl_req_json("snippets.add", CtlSnippetAddArgs { keyword: ";hi", name: "Greeting", content: "Hello" })
+            assert ctl_response_is_ok(ctl_dispatch_offline(iso_home, first))
+
+            let trailing = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.add\",\"keyword\":\";hi\\u00a0\",\"name\":\"Padded\",\"content\":\"Howdy\"}")
+            assert !ctl_response_is_ok(trailing) && trailing.contains("already expands Greeting")
+            let leading = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.add\",\"keyword\":\"\\u00a0;hi\",\"name\":\"Lead\",\"content\":\"Yo\"}")
+            assert !ctl_response_is_ok(leading) && leading.contains("already expands Greeting")
+
+            let distinct = ctl_dispatch_offline(iso_home, "{\"op\":\"snippets.add\",\"keyword\":\";hey\\u00a0\",\"name\":\"Hey\",\"content\":\"Hey there\"}")
+            assert ctl_response_is_ok(distinct) && distinct.contains("\"keyword\":\";hey\"")
+
+            let store = load_snippet_store(iso_home)
+            assert store.items.len() == 2 && store.items[0].keyword == ";hi" && store.items[1].keyword == ";hey"
+
+            // Also reject collisions against a legacy saved row that already carries trailing NBSP.
+            let legacy = SnippetStore.new()
+            let _ = SnippetStore.add(mut legacy, SnippetInput { keyword: ";old\u{00a0}", name: "Legacy", symbol: "", content: "Old" })
+            let req = json_parse("{\"op\":\"snippets.add\",\"keyword\":\";old\",\"name\":\"New\",\"content\":\"New\"}") ?? std.json.Value.Null
+            let mut_res = ctl_mutate_snippets(move legacy, ControlOp.SnippetsAdd, req, "", false)
+            assert !mut_res.ok && mut_res.reply.contains("already expands Legacy")
+        }
+    }
+}
+
+test "MCP search and logs_tail schemas advertise u32 maximum for limit" {
+    let listed = json_parse(mcp_tools_list_json()) ?? std.json.Value.Null
+    let seen: u64 = 0
+    if json_get(listed, "tools") is .Some(std.json.Value.List { items }) {
+        for i in 0..items.len() {
+            let t = items[i]
+            let name = json_str(t, "name")
+            if name == "switchblade_search" || name == "switchblade_logs_tail" {
+                let schema = json_get(t, "inputSchema") ?? std.json.Value.Null
+                let props = json_get(schema, "properties") ?? std.json.Value.Null
+                let lim = json_get(props, "limit") ?? std.json.Value.Null
+                assert json_str(lim, "type") == "integer"
+                assert json_u64(lim, "minimum", 99) == 0
+                assert json_u64(lim, "maximum", 0) == std.u32.MAX.to_u64()
+                seen = seen + 1
+            }
+        }
+    }
+    assert seen == 2
+
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let s_ok = mcp_handle_line("", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_search\",\"arguments\":{\"query\":\"2+2\",\"limit\":4294967295}}}") ?? ""
+        assert s_ok.contains("\"isError\":false")
+        let s_bad = mcp_handle_line("", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_search\",\"arguments\":{\"query\":\"2+2\",\"limit\":4294967296}}}") ?? ""
+        assert s_bad.contains("-32602")
+        let l_ok = mcp_handle_line("", "", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_logs_tail\",\"arguments\":{\"limit\":4294967295}}}") ?? ""
+        assert l_ok.contains("\"isError\":true") && !l_ok.contains("-32602")
+        let l_bad = mcp_handle_line("", "", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"switchblade_logs_tail\",\"arguments\":{\"limit\":4294967296}}}") ?? ""
+        assert l_bad.contains("-32602")
+    }
+}
+
+test "ctl search exposes ql: binding key for static quicklink matched by keyword or name" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        let add = ctl_req_json("quicklinks.add", CtlQuicklinkAddArgs {
+            keyword: "handbk",
+            url: "https://example.org/guide",
+            name: "Staff Handbook",
+            symbol: "",
+        })
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, add, 100))
+
+        for q in ["handbk", "Staff Handbook"] {
+            let req = ctl_req_json("search", CtlSearchArgs { query: q.clone(), limit: 1 })
+            let resp = ctl_dispatch_live(mut st, mut vs, host, req, 200)
+            assert ctl_response_is_ok(resp)
+            let parsed = json_parse(resp) ?? std.json.Value.Null
+            if json_get(parsed, "data") is .Some(std.json.Value.List { items }) && items.len() == 1 {
+                assert json_str(items[0], "title") == "Staff Handbook"
+                assert json_str(items[0], "url") == "https://example.org/guide"
+                assert json_str(items[0], "key") == "ql:handbk"
+            } else { assert false }
+        }
+    }
+}

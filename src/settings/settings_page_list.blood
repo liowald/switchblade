@@ -1,0 +1,144 @@
+/// What the full-panel Settings sub-views that list rows share: each one's viewport and scroll offset,
+/// wheel scrolling, keyboard stepping and the search field in their header. Drawing, hit-testing, hover,
+/// the scrollbar and the semantic snapshot all read `settings_page_list`, so a new page with a list
+/// scrolls once it has an arm there and one in `settings_page_scrolled`.
+namespace switchblade
+
+/// Longest search text a sub-view keeps, in bytes.
+priv const SETTINGS_PAGE_QUERY_MAX: u64 = 48
+
+/// A list of `slots` whole rows that ends above the footer's fade and scrolls a row at a time. Its tail
+/// gap cancels the crisp pad, so the furthest scroll lands exactly on a row.
+@budget(max_heap_allocs: 0)
+priv fn slot_list_viewport(top: f32, pitch: f32, slots: u64, count: u64) -> ListViewport {
+    ListViewport { top, h: slots.to_f32() * pitch, row_h: pitch, count, tail_gap: SCROLL_CRISP_PAD }
+}
+
+/// The first row a slot list shows at `scroll`, and how many it shows.
+@budget(max_heap_allocs: 0)
+priv fn slot_list_window(lv: ListViewport, scroll: f32) -> (u64, u64) {
+    ((lv.clamp(scroll) / lv.row_h).round().to_u64(), std.num.min(lv.count, (lv.h / lv.row_h).round().to_u64()))
+}
+
+/// The nearest scroll that shows row `idx` of a slot list.
+@budget(max_heap_allocs: 0)
+priv fn slot_list_reveal(lv: ListViewport, scroll: f32, idx: u64) -> f32 {
+    let (start, shown) = slot_list_window(lv, scroll)
+    if idx < start { idx.to_f32() * lv.row_h }
+    else if idx >= start + shown { lv.clamp((idx + 1 - shown).to_f32() * lv.row_h) }
+    else { lv.clamp(scroll) }
+}
+
+priv fn view_emit_slot_scrollbar(mut vs: LauncherViewState, lv: ListViewport, scroll: f32, clip: ui.Rect) {
+    if !lv.overflows() { return () }
+    view_emit_overlay_scrollbar(mut vs, mode_scrollbar_x(ViewMode.Settings), lv.top + 4.0, lv.h - 8.0, lv.clamp(scroll), lv.max_scroll(), lv.h / (lv.h + lv.max_scroll()), vs.sb_alpha, clip)
+}
+
+/// The list `page` shows and how far it is scrolled, or None for a page without one.
+priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
+    match page {
+        SettingsPage.IgnoredApps { items, scroll, .. } | SettingsPage.IgnoredPatterns { items, scroll, .. } => .Some((ignored_list_viewport(items.len()), scroll))
+        SettingsPage.AiModel { editor } => if editor.has_catalog { .Some((settings_model_viewport(editor.items.len()), editor.scroll)) } else { .None }
+        SettingsPage.Aliases { items, scroll, .. } => .Some((aliases_page_viewport(items.len()), scroll))
+        SettingsPage.Fallbacks { items, scroll, .. } => .Some((fallbacks_page_viewport(items.len()), scroll))
+        SettingsPage.Applications { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
+        SettingsPage.Currency { query, scroll, .. } => .Some((currency_page_viewport(currency_matches(query).len()), scroll))
+        SettingsPage.None | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
+    }
+}
+
+/// The row under the pointer in `page`'s list. The ignore lists and the model picker light their own controls.
+priv fn settings_page_hit_row(page: SettingsPage, px: f32, py: f32) -> Option<u64> {
+    if page is SettingsPage.IgnoredApps { .. } || page is SettingsPage.IgnoredPatterns { .. } || page is SettingsPage.AiModel { .. } { return .None }
+    let (lv, y) = settings_page_list(page) ?? return .None
+    hit_test_list_row(lv, px, py, y)
+}
+
+/// `page` with its list scrolled to `y`.
+priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage {
+    match move page {
+        SettingsPage.IgnoredApps { draft, note, items, scroll: _ } => SettingsPage.IgnoredApps { draft, note, items, scroll: y }
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll: _ } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y }
+        SettingsPage.AiModel { editor } => {
+            let ed = editor
+            ed.scroll = y
+            SettingsPage.AiModel { editor: ed }
+        }
+        SettingsPage.Aliases { items, sel, scroll: _ } => SettingsPage.Aliases { items, sel, scroll: y }
+        SettingsPage.Fallbacks { items, sel, scroll: _ } => SettingsPage.Fallbacks { items, sel, scroll: y }
+        SettingsPage.Applications { query, items, sel, scroll: _, hidden_n } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n }
+        SettingsPage.Currency { query, sel, scroll: _, saved } => SettingsPage.Currency { query, sel, scroll: y, saved }
+        other => other
+    }
+}
+
+priv fn app_settings_page_scroll_to(mut st: LauncherState, y: f32) {
+    let page = std.mem.replace(mut st.panel.settings.page, SettingsPage.None)
+    st.panel.settings.page = settings_page_scrolled(move page, y)
+    st.dirty = true
+}
+
+/// Wheel and trackpad scrolling while a sub-view shows; false when none does. The Settings list under
+/// the page never moves.
+priv fn app_settings_page_scroll(mut st: LauncherState, mut vs: LauncherViewState, dy: f32, now_ns: u64) -> bool {
+    if !settings_has_page(st) { return false }
+    let (lv, y) = settings_page_list(st.panel.settings.page) ?? return true
+    if lv.overflows() {
+        app_settings_page_scroll_to(mut st, lv.clamp(y - dy))
+        st.input.scroll_last_ns = now_ns
+    }
+    if vs.ptr_in { app_set_hover(mut st, mut vs, app_hit_mode_row(st, vs.ptr_x, vs.ptr_y)) }
+    true
+}
+
+/// Where a navigation key moves the selection `sel` in `page`'s list, or None for any other key.
+priv fn settings_page_step(page: SettingsPage, sel: u64, key: u32, mods: KeyMods, platform: Platform) -> Option<u64> {
+    let step = NavStep.for_key_on(key, mods, platform) ?? return .None
+    let (lv, y) = settings_page_list(page) ?? return .None
+    .Some(step_list_by(sel, lv.count, lv.first_full_row(y), lv.page_rows(), .Some(step)))
+}
+
+/// What the open sub-view's search field holds, or None when it has no search field.
+priv fn settings_page_query(page: SettingsPage) -> Option<str> {
+    match page {
+        SettingsPage.Currency { query, .. } | SettingsPage.Applications { query, .. } => .Some(query.clone())
+        _ => .None
+    }
+}
+
+/// Search the open sub-view for `query`, its first match selected.
+priv fn app_settings_page_search(mut st: LauncherState, query: str) {
+    if st.panel.settings.page is SettingsPage.Currency { .. } {
+        app_currency_page_show(mut st, query, 0)
+    } else if st.panel.settings.page is SettingsPage.Applications { .. } {
+        app_apps_page_show(mut st, query, 0, "")
+    }
+}
+
+priv fn app_settings_page_search_insert(mut st: LauncherState, query: str, text: str) {
+    let next = draft_append_capped(query, text, SETTINGS_PAGE_QUERY_MAX)
+    if next.len() > query.len() { app_settings_page_search(mut st, next) }
+}
+
+/// Editing keys in a sub-view's search field: ⌫ and ⌘⌫ delete, ⌘V pastes. False for any other key.
+priv fn app_settings_page_search_key(mut st: LauncherState, host: HostHandle, key: u32, mods: KeyMods) -> bool needs { Clipboard } {
+    let query = settings_page_query(st.panel.settings.page) ?? return false
+    if key == KEY_BACKSPACE {
+        if query.len() > 0 { app_settings_page_search(mut st, if mods.cmd { "" } else { query[0..utf8_floor(query, query.len() - 1)].clone() }) }
+    } else if mods.only_cmd() && key == 'v' {
+        app_settings_page_search_insert(mut st, query, std.text.trim(host_read_paste_line(host)))
+    } else {
+        return false
+    }
+    true
+}
+
+/// A searchable sub-view's header: the search field with its caret at the end, `reserved` points kept
+/// clear on its right.
+priv fn view_emit_settings_search_header(mut vs: LauncherViewState, query: str, placeholder: str, reserved: f32, clip: ui.Rect) needs { TextMeasure } {
+    let w = view_text_w(query, TYPE_SEARCH, 0)
+    vs.query_caret_x = w
+    vs.query_sel_x0 = w
+    vs.query_sel_x1 = w
+    view_emit_mode_header(mut vs, query, w, placeholder, reserved, SearchInputOptions {}, clip)
+}

@@ -465,3 +465,30 @@ test "emoji draft offers Remove ⌫ hint, Remove Last Emoji action, and click-to
         assert st.catalog.emoji_combos.items.len() == saved_before
     }
 }
+
+test "Add to Combo is omitted for non-emoji symbols like Command Key and offered for Fire" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs_sym = LauncherViewState.new()
+        let st_sym = ed_launcher(host)
+        ed_search(mut st_sym, host, "cmd")
+        assert ed_top_glyph(st_sym) == "⌘"
+        app_handle_key(mut st_sym, mut vs_sym, host, 'k', MOD_CMD, 100)
+        assert st_sym.overlay.actions.open
+        assert st_sym.overlay.actions.filtered.find_index(|a: RowAction| -> bool { a.kind is RowActionKind.AddToEmojiCombo }) is .None
+
+        let vs_fire = LauncherViewState.new()
+        let st_fire = ed_launcher(host)
+        ed_search(mut st_fire, host, "fire")
+        assert ed_top_glyph(st_fire) == "🔥"
+        app_handle_key(mut st_fire, mut vs_fire, host, 'k', MOD_CMD, 100)
+        assert st_fire.overlay.actions.open
+        let i = st_fire.overlay.actions.filtered.find_index(|a: RowAction| -> bool { a.kind is RowActionKind.AddToEmojiCombo }) ?? 99
+        assert i < st_fire.overlay.actions.filtered.len()
+        st_fire.overlay.actions.selected = i
+        app_handle_key(mut st_fire, mut vs_fire, host, KEY_RETURN, 0, 110)
+        assert !st_fire.overlay.actions.open
+        assert emoji_draft_active(st_fire) && EmojiDraftState.glyphs(st_fire.overlay.combo_draft) == "🔥"
+        assert st_fire.query == ""
+    }
+}

@@ -18,6 +18,7 @@ commands:
   pin [toggle|on|off]           toggle or set dev blur-pin state
   reload [path.dylib]           synchronously swap the resident dev generation
   reload-shaders [--dir DIR]    live-reload Metal shaders off-thread (0 ms render hitch)
+  config list|get|set|reset ... inspect or change settings (see config --help)
   ai-model [get|set ID|reset]   default AI command model (see ai-model --help)
   active-tab                    read active browser tab URL and title
   quicklinks list|add|remove|save-tab ...
@@ -237,7 +238,7 @@ priv fn cli_try_forward_startup_url(home: str, explicit_sock: str, raw_url: str)
 
 priv fn cli_is_subcommand_word(w: str) -> bool {
     match w {
-        "mcp" | "ctl" | "ai-model" | "status" | "state" | "inspect" | "screenshot" | "logs" | "quit" => true,
+        "mcp" | "ctl" | "config" | "ai-model" | "status" | "state" | "inspect" | "screenshot" | "logs" | "quit" => true,
         "show" | "hide" | "pin" | "reload" | "reload-shaders" | "active-tab" | "mode" | "toast" | "search" | "run" | "open" | "commands" | "quicklinks" | "snippets" | "import" | "ext" | "extensions" => true,
         "toggle" => true,
         _ => false,
@@ -318,6 +319,35 @@ priv fn cli_opt_flag_value(args: Vec<str>, start: u64, flag: str) -> Result<str,
     .Ok("")
 }
 
+priv fn cli_parse_quicklink_add(sub_args: Vec<str>) -> Result<CtlQuicklinkAddArgs, str> {
+    let name = ""
+    let symbol = ""
+    let app = ""
+    let i: u64 = 4
+    while i < sub_args.len() {
+        let flag = sub_args[i]
+        if flag != "--name" && flag != "--symbol" && flag != "--app" {
+            return .Err("switchblade: unknown flag '$flag'")
+        }
+        if i + 1 >= sub_args.len() || std.text.trim(sub_args[i + 1]).len() == 0 {
+            return .Err("switchblade: $flag needs a value")
+        }
+        let val = sub_args[i + 1]
+        if val == "--name" || val == "--symbol" || val == "--app" {
+            return .Err("switchblade: $flag needs a value")
+        }
+        if flag == "--name" {
+            name = val.clone()
+        } else if flag == "--symbol" {
+            symbol = val.clone()
+        } else {
+            app = val.clone()
+        }
+        i = i + 2
+    }
+    .Ok(CtlQuicklinkAddArgs { keyword: sub_args[2].clone(), url: sub_args[3].clone(), name, symbol, app })
+}
+
 priv fn cli_print_ctl(home: str, explicit_sock: str, req_json: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     let resp = ctl_send_to_or_offline(home, explicit_sock, req_json)
     let _ = std.os.print("$resp\n") ?? ()
@@ -326,6 +356,19 @@ priv fn cli_print_ctl(home: str, explicit_sock: str, req_json: str) -> u8 needs 
 
 priv fn cli_exec_subcommand(sub_args: Vec<str>, home: str, sock: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio } {
     let cmd = sub_args[0]
+    if cmd == "config" {
+        if sub_args.len() == 2 && (sub_args[1] == "help" || sub_args[1] == "--help" || sub_args[1] == "-h") {
+            let _ = std.os.print(ctl_config_cli_help()) ?? ()
+            return 0
+        }
+        match ctl_parse_config_cli(sub_args) {
+            .Ok(value) => return cli_print_ctl(home, sock, value)
+            .Err(error) => {
+                let _ = std.os.eprint("$error\n") ?? ()
+                return 2
+            }
+        }
+    }
     if cmd == "ai-model" {
         if sub_args.len() == 2 && (sub_args[1] == "help" || sub_args[1] == "--help" || sub_args[1] == "-h") {
             let _ = std.os.print(ai_model_cli_help()) ?? ()
@@ -418,8 +461,13 @@ priv fn cli_exec_subcommand(sub_args: Vec<str>, home: str, sock: str) -> u8 need
         let sub = if sub_args.len() >= 2 { sub_args[1].clone() } else { "list" }
         if sub == "list" { return cli_print_ctl(home, sock, ctl_op_req_json("quicklinks.list")) }
         if sub == "add" && sub_args.len() >= 4 {
-            let args = CtlQuicklinkAddArgs { keyword: sub_args[2].clone(), url: sub_args[3].clone(), name: cli_opt_flag(sub_args, 4, "--name"), symbol: cli_opt_flag(sub_args, 4, "--symbol"), app: cli_opt_flag(sub_args, 4, "--app") }
-            return cli_print_ctl(home, sock, ctl_req_json("quicklinks.add", args))
+            match cli_parse_quicklink_add(sub_args) {
+                .Ok(args) => return cli_print_ctl(home, sock, ctl_req_json("quicklinks.add", args))
+                .Err(error) => {
+                    let _ = std.os.eprint("$error\n") ?? ()
+                    return 2
+                }
+            }
         }
         if sub == "remove" && sub_args.len() >= 3 {
             return cli_print_ctl(home, sock, ctl_req_json("quicklinks.remove", CtlKeywordArgs { keyword: sub_args[2].clone() }))

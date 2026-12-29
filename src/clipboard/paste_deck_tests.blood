@@ -598,3 +598,27 @@ test "Single-card paste retains queued entries and skips promotion on failure, f
         }
     }
 }
+
+test "paste_deck deep link dismisses an open Clipboard snippet editor and shows the deck" {
+    provide { std.sys.Host, AppTest } {
+        let st = test_launcher(ViewMode.Clipboard, true)
+        st.platform = Platform.MacOS
+        st.visible = true
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        SnippetEditorState.open_from_text(mut st.overlay.snip_ed, st.catalog.snippets, "draft snippet")
+        assert snip_editor_open(st)
+
+        let res = app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/paste_deck", PD_TEST_T0_NS)
+        assert res == .Ok(DeepLinkOutcome.Opened)
+        assert st.mode is ViewMode.Clipboard && st.visible
+        assert !snip_editor_open(st) && st.overlay.paste_deck.open
+
+        provide { TextMeasure.Fixed } {
+            let snap = build_ui_snapshot(st, vs)
+            assert pd_has_ref(snap.elements, "deck:overlay")
+            assert !pd_has_ref(snap.elements, "snip_ed:name")
+            assert !pd_has_ref(snap.elements, "snip_ed:text")
+        }
+    }
+}

@@ -434,3 +434,88 @@ test "wave 2 UX fixes: Root Ctrl+Backspace hides, mode switch closes Windows Qui
         }
     }
 }
+
+test "Actions search Option+Backspace deletes past hyphens and periods like Root" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            for q in ["open-in", "open.in", "open in"] {
+                let st = ik_test_state(ViewMode.Root)
+                st.visible = true
+                st.catalog.cat = CatalogIndex.demo()
+                app_commit_query_edit(mut st, mut vs, host, (q.clone(), q.len(), q.len()))
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 100)
+                let root_after_one = st.query.clone()
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 200)
+                assert st.query == ""
+
+                app_commit_query_edit(mut st, mut vs, host, ("safari", 6, 6))
+                app_open_actions(mut st, host)
+                assert st.overlay.actions.open
+                app_set_actions_query(mut st, host, q)
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 300)
+                assert st.overlay.actions.query == root_after_one
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_ALT, 400)
+                assert st.overlay.actions.query == ""
+
+                app_set_actions_query(mut st, host, q)
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 500)
+                assert st.overlay.actions.query == q[0..(q.len() - 1)]
+            }
+        }
+    }
+}
+test "Cmd+Backspace in Root clears a non-empty query instead of quitting a running app" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            for platform in [Platform.MacOS, Platform.Linux] {
+                let st = ik_test_state(ViewMode.Root)
+                st.platform = platform
+                st.visible = true
+                st.overrides.labs_focused_search = false
+                st.catalog.cat = CatalogIndex.demo()
+                let running = row_from_app(st.catalog.cat.apps[1], 1, false, RankReceipt {})
+                assert running.is_running && !app_path_is_self(running.copy_text, running.title)
+
+                // Non-empty query at end of line clears search without quitting.
+                app_set_query_plain(mut st, "safari")
+                st.rows = [running.clone()]
+                st.selected = 0
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 100)
+                assert st.query == "" && st.input.query_cursor == 0
+                assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+
+                // Mid-line caret deletes to the start of the line without quitting.
+                app_set_query_plain(mut st, "safari")
+                st.input.query_cursor = 3
+                st.input.query_anchor = 3
+                st.rows = [running.clone()]
+                st.selected = 0
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 200)
+                assert st.query == "ari" && st.input.query_cursor == 0
+                assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+
+                // Option+Cmd+Backspace also edits a non-empty query instead of force-quitting.
+                app_set_query_plain(mut st, "safari")
+                st.rows = [running.clone()]
+                st.selected = 0
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_ALT, 300)
+                assert st.query == ""
+                assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+
+                // Holding Cmd+Backspace past empty must not quit; a fresh press on empty query quits.
+                app_set_query_plain(mut st, "")
+                st.rows = [running]
+                st.selected = 0
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_REPEAT, 400)
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD | MOD_ALT | MOD_REPEAT, 410)
+                assert st.catalog.quitting.path == "" && st.catalog.quitting.next_ns == 0
+                app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, MOD_CMD, 420)
+                assert st.catalog.quitting.next_ns > 0
+            }
+        }
+    }
+}

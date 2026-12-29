@@ -192,10 +192,22 @@ priv fn emoji_has_non_ascii(s: str) -> bool {
 priv fn emoji_is_query_sep_at(s: str, i: u64) -> bool {
     let b = s.byte(i)
     if !emoji_is_query_sep(b) { return false }
-    // Keep a leading minus on a signed keyword token such as `-1` (`:-1:`).
-    if b == '-' && i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1))
-        && (i == 0 || emoji_is_query_sep(s.byte(i - 1))) {
-        return false
+    if b == '-' {
+        // Keep a leading minus on a signed keyword token such as `-1` (`:-1:`).
+        if i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1))
+            && (i == 0 || emoji_is_query_sep(s.byte(i - 1))) {
+            return false
+        }
+        // Keep a standalone multi-hyphen keyword token such as `--` (`:--:`).
+        if (i > 0 && s.byte(i - 1) == '-') || (i + 1 < s.len() && s.byte(i + 1) == '-') {
+            let lo = i
+            while lo > 0 && s.byte(lo - 1) == '-' { lo = lo - 1 }
+            let hi = i + 1
+            while hi < s.len() && s.byte(hi) == '-' { hi = hi + 1 }
+            let left_ok = lo == 0 || std.text.is_ascii_space(s.byte(lo - 1))
+            let right_ok = hi == s.len() || std.text.is_ascii_space(s.byte(hi))
+            if left_ok && right_ok { return false }
+        }
     }
     true
 }

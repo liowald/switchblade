@@ -213,7 +213,7 @@ priv fn plist_decode_macos_json(trimmed: str) -> MigrationBatch {
             let enabled = match json_get(obj, "on") {
                 .None | .Some(std.json.Value.Null) => true
                 .Some(std.json.Value.Bool { value }) => value
-                .Some(std.json.Value.Number { value: n }) => n.text != "0"
+                .Some(std.json.Value.Number { value: n }) => !plist_json_number_is_zero(n.text)
                 _ => false
             }
             match (sc_opt, ph_opt) {
@@ -225,6 +225,15 @@ priv fn plist_decode_macos_json(trimmed: str) -> MigrationBatch {
         }
     }
     batch
+}
+
+priv fn plist_json_number_is_zero(text: str) -> bool {
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b == 'e' || b == 'E' { break () }
+        if b >= '1' && b <= '9' { return false }
+    }
+    text.len() > 0
 }
 
 /// Decode macOS Text Replacements from XML `.plist` (drag-out array or `NSUserReplacementItems` /

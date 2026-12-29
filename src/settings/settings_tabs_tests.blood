@@ -36,7 +36,7 @@ priv fn tabs_click(mut st: LauncherState, mut vs: LauncherViewState, host: HostH
     app_handle_mouse_down(mut st, mut vs, host, r.x + r.w * 0.5, r.y + r.h * 0.5, 0, now_ns)
 }
 
-test "the section table lists ten tabs on macOS and eight on Linux, each with a unique slug and title and at least one row" {
+test "the section table lists ten tabs on macOS and nine on Linux, each with a unique slug and title" {
     assert SETTINGS_SECTION_COUNT == 10
     let mac = settings_sections_for(Platform.MacOS)
     assert mac.len() == 10
@@ -53,11 +53,11 @@ test "the section table lists ten tabs on macOS and eight on Linux, each with a 
     assert settings_section_from_slug("nope") is .None && settings_section_from_slug("") is .None
 
     let linux = settings_sections_for(Platform.Linux)
-    assert linux.len() == 8
-    assert linux[0] == SettingsSection.General && linux[1] == SettingsSection.Search && linux[2] == SettingsSection.Appearance && linux[3] == SettingsSection.Clipboard
-    assert linux[4] == SettingsSection.Extensions && linux[5] == SettingsSection.OpenCode && linux[6] == SettingsSection.Updates && linux[7] == SettingsSection.Labs
+    assert linux.len() == 9
+    assert linux[0] == SettingsSection.General && linux[1] == SettingsSection.Search && linux[2] == SettingsSection.Appearance && linux[3] == SettingsSection.Hotkeys && linux[4] == SettingsSection.Clipboard
+    assert linux[5] == SettingsSection.Extensions && linux[6] == SettingsSection.OpenCode && linux[7] == SettingsSection.Updates && linux[8] == SettingsSection.Labs
     assert settings_effective_tab(SettingsSection.Permissions, Platform.Linux) == SettingsSection.General
-    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.General
+    assert settings_effective_tab(SettingsSection.Hotkeys, Platform.Linux) == SettingsSection.Hotkeys
     assert settings_effective_tab(SettingsSection.General, Platform.Linux) == SettingsSection.General
     assert settings_effective_tab(SettingsSection.Permissions, Platform.MacOS) == SettingsSection.Permissions
     assert settings_step_tab_for(SettingsSection.General, true, Platform.Linux) == SettingsSection.Search
@@ -66,6 +66,7 @@ test "the section table lists ten tabs on macOS and eight on Linux, each with a 
 
     for p in [Platform.MacOS, Platform.Linux] {
         for sec in settings_sections_for(p) {
+            if p.is_linux() && sec == SettingsSection.Hotkeys { continue }
             assert settings_active_rows(sec, "", p).len() > 0
         }
     }
@@ -194,7 +195,7 @@ test "every setting row sits under exactly one tab on each platform and is found
                 assert homes == 0
             }
         }
-        assert reachable == (if p.is_linux() { 31 } else { 48 })
+        assert reachable == (if p.is_linux() { 33 } else { 50 })
         assert reachable == settings_visible_rows_for("", p).len()
     }
 }
@@ -214,8 +215,12 @@ test "Tab, ⇧Tab, ⌘] and ⌘[ step through the tabs with wrap-around, a click
                     let snap = tabs_snapshot(mut vs, st)
                     assert snap.audit_warnings.len() == 0
                     for t in tabs { assert tabs_has_ref(snap, "tab:${t.slug()}") }
-                    let first = settings_state_rows(st)[0]
-                    assert tabs_has_ref(snap, "setting:${first.slug()}") && first.section() == tabs[i]
+                    let srows = settings_state_rows(st)
+                    if srows.len() > 0 {
+                        assert tabs_has_ref(snap, "setting:${srows[0].slug()}") && srows[0].section() == tabs[i]
+                    } else {
+                        assert p.is_linux() && tabs[i] == SettingsSection.Hotkeys
+                    }
                     st.selected = 1
                     st.scroll_y = 4.0
                     app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 100)

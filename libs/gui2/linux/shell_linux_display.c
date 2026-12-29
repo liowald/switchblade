@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "shell_linux_internal.h"
+#include "shell_linux_hotkeys.h"
 #include "shell_linux_wayland.h"
 #include "xdg-shell-client-protocol.h"
 #include <errno.h>
@@ -556,15 +557,6 @@ bool sb_sh_try_xcb(LinuxShell *s) {
     return true;
 }
 
-static uint32_t xcb_state_to_mods(uint16_t st) {
-    uint32_t m = 0;
-    if (st & XCB_MOD_MASK_4) m |= 1u;
-    if (st & XCB_MOD_MASK_SHIFT) m |= 2u;
-    if (st & XCB_MOD_MASK_1) m |= 4u;
-    if (st & XCB_MOD_MASK_CONTROL) m |= 8u;
-    return m;
-}
-
 static void pump_xcb_events(LinuxShell *s) {
     xcb_generic_event_t *ev = NULL;
     while ((ev = xcb_poll_for_event(s->xcb_conn)) != NULL) {
@@ -614,12 +606,15 @@ static void pump_xcb_events(LinuxShell *s) {
             }
         } else if (rt == XCB_KEY_PRESS) {
             xcb_key_press_event_t *kp = (xcb_key_press_event_t *)ev;
-            if (s->xkb_st) {
+            uint32_t hk_id = 0u;
+            if (sb_hk_x11_handle_key_press(s->hk, kp, s->xcb_root, s->hk_recording, &hk_id)) {
+                if (hk_id != 0u) sb_sh_push_ev(s, (HostEvent){ .kind = GUI2_EV_HOTKEY, .a = (int32_t)hk_id, .t_ns = sb_sh_mono_ns() });
+            } else if (s->xkb_st) {
                 uint32_t mask = kp->state & 0xFFu;
                 uint32_t locked = mask & (uint32_t)(XCB_MOD_MASK_LOCK | XCB_MOD_MASK_2);
                 uint32_t group = ((uint32_t)kp->state >> 13) & 3u;
                 xkb_state_update_mask(s->xkb_st, mask & ~locked, 0, locked, 0, 0, group);
-                sb_sh_push_xkb_key(s, kp->detail, xcb_state_to_mods(kp->state), true);
+                sb_sh_push_xkb_key(s, kp->detail, sb_hk_xcb_state_to_mods(kp->state), true);
             }
         } else if (rt == XCB_MOTION_NOTIFY) {
             xcb_motion_notify_event_t *mn = (xcb_motion_notify_event_t *)ev;
@@ -629,7 +624,7 @@ static void pump_xcb_events(LinuxShell *s) {
             xcb_button_press_event_t *bp = (xcb_button_press_event_t *)ev;
             if (bp->detail == 1) {
                 sb_sh_push_ev(s, (HostEvent){ .kind = (rt == XCB_BUTTON_PRESS ? GUI2_EV_DOWN : GUI2_EV_UP),
-                                              .mods = sb_sh_normalize_mods(xcb_state_to_mods(bp->state)),
+                                              .mods = sb_sh_normalize_mods(sb_hk_xcb_state_to_mods(bp->state)),
                                               .a = (int32_t)((float)bp->event_x / s->scale * 16.0f),
                                               .b = (int32_t)((float)bp->event_y / s->scale * 16.0f), .t_ns = sb_sh_mono_ns() });
             } else if (rt == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {

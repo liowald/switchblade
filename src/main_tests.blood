@@ -281,9 +281,14 @@ test "--hotkey parses cmd+space and opt+space and overrides startup_wants_cmd_sp
     if std.os.windows() {
         assert cli_test("--hotkey", "ALT+SPACE").cli_hotkey == SummonHotkey.OptSpace
         assert cli_test("--hotkey", "ctrl+space").cli_hotkey == SummonHotkey.CmdSpace
+    } else {
+        assert cli_test("--hotkey", "ctrl+space").cli_hotkey == SummonHotkey.CtrlSpace
+        assert cli_test("--hotkey", "cmd+shift+space").cli_hotkey == SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }
     }
     assert startup_wants_cmd_space(SummonHotkey.CmdSpace, SummonHotkey.OptSpace, true)
     assert !startup_wants_cmd_space(SummonHotkey.OptSpace, SummonHotkey.CmdSpace, false)
+    assert !startup_wants_cmd_space(SummonHotkey.CtrlSpace, SummonHotkey.CmdSpace, false)
+    assert !startup_wants_cmd_space(SummonHotkey.Custom { mac_keycode: 49, mods: MOD_CMD | MOD_SHIFT }, SummonHotkey.CmdSpace, false)
     assert startup_wants_cmd_space(SummonHotkey.Auto, SummonHotkey.Auto, false)
     assert !startup_wants_cmd_space(SummonHotkey.Auto, SummonHotkey.Auto, true)
 }
@@ -408,5 +413,41 @@ test "Linux shell splits single_instance socket ownership from resident daemon_m
         assert daemon.contains("s->daemon_mode = (single_instance || resident) && !s->headless;")
         assert shell.contains("if (s->single_instance && !s->headless)")
         assert !shell.contains("if (s->daemon_mode && !s->headless)")
+    }
+}
+
+test "Linux and Windows track IME cursor on present and deactivate on hide" {
+    for plat in [Platform.Linux, Platform.Windows] {
+        provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+            provide { OnbPanelSpy } {
+                let host = HostHandle { raw: 1 }
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, true)
+                st.platform = plat
+                st.headless = false
+                st.visible = true
+                app_present(host, mut st, mut vs, 1000)
+                st.mode = ViewMode.Camera
+                app_present(host, mut st, mut vs, 2000)
+                st.mode = ViewMode.Root
+                app_present(host, mut st, mut vs, 3000)
+                app_dispatch_event(mut st, mut vs, host, ui.HostEvent { kind: 12u32, ..host_event_zero() }, 4000)
+                assert !st.visible
+                let seq = OnbPanelSpyControl.ime_active()
+                assert seq.len() == 4 && seq[0] && !seq[1] && seq[2] && !seq[3]
+            }
+        }
+    }
+    provide { std.sys.Host, OnbPanelSpyStore, AppTest } {
+        provide { OnbPanelSpy } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.platform = Platform.MacOS
+            st.headless = false
+            st.visible = true
+            app_present(host, mut st, mut vs, 1000)
+            assert OnbPanelSpyControl.ime_active().len() == 0
+        }
     }
 }

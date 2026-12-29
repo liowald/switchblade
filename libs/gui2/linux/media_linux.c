@@ -15,11 +15,17 @@
 #define MEDIA_MAX_PLAYERS 16u
 #define MEDIA_SEP         ((char)0x1f)
 #define MEDIA_BUS_PREFIX  "org.mpris.MediaPlayer2."
+#define MEDIA_CMD_QUEUED  2u
 
 static pthread_mutex_t g_media_mu = PTHREAD_MUTEX_INITIALIZER;
 static char            g_media_tsv[MEDIA_TSV_CAP];
 static size_t          g_media_len = 0;
 static uint64_t        g_media_seq = 0;
+// Bus name of the latest stored snapshot, promoted to g_media_active_bus once the UI reads it
+// so visible transport commands target the player actually shown by the Now Playing widget.
+static char            g_media_pending_bus[MEDIA_NAME_MAX];
+static char            g_media_active_bus[MEDIA_NAME_MAX];
+static char            g_media_art_dir[MEDIA_ART_PATH_MAX];
 
 // Run argv with stdout captured and stderr dropped, killing and reaping the child on timeout_ms.
 static size_t media_capture(char *const argv[], char *out, size_t cap, int timeout_ms) {
@@ -32,6 +38,15 @@ static size_t media_capture(char *const argv[], char *out, size_t cap, int timeo
         return 0;
     }
     return got;
+}
+
+static bool media_run_cmd(char *const argv[]) {
+    if (!argv || !argv[0]) return false;
+    Gui2LinuxChildOpts opts = { .timeout_ms = MEDIA_TIMEOUT_MS, .merge_stderr = false, .drain_to_eof = false };
+    char sink[16];
+    int code = -1;
+    (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
+    return code == 0;
 }
 
 static void media_trim(char *s) {
@@ -106,7 +121,9 @@ static void media_emit(char *out, size_t cap, const char *status, const char *ap
 // ============================================================================
 // playerctl: one exec across all players, ranked identically to busctl
 // ============================================================================
-static bool media_playerctl_row(const char *art_dir, char *out, size_t cap) {
+static bool media_playerctl_row(const char *art_dir, char *out, size_t cap,
+                                char *bus_out, size_t bus_cap) {
+    if (bus_out && bus_cap > 0u) bus_out[0] = '\0';
     if (!gui2_linux_has_cmd("playerctl")) return false;
     char fmt[256];
     snprintf(fmt, sizeof(fmt),
@@ -176,10 +193,13 @@ static bool media_playerctl_row(const char *art_dir, char *out, size_t cap) {
     media_art_resolve(best_art_url, art_dir, art_path, sizeof(art_path));
     media_emit(out, cap, best_status, best_app, best_bus, best_title, best_artist, best_album,
                best_pos_us / 1000, best_dur_us / 1000, art_path);
+    if (bus_out && bus_cap > 0u && strcmp(best_status, "stopped") != 0) {
+        snprintf(bus_out, bus_cap, "%s", best_bus);
+    }
     return true;
 }
 
-static bool media_playerctl_pick(char *inst_out, size_t cap) {
+static bool media_playerctl_pick(const char *preferred_bus, char *inst_out, size_t cap) {
     if (!inst_out || cap == 0u) return false;
     inst_out[0] = '\0';
     char fmt[128];
@@ -195,6 +215,8 @@ static bool media_playerctl_pick(char *inst_out, size_t cap) {
     int best_rank = -1;
     char best_bus[MEDIA_NAME_MAX] = { 0 };
     char best_inst[MEDIA_NAME_MAX] = { 0 };
+    char pref_inst[MEDIA_NAME_MAX] = { 0 };
+    bool have_pref = false;
     size_t plen = strlen(MEDIA_BUS_PREFIX);
     char *cur = buf;
     while (*cur) {
@@ -212,17 +234,22 @@ static bool media_playerctl_pick(char *inst_out, size_t cap) {
         char bus[MEDIA_NAME_MAX];
         if (f[2][0] != 0) snprintf(bus, sizeof(bus), "%s", f[2]);
         else snprintf(bus, sizeof(bus), "%s%s", MEDIA_BUS_PREFIX, f[1]);
+        const char *inst = (strncmp(bus, MEDIA_BUS_PREFIX, plen) == 0 && bus[plen])
+            ? (bus + plen) : f[1];
         int rank = media_player_rank(status, f[3][0] != 0);
+        if (preferred_bus && preferred_bus[0] && rank >= 1 && strcmp(bus, preferred_bus) == 0) {
+            snprintf(pref_inst, sizeof(pref_inst), "%s", inst);
+            have_pref = pref_inst[0] != '\0';
+        }
         if (best_rank < 0 || rank > best_rank || (rank == best_rank && strcmp(bus, best_bus) < 0)) {
             best_rank = rank;
             snprintf(best_bus, sizeof(best_bus), "%s", bus);
-            const char *inst = (strncmp(bus, MEDIA_BUS_PREFIX, plen) == 0 && bus[plen])
-                ? (bus + plen) : f[1];
             snprintf(best_inst, sizeof(best_inst), "%s", inst);
         }
     }
-    if (best_rank < 0 || !best_inst[0] || strlen(best_inst) >= cap) return false;
-    snprintf(inst_out, cap, "%s", best_inst);
+    const char *chosen = have_pref ? pref_inst : (best_rank >= 0 ? best_inst : "");
+    if (!chosen[0] || strlen(chosen) >= cap) return false;
+    snprintf(inst_out, cap, "%s", chosen);
     return true;
 }
 
@@ -295,7 +322,7 @@ static int media_cmp_name(const void *a, const void *b) {
     return strcmp((const char *)a, (const char *)b);
 }
 
-static bool media_bus_select(char *out, size_t cap,
+static bool media_bus_select(const char *preferred_bus, char *out, size_t cap,
                              char *status_out, size_t status_cap,
                              char *meta_out, size_t meta_cap) {
     if (status_out && status_cap > 0u) status_out[0] = '\0';
@@ -337,6 +364,24 @@ static bool media_bus_select(char *out, size_t cap,
     }
 
     qsort(names, count, sizeof(names[0]), media_cmp_name);
+    if (preferred_bus && preferred_bus[0]) {
+        for (size_t i = 0u; i < count; i++) {
+            if (strcmp(names[i], preferred_bus) != 0) continue;
+            char sbuf[64] = { 0 };
+            char sraw[32] = { 0 };
+            char st[16] = "stopped";
+            bool have_st = media_bus_prop(names[i], "PlaybackStatus", sbuf, sizeof(sbuf));
+            if (have_st && media_bus_string(sbuf, sraw, sizeof(sraw))) {
+                media_status(sraw, st, sizeof(st));
+            }
+            if (media_player_rank(st, false) >= 1) {
+                if (status_out && status_cap > 0u) snprintf(status_out, status_cap, "%s", sbuf);
+                snprintf(out, cap, "%s", names[i]);
+                return true;
+            }
+            break;
+        }
+    }
     char *meta_tmp = (char *)malloc(MEDIA_META_MAX);
     int best_rank = -1;
     size_t best_idx = 0u;
@@ -378,16 +423,18 @@ static bool media_bus_select(char *out, size_t cap,
     return true;
 }
 
-static bool media_bus_player(char *out, size_t cap) {
-    return media_bus_select(out, cap, NULL, 0u, NULL, 0u);
+static bool media_bus_player(const char *preferred_bus, char *out, size_t cap) {
+    return media_bus_select(preferred_bus, out, cap, NULL, 0u, NULL, 0u);
 }
 
-static bool media_bus_row(const char *art_dir, char *out, size_t cap) {
+static bool media_bus_row(const char *art_dir, char *out, size_t cap,
+                          char *bus_out, size_t bus_cap) {
+    if (bus_out && bus_cap > 0u) bus_out[0] = '\0';
     char *meta = (char *)malloc(MEDIA_META_MAX);
     if (!meta) return false;
     char name[MEDIA_NAME_MAX];
     char status_buf[64] = { 0 };
-    if (!media_bus_select(name, sizeof(name), status_buf, sizeof(status_buf), meta, MEDIA_META_MAX)) {
+    if (!media_bus_select(NULL, name, sizeof(name), status_buf, sizeof(status_buf), meta, MEDIA_META_MAX)) {
         free(meta);
         return false;
     }
@@ -428,6 +475,9 @@ static bool media_bus_row(const char *art_dir, char *out, size_t cap) {
     media_art_resolve(art_url, art_dir, art_path, sizeof(art_path));
     media_emit(out, cap, status, app, name, title, artist, album,
                pos_us / 1000, dur_us / 1000, art_path);
+    if (bus_out && bus_cap > 0u && strcmp(status, "stopped") != 0) {
+        snprintf(bus_out, bus_cap, "%s", name);
+    }
     return true;
 }
 
@@ -456,45 +506,111 @@ static const char *media_method(uint64_t cmd) {
     }
 }
 
-uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd) {
-    if (gui2_linux_shell_is_headless(host)) return 0;
+static bool media_dispatch_command(uint64_t cmd, const char *preferred_bus) {
     const char *verb = media_verb(cmd);
-    if (!verb) return 0;
+    const char *method = media_method(cmd);
+    if (!verb || !method) return false;
     if (gui2_linux_has_cmd("playerctl")) {
         char inst[MEDIA_NAME_MAX];
-        if (media_playerctl_pick(inst, sizeof(inst))) {
+        if (media_playerctl_pick(preferred_bus, inst, sizeof(inst))) {
             char flag[MEDIA_NAME_MAX + 16u];
             snprintf(flag, sizeof(flag), "--player=%s", inst);
             char *argv[] = { (char *)"playerctl", flag, (char *)verb, NULL };
-            if (gui2_linux_spawn_detached(argv)) return 1;
+            if (media_run_cmd(argv)) return true;
         } else {
             char *argv[] = { (char *)"playerctl", (char *)verb, NULL };
-            if (gui2_linux_spawn_detached(argv)) return 1;
+            if (media_run_cmd(argv)) return true;
         }
     }
-    const char *method = media_method(cmd);
     char name[MEDIA_NAME_MAX];
-    if (!method || !media_bus_player(name, sizeof(name))) return 0;
+    if (!media_bus_player(preferred_bus, name, sizeof(name))) return false;
     char *argv[] = {
         (char *)"busctl", (char *)"--user", (char *)"call",
         name, (char *)"/org/mpris/MediaPlayer2",
         (char *)"org.mpris.MediaPlayer2.Player", (char *)method, NULL,
     };
-    return gui2_linux_spawn_detached(argv) ? 1u : 0u;
+    return media_run_cmd(argv);
 }
 
 // ============================================================================
-// Request: one detached thread, last-wins row, then the MENU_MEDIA_READY post
+// Request & queued transport: detached threads, last-wins row, MENU_MEDIA_READY
 // ============================================================================
-static void media_store(uint64_t seq, const char *row) {
+static bool media_store(uint64_t seq, const char *row, const char *bus) {
     size_t n = gui2_linux_utf8_floor((const uint8_t *)row, strlen(row), MEDIA_TSV_CAP - 1u);
+    bool stored = false;
     pthread_mutex_lock(&g_media_mu);
     if (seq == g_media_seq) {
         if (n > 0) memcpy(g_media_tsv, row, n);
         g_media_tsv[n] = 0;
         g_media_len = n;
+        snprintf(g_media_pending_bus, sizeof(g_media_pending_bus), "%s", bus ? bus : "");
+        stored = true;
     }
     pthread_mutex_unlock(&g_media_mu);
+    return stored;
+}
+
+static void media_fetch_and_publish(uint64_t host, uint64_t seq, const char *art_dir) {
+    char *row = (char *)malloc(MEDIA_TSV_CAP);
+    if (!row) return;
+    row[0] = 0;
+    char bus[MEDIA_NAME_MAX] = { 0 };
+    if (!media_playerctl_row(art_dir, row, MEDIA_TSV_CAP, bus, sizeof(bus)) &&
+        !media_bus_row(art_dir, row, MEDIA_TSV_CAP, bus, sizeof(bus))) {
+        snprintf(row, MEDIA_TSV_CAP, "NOW\tstopped\t\t\t\t\t\t0\t0\t\n");
+        bus[0] = '\0';
+    }
+    if (media_store(seq, row, bus)) {
+        gui2_linux_shell_post_menu(host, GUI2_MENU_MEDIA_READY, 0);
+    }
+    free(row);
+}
+
+typedef struct {
+    uint64_t host;
+    uint64_t cmd;
+    char     preferred_bus[MEDIA_NAME_MAX];
+    char     art_dir[MEDIA_ART_PATH_MAX];
+} MediaCmdJob;
+
+static void *media_cmd_thread(void *arg) {
+    MediaCmdJob *job = (MediaCmdJob *)arg;
+    (void)media_dispatch_command(job->cmd, job->preferred_bus);
+    // Refresh only after the transport call completes so the read cannot race ahead of it.
+    pthread_mutex_lock(&g_media_mu);
+    uint64_t seq = ++g_media_seq;
+    pthread_mutex_unlock(&g_media_mu);
+    media_fetch_and_publish(job->host, seq, job->art_dir);
+    free(job);
+    return NULL;
+}
+
+uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd) {
+    if (gui2_linux_shell_is_headless(host)) return 0;
+    if (!media_verb(cmd) || !media_method(cmd)) return 0;
+    if (!gui2_linux_has_cmd("playerctl") && !gui2_linux_has_cmd("busctl")) return 0;
+    MediaCmdJob *job = (MediaCmdJob *)calloc(1, sizeof(MediaCmdJob));
+    if (!job) return 0;
+    job->host = host;
+    job->cmd = cmd;
+    bool visible = gui2_linux_shell_is_visible(host);
+    pthread_mutex_lock(&g_media_mu);
+    if (visible && g_media_active_bus[0]) {
+        snprintf(job->preferred_bus, sizeof(job->preferred_bus), "%s", g_media_active_bus);
+    }
+    snprintf(job->art_dir, sizeof(job->art_dir), "%s", g_media_art_dir);
+    // Drop any unread or in-flight pre-command snapshot so it cannot overwrite the widget before
+    // the post-command refresh arrives.
+    g_media_seq++;
+    g_media_len = 0;
+    pthread_mutex_unlock(&g_media_mu);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, media_cmd_thread, job) != 0) {
+        free(job);
+        return 0;
+    }
+    pthread_detach(thread);
+    return MEDIA_CMD_QUEUED;
 }
 
 typedef struct {
@@ -505,19 +621,7 @@ typedef struct {
 
 static void *media_thread(void *arg) {
     MediaJob *job = (MediaJob *)arg;
-    char *row = (char *)malloc(MEDIA_TSV_CAP);
-    if (!row) {
-        free(job);
-        return NULL;
-    }
-    row[0] = 0;
-    if (!media_playerctl_row(job->art_dir, row, MEDIA_TSV_CAP) &&
-        !media_bus_row(job->art_dir, row, MEDIA_TSV_CAP)) {
-        snprintf(row, MEDIA_TSV_CAP, "NOW\tstopped\t\t\t\t\t\t0\t0\t\n");
-    }
-    media_store(job->seq, row);
-    gui2_linux_shell_post_menu(job->host, GUI2_MENU_MEDIA_READY, 0);
-    free(row);
+    media_fetch_and_publish(job->host, job->seq, job->art_dir);
     free(job);
     return NULL;
 }
@@ -531,6 +635,9 @@ uint64_t switchblade_mac_media_request(uint64_t host, const uint8_t *art_dir, ui
         os_lin_cstr_from_slice(job->art_dir, sizeof(job->art_dir), art_dir, art_dir_len);
     }
     pthread_mutex_lock(&g_media_mu);
+    if (job->art_dir[0]) {
+        snprintf(g_media_art_dir, sizeof(g_media_art_dir), "%s", job->art_dir);
+    }
     job->seq = ++g_media_seq;
     pthread_mutex_unlock(&g_media_mu);
     pthread_t thread;
@@ -547,7 +654,10 @@ uint64_t switchblade_mac_media_read(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0) return 0;
     pthread_mutex_lock(&g_media_mu);
     size_t n = gui2_linux_utf8_floor((const uint8_t *)g_media_tsv, g_media_len, (size_t)cap);
-    if (n > 0) memcpy(buf, g_media_tsv, n);
+    if (n > 0) {
+        memcpy(buf, g_media_tsv, n);
+        snprintf(g_media_active_bus, sizeof(g_media_active_bus), "%s", g_media_pending_bus);
+    }
     g_media_len = 0;
     pthread_mutex_unlock(&g_media_mu);
     return (uint64_t)n;

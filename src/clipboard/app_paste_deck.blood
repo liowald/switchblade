@@ -31,6 +31,8 @@ priv fn app_open_paste_deck_inline(mut st: LauncherState, direct: bool, now_ns: 
 priv fn app_open_paste_deck(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, direct: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if !(st.mode is ViewMode.Clipboard) {
         app_enter_mode(mut st, mut vs, host, ViewMode.Clipboard)
+    } else {
+        app_snip_editor_reset(mut st)
     }
     LauncherViewState.clear_pointer(mut vs)
     app_open_paste_deck_inline(mut st, direct, now_ns)

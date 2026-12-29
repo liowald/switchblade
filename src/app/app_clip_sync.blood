@@ -32,7 +32,7 @@ priv fn link_preview_fetch_allowed(st: LauncherState) -> bool {
 }
 
 /// Lazy, debounced (250 ms) rich link preview trigger strictly for the selected Clipboard link row.
-priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices } {
+priv fn app_maybe_fetch_selected_link(mut st: LauncherState, host: HostHandle, now_ns: u64, now_s: i64) needs { AppServices, std.sys.Clock } {
     if !link_preview_fetch_allowed(st) { return () }
     let idx = clip_selected_item_idx(st) ?? return ()
     if !(st.clipboard.items[idx].kind is ClipKind.Link) {
@@ -103,7 +103,7 @@ priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf
         let keep = app_selected_clip_id(st)
         if host_poll_clipboard_into(host, mut clip_buf) is .Some(text) {
             let (sb, sn) = host_clipboard_source(host)
-            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_ignore_text(text, st.overrides.ignored_patterns) {
+            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_skip_text(st.overrides, text) {
                 if ClipboardHistory.record(mut st.clipboard, text, now_epoch_s()) {
                     clip_set_top_source(mut st.clipboard, sb, sn)
                     app_clip_capture_rich(mut st, host)

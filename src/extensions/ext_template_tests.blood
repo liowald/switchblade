@@ -35,6 +35,7 @@ priv layer ExtClipSpy: Clipboard needs { ExtClipCount } {
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
 }
@@ -127,6 +128,41 @@ test "parse_ext_manifest accepts equivalent spaced and quoted TOML table headers
     let dup = "schema = 1\nslug = \"a\"\n[capabilities]\nnetwork = true\n[\"capabilities\"]\nexec = true\n[[\"commands\"]]\nname = \"go\"\ntitle = \"Go\"\nurl = \"https://example.org\"\n"
     let r_dup = parse_ext_manifest(dup, true)
     assert !r_dup.ok && r_dup.diagnostics[0].code == "ext.manifest.duplicate_table"
+}
+
+test "parse_ext_manifest accepts triple-quoted strings ending in one or two quotes" {
+    let head = "schema = 1\nslug = \"demo\"\ntitle = \"Demo\"\n[[commands]]\nname = \"find\"\ntitle = "
+    let tail = "\nurl = \"https://example.com/\"\n"
+    let dq1 = parse_ext_manifest("$head\"\"\"Find \"demo\"\"\"\"$tail", true)
+    assert dq1.ok && dq1.diagnostics.len() == 0 && dq1.manifest.commands[0].title == "Find \"demo\""
+    let dq2 = parse_ext_manifest("$head\"\"\"a\"\"\"\"\"$tail", true)
+    assert dq2.ok && dq2.manifest.commands[0].title == "a\"\""
+    let sq1 = parse_ext_manifest("$head'''Find 'demo''''$tail", true)
+    assert sq1.ok && sq1.diagnostics.len() == 0 && sq1.manifest.commands[0].title == "Find 'demo'"
+    let sq2 = parse_ext_manifest("$head'''a'''''$tail", true)
+    assert sq2.ok && sq2.manifest.commands[0].title == "a''"
+    let dq_bad = parse_ext_manifest("$head\"\"\"a\"\"\"\"\"\"$tail", true)
+    assert !dq_bad.ok
+    let sq_bad = parse_ext_manifest("$head'''a''''''$tail", true)
+    assert !sq_bad.ok
+    let extra = parse_ext_manifest("$head\"\"\"Find\"\"\" extra$tail", true)
+    assert !extra.ok
+}
+
+test "parse_ext_manifest requires top-level schema except for legacy [extension] manifests" {
+    let body = "slug = \"demo-pack\"\ntitle = \"Demo Pack\"\n[[commands]]\nname = \"open-site\"\ntitle = \"Open\"\nurl = \"https://example.com/\"\n"
+    let ok1 = parse_ext_manifest("schema = 1\n$body", true)
+    assert ok1.ok && ok1.diagnostics.len() == 0
+    let missing = parse_ext_manifest(body, true)
+    assert !missing.ok
+    let saw_missing = for d in missing.diagnostics {
+        if d.code == "ext.manifest.missing_schema" { break true }
+    } else { false }
+    assert saw_missing
+    let bad3 = parse_ext_manifest("schema = 3\n$body", true)
+    assert !bad3.ok && bad3.diagnostics[0].code == "ext.manifest.unsupported_schema"
+    let legacy = parse_ext_manifest("[extension]\nid = \"old\"\nname = \"Old\"\n[[commands]]\nid = \"go\"\ntitle = \"Go\"\nopen = \"https://example.com/\"\n", true)
+    assert legacy.ok
 }
 
 test "extension template substitution is single-pass and preserves named-argument precedence" {

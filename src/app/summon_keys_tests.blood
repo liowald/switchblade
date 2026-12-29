@@ -55,14 +55,9 @@ test "summon hotkey constants are disjoint, null-host registration stays safe, a
 
     provide { std.sys.Host, AppTest } {
         let host = HostHandle { raw: 0 }
-        // On macOS and Windows a null host rejects registration before touching the event tap;
-        // Linux's stub accepts registration and `set_summon_keys` is a no-op.
+        // A null host rejects registration on every platform before touching the event tap or display.
         let reg = provide { ui.WindowHost, switchblade_host.DesktopHost, Input.Live } { host_register_summon_hotkey(host, KEYCODE_SPACE, MOD_CMD) }
-        if Platform.detect().is_macos() || Platform.detect().is_windows() {
-            assert !reg
-        } else {
-            assert reg
-        }
+        assert !reg
 
         // Keep the seam check that `Input.Live` registration and unregistration drive `set_summon_keys`.
         let surface: str = std.sys.Fs.read_text("src/host/input_service.blood")?

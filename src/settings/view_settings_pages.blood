@@ -10,7 +10,7 @@ priv const SETTINGS_FIELD_Y: f32 = 72.0
 priv const SETTINGS_FIELD_H: f32 = 34.0
 priv const SETTINGS_FIELD_PAD_X: f32 = 10.0
 priv const SETTINGS_NOTE_Y: f32 = 114.0
-/// The ignore-list editors show up to 8 rows cleanly above the footer; longer lists track the latest 8.
+/// The ignore-list editors show 8 rows cleanly above the footer; longer lists scroll.
 priv const IGNORED_ROWS: u64 = 8
 priv const SETTINGS_IGNORED_ROW_TOP: f32 = 140.0
 priv const SETTINGS_IGNORED_ROW_PITCH: f32 = 32.0
@@ -37,10 +37,16 @@ priv fn view_emit_settings_tabs(mut vs: LauncherViewState, s: SettingsSnapshot) 
     }
 }
 
-/// `(start_idx, shown_count)` for an ignore-list editor: it lists up to `IGNORED_ROWS` latest entries.
+@budget(max_heap_allocs: 0)
+priv fn ignored_list_viewport(total: u64) -> ListViewport {
+    slot_list_viewport(SETTINGS_IGNORED_ROW_TOP, SETTINGS_IGNORED_ROW_PITCH, IGNORED_ROWS, total)
+}
+
+/// `(start_idx, shown_count)` for an ignore-list editor as it opens, scrolled to its newest entries.
 @budget(max_heap_allocs: 0)
 priv fn ignored_list_window(total: u64) -> (u64, u64) {
-    if total <= IGNORED_ROWS { (0, total) } else { (total - IGNORED_ROWS, IGNORED_ROWS) }
+    let lv = ignored_list_viewport(total)
+    slot_list_window(lv, lv.max_scroll())
 }
 
 /// Exactly `n` bullets for a draft of `n` bytes, capped at 24 so a long secret never overflows the well.
@@ -156,15 +162,14 @@ priv struct IgnoredPageCopy {
 }
 
 /// The shared ignore-list editor: the draft well on top, then the entries with a remove mark each.
-priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
+priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note: str, items: Vec<str>, scroll: f32, c: IgnoredPageCopy, toast: str, clip: ui.Rect) needs { TextMeasure } {
     let total = items.len()
-    let (start, shown) = ignored_list_window(total)
+    let lv = ignored_list_viewport(total)
+    let (start, shown) = slot_list_window(lv, scroll)
     let status = if total == 0 {
         c.empty_status
     } else if total == 1 {
         c.one_status
-    } else if start > 0 {
-        "$total ${c.many_noun} skipped (latest $shown)"
     } else {
         "$total ${c.many_noun} skipped while recording"
     }
@@ -183,6 +188,7 @@ priv fn render_settings_ignored_page(mut vs: LauncherViewState, draft: str, note
         if hov { view_fill(mut vs, rm.inset(3.0), clip, RADIUS_ICON, view_glass_themed(vs.th, GlassTone.ControlLit)) }
         view_emit_icon(mut vs, rm.inset(9.0), clip, "xmark", ICON_SF_SYMBOL, 1, 9.0, IconTint.Role { ink: if hov { Ink.Title } else { Ink.Faint }, state: State.Rest })
     }
+    view_emit_slot_scrollbar(mut vs, lv, scroll, clip)
     let hints: Vec<FooterHint> = []
     if draft.len() == 0 && total > 0 { hints.push(FooterHint { label: "Remove Last", keys: ["⌫"] }) }
     hints.push(FooterHint { label: "Done", keys: ["⎋"] })
@@ -226,7 +232,8 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
     let tip = if ed.has_catalog { "Used for Ask AI and AI commands. ↑↓ to choose, ↵ to save." } else { "The variant is optional. For example: provider/model#variant" }
     view_emit_settings_note(mut vs, ed.note, tip, clip)
     if ed.has_catalog {
-        let (start, shown) = oc_picker_window(ed.items.len(), ed.sel, OC_MODEL_PICKER_ROWS)
+        let lv = settings_model_viewport(ed.items.len())
+        let (start, shown) = slot_list_window(lv, ed.scroll)
         if shown == 0 {
             let line = ui.Rect { x: SETTINGS_PAGE_X, y: SETTINGS_MODEL_ROW_TOP + 12.0, w: SETTINGS_PAGE_W, h: 20.0 }
             view_text(mut vs, line, clip, "No matching models. Press ↵ to save a custom provider/model.", size: TYPE_LABEL, ink: Ink.Faint)
@@ -236,6 +243,7 @@ priv fn render_settings_ai_model_page(mut vs: LauncherViewState, ed: AiModelEdit
                 let c = ed.items[idx]
                 view_emit_model_choice_row(mut vs, settings_model_row_rect(vi), c, idx == ed.sel, c.ref_str == ed.saved, clip, 0)
             }
+            view_emit_slot_scrollbar(mut vs, lv, ed.scroll, clip)
         }
     } else {
         let line = ui.Rect { x: SETTINGS_PAGE_X, y: 164.0, w: SETTINGS_PAGE_W, h: 20.0 }
@@ -277,8 +285,8 @@ priv fn render_settings_password_page(mut vs: LauncherViewState, draft: str, has
 priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage, toast: str, full_clip: ui.Rect, glass: GlassConfig) needs { TextMeasure } {
     match page {
         SettingsPage.None => ()
-        SettingsPage.IgnoredApps { draft, note, items } => render_settings_ignored_page(
-            mut vs, draft, note, items,
+        SettingsPage.IgnoredApps { draft, note, items, scroll } => render_settings_ignored_page(
+            mut vs, draft, note, items, scroll,
             IgnoredPageCopy {
                 title: "Ignored Apps",
                 symbol: "hand.raised.slash",
@@ -292,8 +300,8 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
-        SettingsPage.IgnoredPatterns { draft, note, items } => render_settings_ignored_page(
-            mut vs, draft, note, items,
+        SettingsPage.IgnoredPatterns { draft, note, items, scroll } => render_settings_ignored_page(
+            mut vs, draft, note, items, scroll,
             IgnoredPageCopy {
                 title: "Ignored Patterns",
                 symbol: "text.badge.xmark",
@@ -313,6 +321,7 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
         SettingsPage.Hyperkey { config: cfg, sel, note, platform, status } => render_settings_hyperkey_page(mut vs, glass, cfg, sel, note, toast, full_clip, platform, status)
         SettingsPage.Aliases { items, sel, scroll } => render_settings_aliases_page(mut vs, glass, items, sel, scroll, toast, full_clip)
         SettingsPage.Fallbacks { items, sel, scroll } => render_settings_fallbacks_page(mut vs, glass, items, sel, scroll, toast, full_clip)
+        SettingsPage.Applications { query, items, sel, scroll, hidden_n } => render_settings_apps_page(mut vs, glass, query, items, sel, scroll, hidden_n, toast, full_clip)
         SettingsPage.Currency { query, sel, scroll, saved } => render_settings_currency_page(mut vs, glass, query, sel, scroll, saved, toast, full_clip)
     }
 }

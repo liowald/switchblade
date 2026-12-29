@@ -70,6 +70,11 @@ test "eval_cron pads numeric clock fields while keeping wildcards, steps, and ra
     assert eval_cron("0 0 */2 */3 *") is .Some
     assert eval_cron("0 0 * * 0") is .Some
     assert eval_cron("0 0 * * 7") is .Some
+    assert eval_cron("0 0-23 1 */2 1") is .Some(DevToolAnswer { title: "At 0-23:00 (dom 1, mon */2, dow 1)", .. })
+    assert eval_cron("0 9 1 */2 1") is .Some(DevToolAnswer { title: "At 9:00 AM (dom 1, mon */2, dow 1)", .. })
+    assert eval_cron("0 9 */2 1 1") is .Some(DevToolAnswer { title: "At 9:00 AM (dom */2, mon 1, dow 1)", .. })
+    assert eval_cron("0 9 1 1 */2") is .Some(DevToolAnswer { title: "At 9:00 AM (dom 1, mon 1, dow */2)", .. })
+    assert eval_cron("0 9 1 1 1") is .None
 }
 
 test "JWT decoder extracts subject and expiry status offline" {
@@ -242,6 +247,48 @@ test "CSPRNG password and UUIDv4 generators have zero modulo bias, same-now_s un
             assert st.onboarding.answer.title != onb_pw1 && dt_in_password_charset(st.onboarding.answer.title)
         }
     }
+}
+
+test "pasting a generated password in live mode uses concealed paste-back and never writes plain text" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let vs = LauncherViewState.new()
+        let st = LauncherState { visible: true, demo: false, headless: false, ..test_launcher(ViewMode.Root, false) }
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        app_commit_query_edit(mut st, mut vs, host, ("password", 8, 8))
+        assert st.rows.len() >= 1 && st.rows[0].sensitive
+        let pw = st.rows[0].copy_text.clone()
+
+        // Ctrl+Enter / Cmd+Enter (PasteClip) uses start_paste_secret, hides, and skips history.
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 1000)
+        let ws1 = ClipboardSimControl.writes()
+        assert ws1.len() == 1 && ws1[0].tag == "paste_secret" && ws1[0].secret && ws1[0].value == pw
+        assert !st.visible && st.clipboard.items.len() == 0
+
+        // When paste-back is unavailable, fallback still writes concealed (never standard text).
+        st.visible = true
+        ClipboardSimControl.set_reject_pastes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 2000)
+        let ws2 = ClipboardSimControl.writes()
+        assert ws2.len() == 2 && ws2[1].tag == "text" && ws2[1].secret && ws2[1].value == pw
+        assert st.overlay.toast == "Copied password" && !std.text.contains(st.overlay.toast, pw)
+
+        // When concealed writes are also refused, nothing is written and a safe error toast shows.
+        ClipboardSimControl.set_reject_writes(true)
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 3000)
+        assert ClipboardSimControl.writes().len() == 2
+        assert std.text.starts_with(st.overlay.toast, "Couldn't copy password safely")
+        assert !std.text.contains(st.overlay.toast, pw)
+
+        // Non-sensitive UUID paste-back still takes the normal paste path.
+        ClipboardSimControl.set_reject_writes(false)
+        ClipboardSimControl.set_reject_pastes(false)
+        app_commit_query_edit(mut st, mut vs, host, ("uuid", 4, 4))
+        assert st.rows.len() >= 1 && !st.rows[0].sensitive
+        app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.PasteClip, 4000)
+        let ws3 = ClipboardSimControl.writes()
+        assert ws3.len() == 3 && ws3[2].tag == "paste" && !ws3[2].secret
+    } }
 }
 
 test "url decode and url encode yield to explicit inline transforms while plain url still encodes" {
