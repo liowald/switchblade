@@ -16,6 +16,7 @@ sensitive = true
 [[commands]]
 name = "notes"
 title = "Search Notes"
+subtitle = "Find a note by title or text"
 keyword = "notes"
 mode = "view"
 keywords = ["Raycast Notes", "find", "archive", "memo"]
@@ -23,6 +24,7 @@ keywords = ["Raycast Notes", "find", "archive", "memo"]
 [[commands]]
 name = "new-note"
 title = "New Note"
+subtitle = "Start a local Markdown draft"
 keyword = "note"
 icon = "square.and.pencil"
 mode = "view"

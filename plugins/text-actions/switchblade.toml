@@ -17,11 +17,13 @@ notify = true
 [[commands]]
 name = "change-case"
 title = "Change Case"
+subtitle = "Preview and copy one of 21 styles"
 mode = "view"
 keywords = ["capital", "camel", "snake", "kebab", "pascal", "upper", "lower", "sentence", "title", "dot", "path", "header", "constant", "swap", "alternating", "random"]
 
 [[commands]]
 name = "clean-links"
 title = "Clean Links"
+subtitle = "Preview links without tracking tags"
 mode = "view"
 keywords = ["url", "link cleaner", "utm", "strip tracking", "remove trackers"]

@@ -20,6 +20,7 @@ notify = true
 [[commands]]
 name = "tools"
 title = "AI Text Tools"
+subtitle = "Choose an edit, question or translation"
 mode = "view"
 keywords = ["writing", "ai commands", "rewrite", "summarize", "optimize", "translate"]
 
@@ -34,36 +35,42 @@ keywords = ["local ai", "grammar", "proofread", "spelling", "fixed spelling", "c
 [[commands]]
 name = "rewrite-concisely"
 title = "Make Concise"
+subtitle = "Shorten the selection in place"
 mode = "view"
 keywords = ["local ai", "concise", "shorten"]
 
 [[commands]]
 name = "improve-clarity"
 title = "Polish Writing"
+subtitle = "Clarify the selected text in place"
 mode = "view"
 keywords = ["local ai", "clarity", "rewrite", "polish"]
 
 [[commands]]
 name = "friendly-but-direct"
 title = "Friendly and Direct"
+subtitle = "Rewrite the selection in a warmer tone"
 mode = "view"
 keywords = ["local ai", "tone", "friendly", "direct"]
 
 [[commands]]
 name = "summarize-to-bullets"
 title = "Summarize to Bullets"
+subtitle = "Replace the selection with a summary"
 mode = "view"
 keywords = ["local ai", "summary", "bullets", "summarize"]
 
 [[commands]]
 name = "extract-action-items"
 title = "Extract Next Actions"
+subtitle = "Replace the selection with a task list"
 mode = "view"
 keywords = ["local ai", "tasks", "actions", "todo"]
 
 [[commands]]
 name = "clean-up-notes"
 title = "Structure Notes"
+subtitle = "Organize the selected notes in place"
 mode = "view"
 keywords = ["local ai", "notes", "organize", "structure"]
 
@@ -78,29 +85,34 @@ keywords = ["local ai", "prompt", "gpt", "astra"]
 [[commands]]
 name = "optimize-opus-5-5-prompt"
 title = "Optimize Prompt for Opus 5.5"
+subtitle = "Rewrite the selected prompt in place"
 mode = "view"
 keywords = ["local ai", "prompt", "opus", "claude"]
 
 [[commands]]
 name = "optimize-fable-5-2-prompt"
 title = "Optimize Prompt for Fable 5.2"
+subtitle = "Rewrite the selected prompt in place"
 mode = "view"
 keywords = ["local ai", "prompt", "fable", "claude"]
 
 [[commands]]
 name = "ask"
 title = "Ask Local AI"
+subtitle = "Draft a question for local Qwen"
 mode = "view"
 keywords = ["local ai", "ask", "chat", "qwen"]
 
 [[commands]]
 name = "translate-en"
 title = "Translate to English"
+subtitle = "Review a draft before translating"
 mode = "view"
 keywords = ["local ai", "translate", "english", "en"]
 
 [[commands]]
 name = "translate-de"
 title = "Translate to German"
+subtitle = "Review a draft before translating"
 mode = "view"
 keywords = ["local ai", "translate", "german", "deutsch", "de"]
