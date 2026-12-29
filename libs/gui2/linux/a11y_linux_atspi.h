@@ -19,6 +19,10 @@
 #define SB_A11Y_ANNOUNCE_CAP   32u
 #define SB_A11Y_CALL_TIMEOUT   500
 
+#ifdef SB_A11Y_TEST_HOOK
+void sb_a11y_test_after_dispatch(const SbDBusApi *d, SbDBusConnection *bus, const char *method);
+#endif
+
 typedef struct SbA11yAnnounce {
     char *text;
     bool  polite;
@@ -378,6 +382,9 @@ static void *sb_a11y_worker_main(void *arg) {
                 if (mt == SB_DBUS_MESSAGE_TYPE_METHOD_CALL && uname) {
                     SbA11yCtx ctx = { d, atspi, uname, desktop_bus, desktop_path, &live, &app_id, cur_host };
                     sb_a11y_dispatch_call(&ctx, m);
+#ifdef SB_A11Y_TEST_HOOK
+                    sb_a11y_test_after_dispatch(d, atspi, d->message_get_member(m));
+#endif
                 } else if (embed_serial != 0u && d->message_get_reply_serial(m) == embed_serial) {
                     if (mt == SB_DBUS_MESSAGE_TYPE_METHOD_RETURN) {
                         SbDBusMessageIter rit;
@@ -395,7 +402,9 @@ static void *sb_a11y_worker_main(void *arg) {
                 }
                 d->message_unref(m);
             }
-            (void)d->connection_read_write(atspi, 0);
+            // A second read here could queue another call in libdbus, taking
+            // away the POLLIN that would wake us. Pending replies already
+            // request POLLOUT below and are pumped on the next iteration.
         }
         if (just_embedded) continue;
 

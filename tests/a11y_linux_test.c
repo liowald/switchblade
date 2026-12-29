@@ -29,6 +29,7 @@ _Static_assert(_Alignof(SbDBusMessageIter) == _Alignof(DBusMessageIter), "SbDBus
 #endif
 
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -54,6 +55,19 @@ bool sb_a11y_test_is_started(void);
 static atomic_uint_fast64_t g_last_ev_kind = 0;
 static atomic_uint_fast64_t g_last_ev_mods = 0;
 static atomic_uint_fast64_t g_last_ev_id = 0;
+
+// Force the next call to arrive between dispatch and the worker's wait.
+// Use socket readiness, not a scheduling delay or a second UI update.
+static atomic_bool g_pipelined = false;
+void sb_a11y_test_after_dispatch(const SbDBusApi *d, SbDBusConnection *bus, const char *method) {
+    if (!method || strcmp(method, "GetRole") != 0) return;
+    d->connection_flush(bus);
+    struct pollfd pfd = { .fd = -1, .events = POLLIN };
+    if (!d->connection_get_unix_fd(bus, &pfd.fd)) return;
+    int rc;
+    do { rc = poll(&pfd, 1, 1000); } while (rc < 0 && errno == EINTR);
+    atomic_store(&g_pipelined, rc == 1 && (pfd.revents & POLLIN) != 0);
+}
 
 // Minimal stubs for symbols referenced by window_host_linux.c.
 void gui2_linux_shell_set_logical_size(uint64_t h, uint32_t w, uint32_t ht) { (void)h; (void)w; (void)ht; }
@@ -511,11 +525,12 @@ static void test_live_dbus(void) {
     {
         r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetRole");
         dbus_uint32_t role = 0;
-        dbus_message_get_args(r, &err, DBUS_TYPE_UINT32, &role, DBUS_TYPE_INVALID);
+        CHECK(dbus_message_get_args(r, &err, DBUS_TYPE_UINT32, &role, DBUS_TYPE_INVALID));
         CHECK(role == SB_ATSPI_ROLE_APPLICATION);
         dbus_message_unref(r);
 
         r = call_sync(mock, app_bus, SB_A11Y_ROOT_PATH, "org.a11y.atspi.Accessible", "GetChildren");
+        CHECK(atomic_load(&g_pipelined));
         dbus_message_iter_init(r, &it);
         dbus_message_iter_recurse(&it, &arr);
         int kids = 0;
