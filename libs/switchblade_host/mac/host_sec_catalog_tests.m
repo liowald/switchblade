@@ -67,4 +67,42 @@ static void test_finder_catalog(NSString *tmp_root) {
     NSString *qrows = [[NSString alloc] initWithBytes:buf length:qn encoding:NSUTF8StringEncoding];
     SEC_CHECK([qrows componentsSeparatedByString:@"\n"].count == 2);
     SEC_CHECK(![qrows containsString:@"com.example.demo-tool"]);
+
+    // Finder ships launchable locations inside Contents/Applications. Only scan that level.
+    NSString *locations = [contents stringByAppendingPathComponent:@"Applications"];
+    NSString *airdrop = [locations stringByAppendingPathComponent:@"AirDrop.app"];
+    NSString *airContents = [airdrop stringByAppendingPathComponent:@"Contents"];
+    NSString *helpers = [contents stringByAppendingPathComponent:@"Helpers"];
+    SEC_CHECK([fm createDirectoryAtPath:airContents withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[helpers stringByAppendingPathComponent:@"Background.app"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[locations stringByAppendingPathComponent:@"Subdir/Nested.app"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    SEC_CHECK([fm createDirectoryAtPath:[toolContents stringByAppendingPathComponent:@"Applications/Other.app"]
+            withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *airInfo = @{@"CFBundleIdentifier": @"com.apple.finder.Open-AirDrop", @"LSUIElement": @YES};
+    SEC_CHECK([airInfo writeToFile:[airContents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+    char airCanon[PATH_MAX];
+    SEC_CHECK(realpath(airdrop.fileSystemRepresentation, airCanon) != NULL);
+    NSString *airPrefix = [NSString stringWithFormat:@"%@\t%s\t%@\tcom.apple.finder.Open-AirDrop\tAirDrop\t",
+                           airdrop, airCanon, locations];
+    for (int pass = 0; pass < 3; pass++) {
+        if (pass == 1) {
+            SEC_CHECK([fm createSymbolicLinkAtPath:[apps stringByAppendingPathComponent:@"AirDrop Link.app"]
+                               withDestinationPath:airdrop error:nil]);
+        }
+        uint64_t len = scan_app_roots(core, @[@[apps, @3], @[proj, @1]], nil, NO,
+                                      (const uint8_t *)path, strlen(path), pass == 2, buf, sizeof(buf), NULL, NULL);
+        NSString *rows = [[NSString alloc] initWithBytes:buf length:len encoding:NSUTF8StringEncoding];
+        SEC_CHECK([rows containsString:airPrefix] && [rows containsString:prefix]);
+        SEC_CHECK([rows containsString:@"\tcom.example.demo-tool\t"]);
+        SEC_CHECK([rows componentsSeparatedByString:@"\n"].count == 4);
+    }
+    SEC_CHECK([fm moveItemAtPath:airdrop toPath:[helpers stringByAppendingPathComponent:@"Retired.app"] error:nil]);
+    uint64_t finalLen = scan_app_roots(core, @[@[apps, @3]], nil, NO, (const uint8_t *)path, strlen(path), 0,
+                                       buf, sizeof(buf), NULL, NULL);
+    NSString *finalRows = [[NSString alloc] initWithBytes:buf length:finalLen encoding:NSUTF8StringEncoding];
+    SEC_CHECK([finalRows hasPrefix:prefix] && [finalRows componentsSeparatedByString:@"\n"].count == 2);
+    SEC_CHECK(![[NSString stringWithContentsOfFile:cache encoding:NSUTF8StringEncoding error:nil]
+                containsString:@"com.apple.finder.Open-AirDrop"]);
 }

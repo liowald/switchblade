@@ -30,6 +30,7 @@ pub struct CatalogIndex {
 }
 
 priv const FINDER_PATH: str = "/System/Library/CoreServices/Finder.app"
+priv const FINDER_LOCATIONS: str = "/System/Library/CoreServices/Finder.app/Contents/Applications"
 
 /// Root application directories whose names are obvious, so rows carry no redundant parent label.
 priv fn path_dir_is_system_apps(dir: str) -> bool {
@@ -86,7 +87,9 @@ priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_runni
             if kw.len() > 0 { kws_lower.push(kw.clone()); kws_ws.push(compute_word_starts(kw)) }
         }
     }
-    let dir_display = if path_dir_is_system_apps(input.parent_dir) {
+    let dir_display = if input.parent_dir == FINDER_LOCATIONS {
+        "Finder"
+    } else if path_dir_is_system_apps(input.parent_dir) {
         ""
     } else {
         format_dir_display(input.parent_dir, home)
@@ -119,6 +122,9 @@ priv fn cat_app_beats(cand: AppRecord, cur: AppRecord) -> bool {
     // A copy with the same bundle ID also inherits Finder's running flag.
     if cand.bundle_id == "com.apple.finder" && (cand.path == FINDER_PATH || cur.path == FINDER_PATH) {
         return cand.path == FINDER_PATH
+    }
+    if cand.parent_dir == FINDER_LOCATIONS || cur.parent_dir == FINDER_LOCATIONS {
+        return cand.parent_dir == FINDER_LOCATIONS
     }
     if cand.is_running != cur.is_running { cand.is_running }
     else if cand.has_icon != cur.has_icon { cand.has_icon }
@@ -165,6 +171,8 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 11 {
+            // Only Finder's own location launchers belong in the app catalog.
+            if cols[2] == FINDER_LOCATIONS && (!cols[3].starts_with("com.apple.finder.Open-") || cols[0] != cols[1]) { continue }
             let prio = (std.num.parse_u64(cols[7]) ?? 1).to_u8()
             let has_icon = cols[8] == "1"
             let is_running = cols[9] == "1"

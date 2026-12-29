@@ -2,7 +2,7 @@
 // - Local timezone UTC offset (localtime_r), atomic 0600 private file write, unlink
 // - libproc fast process + listening TCP port snapshot (<2ms, zero shell forks) with delta % CPU
 // - Safe SIGTERM / SIGKILL process signaling
-// - App catalog discovery (Finder, 5 roots, Cryptex .app symlinks, catalog.tsv v2 cache) & running-apps snapshot
+// - App catalog discovery (Finder and its locations, 5 roots, Cryptex .app symlinks, catalog.tsv v2 cache) & running-apps snapshot
 #if !__has_feature(objc_arc)
 #error "libs/switchblade_host/mac requires -fobjc-arc"
 #endif
@@ -623,6 +623,12 @@ static uint64_t scan_app_roots(
         // Finder lives beside CoreServices/Applications. Visit it before any symlink to it
         // so its launch path stays stable, without exposing unrelated system helpers.
         collect_app_bundles(coreServices, @[@"Finder.app"], 1, seenCanon, cacheMap, runPaths, runBids,
+                            outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
+
+        // Finder's Go destinations (including AirDrop) are standalone applications. Scan
+        // this one directory before aliases, without descending into arbitrary bundles.
+        NSString *locations = [coreServices stringByAppendingPathComponent:@"Finder.app/Contents/Applications"];
+        collect_app_bundles(locations, app_dir_names(locations), 1, seenCanon, cacheMap, runPaths, runBids,
                             outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
         for (NSArray *pair in roots) {

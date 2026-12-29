@@ -23,6 +23,41 @@ test "Finder keeps its system path over a newer Applications copy in either scan
     }
 }
 
+test "Finder locations prefer the system copy and omit unrelated or redirected helpers" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let path = "$dir/Recents.app"
+    let sys = "$path\t$path\t$dir\tcom.apple.finder.Open-Recents\tRecents\t\t\t1\t1\t0\t100"
+    let copy = "/Applications/Copy.app\t/Applications/Copy.app\t/Applications\tcom.apple.finder.Open-Recents\tCopy\t\t\t3\t1\t1\t200"
+    let helper = "$dir/Helper.app\t$dir/Helper.app\t$dir\tcom.apple.finder.Helper\tHelper\t\t\t1\t1\t0\t100"
+    let link = "$dir/Alias.app\t/Applications/Other.app\t$dir\tcom.apple.finder.Open-Alias\tAlias\t\t\t1\t1\t0\t100"
+    for raw in ["$sys\n$copy\n", "$copy\n$sys\n"] {
+        let cat = CatalogIndex.parse_tsv("$raw$helper\n$link\n", "")
+        assert cat.apps.len() == 1 && cat.apps[0].path == path
+        assert cat.apps[0].dir_display == "Finder" && cat.apps[0].has_icon
+    }
+}
+
+test "AirDrop opens the indexed Finder app and Handoff keeps the settings destination" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let path = "$dir/AirDrop.app"
+    let cat = CatalogIndex.parse_tsv("$path\t$path\t$dir\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t100\n", "")
+    let ctx = RootQueryContext { now_s: 1795608000, platform: Platform.MacOS, limit: 8 }
+    let usage = UsageStore.new()
+    UsageStore.record_launch(mut usage, "pane:airdrop", "airdrop", ctx.now_s - 1)
+    let ov = OverrideStore.new()
+    let idx = SearchIndex.from_entries([])
+    for query in ["airdrop", "AirDrop", "Air Drop"] {
+        let rows = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, query, SearchScope.Root, ctx)
+        assert rows.len() > 0 && rows[0].kind is DisplayRowKind.App && rows[0].title == "AirDrop"
+        assert rows[0].uri_key == "app:$path" && rows[0].copy_text == path && rows[0].subtitle == "Finder"
+    }
+    let settings = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, "handoff", SearchScope.Root, ctx)
+    assert settings.len() > 0 && settings[0].kind is DisplayRowKind.Pane && settings[0].uri_key == "pane:airdrop"
+    assert OverrideStore.hide(mut ov, "app:$path")
+    let hidden = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, "airdrop", SearchScope.Root, ctx)
+    assert hidden.len() > 0 && hidden[0].uri_key == "pane:airdrop"
+}
+
 test "catalog disambiguates colliding app titles with distinct bundle IDs via dir_display" {
     let a = "/System/Applications/Notes.app\t/System/Applications/Notes.app\t/System/Applications\tcom.apple.Notes\tNotes\t\t\t2\t1\t0\t100"
     let b = "/Users/alex/Applications/Notes.app\t/Users/alex/Applications/Notes.app\t/Users/alex/Applications\tcom.custom.notes\tNotes\t\t\t1\t1\t1\t200"
