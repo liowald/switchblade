@@ -18,6 +18,18 @@ The Mac app is signed and notarized, the Windows builds are Authenticode-signed,
 
 Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x`, start `switchblade --background`, then bind a shortcut to `switchblade` in your compositor.
 
+### Native workflows in this fork
+
+Build the optional [Blood plugins](docs/PLUGINS.md) to add local AI writing
+tools, notes, text transformations, color palettes or Anki. Install each plugin
+separately. No accounts, model weights or user data ship with these examples.
+
+For a resident launcher, bind shortcuts to `switchblade ctl toggle` or
+`switchblade ctl run ext:text-tools/tools --reveal`. Toggle opens Root from a
+hidden panel and hides a visible panel in a single request. An unavailable
+explicit command ID returns an error without launching a different result.
+Use `switchblade ext list --json` to find installed command IDs.
+
 
 ## What’s inside
 

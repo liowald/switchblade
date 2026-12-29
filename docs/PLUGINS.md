@@ -17,7 +17,7 @@ bash scripts/build-plugin.sh ./plugins/hello-demo
 switchblade ext install ./plugins/hello-demo
 ```
 
-Or build and install one of the four included example plugins (or a GitHub release carrying
+Or build and install one of the included example plugins (or a GitHub release carrying
 `switchblade.toml` and its `.wasm` asset):
 
 ```sh
@@ -55,6 +55,15 @@ Included examples under `plugins/`:
 | `plugins/uuid` | `paste` (`no-view`), `generate` (`view`), `inline` (`inline`) | `std.Uuid.v4()`, gesture-gated paste, host-filtered list, inline Root search, `plugin.Store` |
 | `plugins/hackernews` | `top` (`view`), widget `top-story` | Live `plugin.Http` search with cancel, `std.json`, split-pane list, Root widget card |
 | `plugins/github` | `prs` (`view`) | Host-injected `Authorization` secret header, masked `FormField.Secret`, `Back` |
+| [Text Tools](../plugins/text-tools/README.md) | `tools`, `ask`, 10 writing actions and 2 translations | Review before submitting to a local Qwen endpoint, bounded follow-ups and cancellation |
+| [Notes](../plugins/notes/README.md) | `notes`, `new-note` | Multiline input, search, archive, restore and save conflict handling |
+| [Text Actions](../plugins/text-actions/README.md) | `change-case`, `clean-links` | Preview case transformations or link cleanup locally |
+| [Palette](../plugins/palette/README.md) | Convert, generate, name and star colors | In-row swatches, local favorites and copy actions |
+| [Anki](../plugins/anki/README.md) | Decks, card search, add and statistics | Explicit requests to the local AnkiConnect service |
+
+Install only the plugins you use. Text Tools and Anki connect to different
+loopback services. Review the configured endpoints before submitting text.
+Notes and color favorites live in the local store, separate on each machine.
 
 ## Writing a plugin
 
@@ -81,6 +90,14 @@ pub fn run() needs { std.sys.Random, plugin.Clipboard, plugin.Notify } fails { s
 }
 ```
 
+## Testing a plugin
+
+Run `scripts/build-plugin.sh plugins/text-tools --test` to run the guest's Blood
+tests and compile its WebAssembly module in the same isolated workspace. The
+command fails if no `*_tests.blood` file exists or a test fails. Run it only on
+trusted source. The tests execute natively, outside the WebAssembly sandbox.
+Validate the built module with `switchblade ext validate plugins/text-tools`.
+
 ## Manifest (`switchblade.toml`)
 
 ```toml
@@ -104,6 +121,7 @@ secrets = false             # scoped private 0600 secret store + outbound HTTP h
 notify = true               # attributed footer/HUD toasts
 open = ["https://"]         # allowlisted outbound URL schemes (file:/javascript:/data: always blocked)
 selection = false           # receive selected text on command launch
+# selection_field = "source"  # optional late prefill, requires selection and sensitive
 sensitive = false           # omit from launch history and frecency
 
 [[commands]]
@@ -117,6 +135,16 @@ name = "top-story"          # unique [a-z0-9][a-z0-9_-]*
 title = "Hacker News"       # optional (defaults to pretty-printed name)
 refresh_s = 300             # seconds between refreshes, minimum 60 (default 300)
 ```
+
+### Selected text on direct shortcuts
+
+A view using `selection = true` can also declare `sensitive = true` and
+`selection_field = "source"` to handle selection capture that finishes after
+the panel opens. Switchblade fills the named, empty, focused TextArea once
+and sends a normal FieldChange. A list can open the form after capture.
+Editing, submitting or leaving the plugin cancels the pending fill. A secure
+field, missing permission or clipboard attachment supplies no text. The plugin
+must still handle an empty selection and wait for submission before sending text.
 
 ### Inline Root search (`mode = "inline"`) and widgets (`[[widgets]]`)
 
