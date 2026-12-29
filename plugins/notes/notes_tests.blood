@@ -1,0 +1,130 @@
+namespace notes
+
+priv fn fixture(text: str) -> Note {
+    Note {
+        key: note_key(false, 1000, "demo"),
+        data: Record { created: 900, updated: 1000, text: text.clone() },
+    }
+}
+
+test "note round trip preserves Unicode, tabs, blank lines and outer spacing" {
+    let n = fixture("  Notes 📙\n\n- first\n\t- Zweite Zeile\n")
+    assert decoded(encoded(n.data)) == .Some(n.data.clone())
+    assert validate("").len() > 0 && validate(" \n\t").len() > 0
+    assert validate("a\nb").is_empty()
+    assert validate("bad\u{202e}control").len() > 0
+}
+
+test "damaged records never become empty drafts" {
+    assert decoded([]) is .None
+    assert decoded([0xffu8]) is .None
+    assert decoded(std.bytes.of_str("{")) is .None
+    let n = fixture("note")
+    assert decoded(std.bytes.of_str("N2\t900\t1000\t4\nnote")) is .None
+    assert decoded(std.bytes.of_str("N1\t900\t1000\t4\nnot")) is .None
+    assert decoded(std.bytes.of_str("N1\t900\t1000\t4\nnotes")) is .None
+    n.data.updated = n.data.created - 1
+    assert decoded(encoded(n.data)) is .None
+}
+
+test "ordered note IDs sort recently edited first and archive moves are reversible" {
+    assert std.Ord.cmp(note_key(false, 1000, "x"), note_key(false, 999, "a")) is .Less
+    let n = fixture("one\ntwo")
+    let .Some(a) = move_note(n, true) else { assert false; return }
+    assert a.data == n.data
+    assert a.key.starts_with(folder(true))
+    assert move_note(a, true) is .None
+    assert move_note(a, false) == .Some(n.clone())
+}
+
+test "case insensitive body search and UTF-8 safe title truncation" {
+    let body = "\n  A title ✏️\n\nEntwürfe fürs Review"
+    assert title(body) == "A title ✏️"
+    assert matches(body, "review")
+    assert matches(body, "entwürfe")
+    assert !matches(body, "wrong")
+    assert abbreviation("abc🔖def", 5) == "abc…"
+    assert age(0, 86400) == "1d ago"
+    assert age(500, 400) == "just now"
+}
+
+test "full-size notes round trip and longer ones stay unsaved" {
+    let text: str = ""
+    for _ in 0..(MAX_NOTE_BYTES / 8) { text.push("📙\n\t\n\n") }
+    let n = fixture(text)
+    assert text.len() == MAX_NOTE_BYTES
+    assert decoded(encoded(n.data)) == .Some(n.data.clone())
+    text.push("!")
+    assert !validate(text).is_empty()
+    assert decoded(encoded(fixture(text).data)) is .None
+}
+
+test "the browser shows note and archive actions without a destructive shortcut" {
+    let record = fixture("Design review\nAgenda\nNotes")
+    let state = State { rows: [hit(record.key, record.data.clone())], more: true }
+    let .List(list) = draw(state) else { assert false; return }
+    assert list.selected == .Some(record.key.clone())
+    assert list.sections[0].items[0].title == "Design review"
+    assert list.sections[0].items[0].actions[0].id == "open"
+    assert list.sections[0].items[1].id == "older"
+    assert list.actions[0].id == "new"
+    assert list.actions[1].id == "switch"
+    state.screen = .Reader
+    state.current = .Some(record.clone())
+    let .Detail(detail) = draw(state) else { assert false; return }
+    assert detail.actions[0].id == "edit"
+    assert detail.markdown == record.data.text
+    state.archived = true
+    let .Detail(archive) = draw(state) else { assert false; return }
+    assert archive.actions[0].id == "restore"
+}
+
+priv layer ReadOnly: plugin.Store {
+    fn get(key: str) -> Option<Vec<u8>> fails { plugin.Error } {
+        if key == "notes/broken" { .Some([0xffu8]) } else { .None }
+    }
+    fn commit(_ops: Vec<plugin.StoreOp>, _expect_rev: Option<u64>) -> u64 fails { plugin.Error } {
+        fail plugin.Error { kind: .Io }
+    }
+    fn scan(_prefix: str, _after: str, _limit: u32) -> Vec<plugin.StoreEntry> fails { plugin.Error } { [] }
+    fn clear_prefix(_prefix: str) -> u64 fails { plugin.Error } { fail plugin.Error { kind: .Denied } }
+    fn usage() -> (u64, u64) fails { plugin.Error } { (0, plugin.MAX_STORE_BYTES) }
+}
+
+priv layer Silent: plugin.Notify {
+    fn toast(_message: str) {}
+}
+
+priv layer FullBudget: plugin.Budget {
+    fn remaining() -> u64 { 5_000_000 }
+    fn yield_now() { assert false }
+}
+
+test "failed write preserves draft and Esc asks before discarding" {
+    provide { ReadOnly, Silent, FullBudget, std.sys.Random.Fixed } {
+        let s = State { now: 1200 }
+        edit(mut s)
+        let field = plugin.FieldEntry { id: "note", value: .Text("Keep\nthis") }
+        submit(mut s, [field])
+        assert s.error == WRITE_ERROR
+        assert s.current is .None && s.screen is .Editor
+        let .Form(form) = draw(s) else { assert false; return }
+        assert form.fields[0] is .TextArea { value, .. } && value == "Keep\nthis"
+        back(mut s)
+        assert s.discard && s.draft == "Keep\nthis"
+        change_draft(mut s, "More work")
+        assert !s.discard
+        back(mut s)
+        assert s.discard && s.screen is .Editor
+        back(mut s)
+        assert s.draft.is_empty() && s.screen is .Browse
+    }
+}
+
+test "stale records cannot overwrite a damaged entry" {
+    provide { ReadOnly } {
+        let stale = fixture("Old text")
+        stale.key = "notes/broken"
+        assert write_note(.Some(stale), fixture("New text")) == .Err(CHANGED)
+    }
+}

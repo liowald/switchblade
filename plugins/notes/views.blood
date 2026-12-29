@@ -1,0 +1,108 @@
+namespace notes
+
+priv fn age(then: u64, now: u64) -> str {
+    let elapsed = if now > then { now - then } else { 0 }
+    if elapsed < 60 { "just now" }
+    else if elapsed < 3600 { "${elapsed / 60}m ago" }
+    else if elapsed < 86_400 { "${elapsed / 3600}h ago" }
+    else { "${elapsed / 86_400}d ago" }
+}
+
+priv fn abbreviation(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let end = std.text.floor_char_boundary(text, max_bytes)
+    "${text[0..end]}…"
+}
+
+priv fn title(text: str) -> str {
+    let clean = std.text.trim(text)
+    let end = std.text.find_sub_in(clean, 0, clean.len(), "\n") ?? clean.len()
+    abbreviation(std.text.trim(clean[0..end]), 88)
+}
+
+priv fn note_actions(archived: bool, in_list: bool) -> Vec<plugin.Action> {
+    let actions: Vec<plugin.Action> = []
+    if in_list { actions.push(plugin.action("open", "Open Note", icon: "doc.text")) }
+    if archived {
+        actions.push(plugin.action("restore", "Restore Note", icon: "arrow.counterclockwise"))
+    } else {
+        actions.push(plugin.action("edit", "Edit Note", icon: "pencil"))
+    }
+    actions.push(plugin.action("copy", "Copy Note", icon: "doc.on.doc"))
+    if !archived {
+        actions.push(plugin.action("archive", "Archive Note", icon: "tray.full"))
+    }
+    actions
+}
+
+priv fn library(s: State) -> plugin.View {
+    let actions: Vec<plugin.Action> = [
+        plugin.action("new", "New Note", icon: "square.and.pencil"),
+        plugin.action("switch", if s.archived { "Show Notes" } else { "Show Archive" },
+            icon: if s.archived { "doc.text" } else { "tray.full" }),
+    ]
+    let items: Vec<plugin.ListItem> = []
+    let selection: Option<str> = .None
+    for row in s.rows {
+        if selection is .None || row.note.key == s.focus { selection = .Some(row.note.key.clone()) }
+        items.push(plugin.item(row.note.key, title(row.preview),
+            icon: if s.archived { "tray.full" } else { "doc.text" },
+            tint: if s.archived { "gray" } else { "amber" },
+            accessory: age(row.note.data.updated, s.now),
+            detail: row.preview.clone(),
+            actions: note_actions(s.archived, true)))
+    }
+    if s.more {
+        if s.focus == "older" { selection = .Some("older") }
+        items.push(plugin.item("older", "Older Notes", icon: "chevron.right",
+            actions: [plugin.action("older", "Next Page", icon: "arrow.right")]))
+    }
+    if !s.starts.is_empty() {
+        actions.push(plugin.action("newer", "Previous Page", icon: "arrow.left"))
+    }
+    let headline = if !s.query.is_empty() { "No matching notes" }
+        else if s.archived { "Archive is empty" } else { "No notes yet" }
+    let hint = if s.damaged { "Unreadable records were left untouched." }
+        else if !s.query.is_empty() { "Try another search or press Return to create a note." }
+        else if s.archived { "Press Esc to return to notes." }
+        else { "Press Return to write your first note." }
+    plugin.list(
+        selected: move selection,
+        items: move items,
+        placeholder: if s.archived { "Search archived notes…" } else { "Search notes…" },
+        loading: s.scanning,
+        error: s.error.clone(),
+        detail: true,
+        can_go_back: s.archived || !s.starts.is_empty(),
+        empty: .Some(plugin.empty(headline, icon: "doc.text", message: hint)),
+        actions: move actions,
+    )
+}
+
+pub fn draw(s: State) -> plugin.View {
+    if s.screen is .Editor {
+        return plugin.form(
+            [.TextArea {
+                id: "note", label: "Note", value: s.draft.clone(),
+                placeholder: "First line becomes the title. Shift + Return adds a line.", error: "",
+            }],
+            title: if s.current is .Some { "Edit Note" } else { "New Note" },
+            submit_label: "Save Note",
+            error: s.error.clone(),
+            can_go_back: true,
+            actions: [plugin.action("copy-draft", "Copy Draft", icon: "doc.on.doc")],
+        )
+    }
+    if s.screen is .Reader && s.current is .Some(n) {
+        return plugin.detail(n.data.text, title: title(n.data.text),
+            metadata: [
+                plugin.meta("Folder", if s.archived { "Archive" } else { "Notes" }),
+                plugin.meta("Edited", age(n.data.updated, s.now)),
+                plugin.meta("Created", age(n.data.created, s.now)),
+                plugin.meta("Size", "${n.data.text.len()} bytes"),
+            ],
+            can_go_back: true,
+            actions: note_actions(s.archived, false))
+    }
+    library(s)
+}

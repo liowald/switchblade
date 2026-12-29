@@ -1,0 +1,27 @@
+schema = 2
+abi = 1
+slug = "notes"
+title = "Notes"
+version = "0.1.0"
+icon = "doc.text"
+tint = "amber"
+wasm = "plugin.wasm"
+
+[capabilities]
+store = true
+clipboard = "write"
+notify = true
+sensitive = true
+
+[[commands]]
+name = "notes"
+title = "Search Notes"
+mode = "view"
+keywords = ["notes", "find", "archive", "memo"]
+
+[[commands]]
+name = "new-note"
+title = "New Note"
+icon = "square.and.pencil"
+mode = "view"
+keywords = ["notes", "write", "capture", "memo"]

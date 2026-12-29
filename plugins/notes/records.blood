@@ -1,0 +1,104 @@
+/// One self-contained record per note. Moving or editing changes its sort key.
+/// A single commit replaces the old entry with the new one.
+namespace notes
+
+priv const MAX_NOTE_BYTES: u64 = 16_384
+priv const HEADER_LIMIT: u64 = 64
+priv const CHANGED: str = "Note changed. Copy your draft before reloading."
+priv const READ_ERROR: str = "Can't read local notes. Check storage and reload."
+priv const WRITE_ERROR: str = "Couldn't save. Retry with Return or copy the draft."
+
+@derive(Eq)
+pub struct Record {
+    pub created: u64
+    pub updated: u64
+    pub text: str
+}
+
+@derive(Eq)
+pub struct Note {
+    pub key: str
+    pub data: Record
+}
+
+priv fn folder(archived: bool) -> str {
+    if archived { "archive/" } else { "notes/" }
+}
+
+/// Reversed Unix seconds occupy exactly 20 decimal digits over the clock's
+/// nanosecond range. The suffix separates notes saved in the same second.
+priv fn note_key(archived: bool, updated: u64, suffix: str) -> str {
+    "${folder(archived)}${std.u64.MAX - updated}/$suffix"
+}
+
+priv fn validate(text: str) -> str {
+    if text.len() > MAX_NOTE_BYTES { return "Over 16 KiB. Shorten this note or copy the draft." }
+    if std.text.trim(text).is_empty() { return "Write something before saving." }
+    if plugin.sanitize_text(text, true) != text { return "Remove invisible control characters before saving." }
+    ""
+}
+
+/// A short versioned header followed by unescaped UTF-8. Escaping every byte of
+/// a Markdown or code note can exhaust the guest's fuel while editing.
+priv fn encoded(data: Record) -> Vec<u8> {
+    std.bytes.of_str("N1\t${data.created}\t${data.updated}\t${data.text.len()}\n${data.text}")
+}
+
+priv fn decoded(raw: Vec<u8>) -> Option<Record> {
+    if raw.len() > MAX_NOTE_BYTES + HEADER_LIMIT { return .None }
+    let text = (try std.text.from_utf8(raw)).ok() ?? return .None
+    let end = std.text.find_sub_in(text, 0, std.num.min(HEADER_LIMIT, text.len()), "\n") ?? return .None
+    let fields = std.text.split(text[0..end].clone(), "\t")
+    if fields.len() != 4 || fields[0] != "N1" { return .None }
+    let created = (try std.text.parse_u64(fields[1])).ok() ?? return .None
+    let updated = (try std.text.parse_u64(fields[2])).ok() ?? return .None
+    let size = (try std.text.parse_u64(fields[3])).ok() ?? return .None
+    if created == 0 || updated < created || size != text.len() - end - 1 { return .None }
+    let body = text[end + 1..text.len()].clone()
+    if !validate(body).is_empty() { return .None }
+    .Some(Record { created, updated, text: move body })
+}
+
+priv fn write_note(previous: Option<Note>, next: Note) -> Result<(), str> needs { plugin.Store } {
+    let ops: Vec<plugin.StoreOp> = []
+    if previous is .Some(old) {
+        let stored = (try plugin.Store.get(old.key)).ok() ?? return .Err(READ_ERROR)
+        if stored != .Some(encoded(old.data)) { return .Err(CHANGED) }
+        if old.key != next.key {
+            ops.push(plugin.StoreOp { key: old.key.clone() })
+        }
+    }
+    if !(previous is .Some(p) && p.key == next.key) {
+        let existing = (try plugin.Store.get(next.key)).ok() ?? return .Err(READ_ERROR)
+        if existing is .Some { return .Err("Save conflict. Try again in a moment.") }
+    }
+    ops.push(plugin.StoreOp { key: next.key.clone(), value: .Some(encoded(next.data)) })
+    match try plugin.Store.commit(ops, .None) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => if e.kind is .Quota {
+            .Err("Notes storage is full. Copy the draft before leaving.")
+        } else if e.kind is .Conflict {
+            .Err(CHANGED)
+        } else {
+            .Err(WRITE_ERROR)
+        },
+    }
+}
+
+priv fn new_note(previous: Option<Note>, text: str, now: u64) -> Result<Note, str> needs { std.sys.Random } {
+    let err = validate(text)
+    if !err.is_empty() { return .Err(err) }
+    if now == 0 { return .Err("Clock unavailable. Try again.") }
+    let created = match previous { .Some(n) => n.data.created, .None => now }
+    let updated = std.num.max(now, created)
+    let suffix = (try std.Uuid.v4()).ok() ?? return .Err("Can't create an ID. Try again.")
+    .Ok(Note {
+        key: note_key(false, updated, suffix.text()),
+        data: Record { created, updated, text: text.clone() },
+    })
+}
+
+priv fn move_note(note: Note, archived: bool) -> Option<Note> {
+    let suffix = (try std.text.strip_prefix(note.key, folder(!archived))).ok() ?? return .None
+    .Some(Note { key: "${folder(archived)}$suffix", data: note.data.clone() })
+}
