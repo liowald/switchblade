@@ -438,3 +438,70 @@ test "leading-dot decimal numbers convert like zero-prefixed decimals" {
     assert conv_rejects("-. kg to g")
     assert conv_rejects("..5 kg to g")
 }
+
+test "currency symbols work as prefix, suffix, and target without breaking cashtags or units" {
+    // Keep the lead-byte fast reject in sync with every entry in CONV_CURRENCY_SYMBOLS.
+    for i: u64 in 0..CONV_CURRENCY_SYMBOLS.len() {
+        let sym = CONV_CURRENCY_SYMBOLS[i].0
+        let code = CONV_CURRENCY_SYMBOLS[i].1
+        assert conv_currency_symbol_at(sym, 0) == Option<(str, u64)>.Some((code, sym.len()))
+        assert conv_has_currency_symbol(sym)
+    }
+
+    let e = conv_answer("50€ in $")
+    assert e.title == "$54.00" && e.subtitle == "€50" && e.copy_text == "54" && e.category == "Currency"
+    assert conv_answer("50 € to $").title == "$54.00"
+    assert conv_answer("50€").title == "$54.00"
+    assert conv_answer("50€ in").title == "$54.00"
+    assert conv_answer("50€ to").title == "$54.00"
+    assert conv_answer("50€->$").title == "$54.00"
+    assert conv_answer("50€→$").title == "$54.00"
+    assert conv_answer("50€=$").title == "$54.00"
+    assert conv_answer("€50 in $").title == "$54.00"
+    assert conv_answer("50€ in usd").title == "$54.00"
+    assert conv_answer("50 eur in $").title == "$54.00"
+    assert conv_answer("50.5€ in $").title == "$54.54"
+    assert conv_answer("1,000€ in $").title == "$1,080.00"
+    assert conv_answer("$50 to €").title == "€46.30"
+    assert conv_answer("50$ in €").title == "€46.30"
+    assert conv_answer("50€ to £").title == "£42.52"
+    assert conv_answer("100£ to ¥").title == "¥19,538"
+    assert conv_answer("100₹ in $").title == "$1.18"
+    assert conv_answer("100 ₹ in $").title == "$1.18"
+    assert conv_answer("₹100 in $").title == "$1.18"
+    assert conv_answer("5000₩ to €").title == "€3.33"
+    assert conv_answer("₩5000 to €").title == "€3.33"
+    assert conv_answer("100R$ in $").title == "$18.00"
+    assert conv_answer("100 R$ in $").title == "$18.00"
+    assert conv_answer("100r$ in $").title == "$18.00"
+    assert conv_answer("R$100 to €").title == "€16.67"
+    assert conv_answer("10$ to R$").title == "R$55.56"
+    assert conv_answer("1$ to ₹").title == conv_answer("1 usd to inr").title
+    assert conv_answer("1$ to ₩").title == conv_answer("1 usd to krw").title
+
+    // Bare suffix symbols honor default_currency just like prefix symbols and ISO codes.
+    let offline = RateTable.offline()
+    assert fx_title("50€", offline, "GBP") == "£42.52"
+    assert fx_title("50€", offline, "EUR") == "$54.00"
+    assert fx_title("50$", offline, "BRL") == "R$277.78"
+    assert fx_title("900 all to $", fx_test_table(), "USD") == "$10.00"
+    assert eval_convert_crypto_status("50€ to btc", offline, true, "USD") is .Some
+    assert eval_convert_crypto_status("0.5 btc in €", offline, true, "USD") is .Some
+
+    // Non-regression: cashtags, arithmetic, percentages, bare numbers, malformed symbols, and units.
+    let dollar = "$"
+    let aapl = "${dollar}AAPL"
+    let btc = "${dollar}BTC"
+    assert conv_rejects(aapl) && stock_parse_query(aapl) == Option<str>.Some("AAPL")
+    assert conv_rejects(btc) && rates_cashtag(btc) is .Some
+    for bad in ["$50 + $20", "$50 - $20", "50€ + 20€", "50%", "50", "$", "€", "₹", "₩", "€50€", "50 km to $"] {
+        assert conv_rejects(bad)
+    }
+    assert conv_rejects("50€ in ${dollar}${dollar}")
+    assert conv_rejects("50${dollar}${dollar} in €")
+    assert conv_rejects("50€ in $aapl")
+    assert conv_answer("50 c to f").title == "122 °F"
+    assert conv_answer("50°C").title == "122 °F"
+    assert conv_answer("50m").title == "164.042 ft"
+    assert conv_answer("100 rem").title == "1600 px"
+}

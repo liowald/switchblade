@@ -346,6 +346,7 @@ priv fn app_chat_paste_back(mut st: LauncherState, host: HostHandle, now_ns: u64
         app_set_toast(mut st, "No answer to paste", now_ns)
     } else {
         app_paste_back_text(mut st, host, txt, "answer", false, now_ns)
+        if !st.visible { st.panel.reset_to_root_on_show = true }
     }
 }
 
@@ -388,6 +389,7 @@ priv fn app_chat_finish_graduate(mut st: LauncherState, host: HostHandle, sid: s
         st.input.query_caret_x = 0.0
         st.input.query_sel_x0 = 0.0
         st.input.query_sel_x1 = 0.0
+        st.panel.reset_to_root_on_show = true
         app_hide(mut st, host)
     }
 }
@@ -412,6 +414,7 @@ priv fn app_chat_graduate(mut st: LauncherState, host: HostHandle) needs { AppSe
         st.input.query_caret_x = 0.0
         st.input.query_sel_x0 = 0.0
         st.input.query_sel_x1 = 0.0
+        st.panel.reset_to_root_on_show = true
         app_hide(mut st, host)
         return ()
     }
@@ -533,12 +536,22 @@ priv fn app_chat_new_thread(mut st: LauncherState, host: HostHandle, now_ns: u64
     app_set_toast(mut st, "New thread", now_ns)
 }
 
+/// True when Chat is a blank composer with no thread, live turn, draft, AI result, or adopted session.
+priv fn app_chat_is_empty(st: LauncherState) -> bool {
+    st.chat.turns.len() == 0
+        && !ChatState.is_live(st.chat)
+        && st.query.len() == 0
+        && !app_ai_result_open(st)
+        && !ChatState.is_adopted(st.chat)
+}
+
 priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store } {
     let visibly_open: bool = st.visible && (st.mode is ViewMode.Chat)
-    if st.chat.session_created && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
+    if (st.chat.session_created || app_ai_result_open(st)) && !ChatState.is_live(st.chat) && !visibly_open && st.chat.last_activity_ns > 0
         && now_ns > st.chat.last_activity_ns + CHAT_IDLE_RESET_NS {
         if app_ai_result_open(st) {
             app_ai_dismiss_result(mut st, host, AiRunEnd.Dismissed)
+            if st.mode is ViewMode.Chat { st.panel.reset_to_root_on_show = true }
             return ()
         }
         let gen: u64 = st.chat.gen
@@ -553,7 +566,10 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
         let ctx = st.chat.ctx.clone()
         st.chat = app_chat_reset_state(st, gen)
         st.chat.ctx = ctx
-        if st.mode is ViewMode.Chat { st.dirty = true }
+        if st.mode is ViewMode.Chat {
+            st.panel.reset_to_root_on_show = true
+            st.dirty = true
+        }
     }
 }
 

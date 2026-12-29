@@ -448,10 +448,7 @@ priv fn rates_query_has_unit(q_low: str, fiat_too: bool) -> bool {
 
 /// True when the lowered query carries a currency symbol, fiat word, or crypto word (a fiat prefetch trigger).
 priv fn rates_query_wants_fiat(q_low: str) -> bool {
-    if std.text.contains(q_low, "$") || std.text.contains(q_low, "€") || std.text.contains(q_low, "£") || std.text.contains(q_low, "¥") {
-        return true
-    }
-    rates_query_has_unit(q_low, true)
+    conv_has_currency_symbol(q_low) || rates_query_has_unit(q_low, true)
 }
 
 /// True when the lowered query mentions a crypto token (a crypto prefetch trigger).

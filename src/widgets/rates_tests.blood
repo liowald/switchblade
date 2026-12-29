@@ -58,19 +58,24 @@ test "a record with no usable rate still ends its fetch, and a success ends the 
 
 test "every conversion spelling the converter accepts also triggers the background rate fetch" {
     let d = RateTable.demo()
-    for q in ["0.5 btc in eur", "0.5btc in eur", "2eth to usd", "1btc->eth", "$100=btc", "2 bitcoins in usd", "100 euros to btc", "0.5 BTC", "3 Dogecoins"] {
+    for q in ["0.5 btc in eur", "0.5btc in eur", "2eth to usd", "1btc->eth", "$100=btc", "2 bitcoins in usd", "100 euros to btc", "0.5 BTC", "3 Dogecoins", "50€ to btc", "0.5 btc in €"] {
         let low = std.text.lower(q)
         assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_crypto(low)
         assert rates_query_wants_fiat(low)
     }
-    for q in ["100 euros to usd", "250usd in gbp", "$100", "R$100", "R$ 100 to usd", "100 brl", "100 reais", "100 dollars=yen", "12eur->chf"] {
+    for q in [
+        "100 euros to usd", "250usd in gbp", "$100", "R$100", "R$ 100 to usd", "100 brl", "100 reais", "100 dollars=yen", "12eur->chf",
+        "50€ in $", "50 € to $", "50€", "€50 in $", "$50 to €", "50$ in €", "100£ to ¥",
+        "100₹ in $", "100₹", "₹100", "5000₩ to €", "5000₩", "₩5000", "100R$ in $", "R$100 to €",
+        "50.5€ in $", "50 eur in $", "50€ in usd",
+    ] {
         let low = std.text.lower(q)
         assert eval_convert_with(q, d, DEFAULT_CURRENCY) is .Some
         assert rates_query_wants_fiat(low)
         assert !rates_query_wants_crypto(low)
     }
-    for q in ["12 km to mi", "safari", "24 * 60", "72f", "", "  ", "s"] {
+    for q in ["12 km to mi", "safari", "24 * 60", "72f", "50%", "50 c to f", "50°C", "50", "100 rem", "", "  ", "s"] {
         let low = std.text.lower(q)
         assert !rates_query_wants_fiat(low)
         assert !rates_query_wants_crypto(low)

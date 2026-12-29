@@ -1,5 +1,62 @@
-/// Extra (non-core) fiat currency lookup, ambiguity guards, and whole-unit formatting helpers.
+/// Currency symbol parsing, extra (non-core) fiat lookup, ambiguity guards, and whole-unit helpers.
 namespace switchblade
+
+/// Input currency symbols (lowercase, longest-first where prefixes could overlap) mapped to their
+/// canonical lowercase ISO code. Single source of truth for prefix, suffix, target parsing, and
+/// fiat rate prefetching.
+priv const CONV_CURRENCY_SYMBOLS: [(str, str); 7] = [
+    ("r$", "brl"),
+    ("$", "usd"),
+    ("€", "eur"),
+    ("£", "gbp"),
+    ("¥", "jpy"),
+    ("₹", "inr"),
+    ("₩", "krw"),
+]
+
+@budget(max_heap_allocs: 0)
+priv fn conv_symbol_matches(s: str, at: u64, sym: str) -> bool {
+    if at + sym.len() > s.len() { return false }
+    for i: u64 in 0..sym.len() {
+        if std.text.ascii_lower(s.byte(at + i)) != sym.byte(i) { return false }
+    }
+    true
+}
+
+/// Match a currency symbol at byte offset `at` in `s` (ASCII case-insensitive, so `R$` and `r$`
+/// both match), returning `(lowercase_iso_code, end_offset)`.
+@budget(max_heap_allocs: 0)
+priv fn conv_currency_symbol_at(s: str, at: u64) -> Option<(str, u64)> {
+    if at >= s.len() { return .None }
+    let b0 = s.byte(at)
+    // Fast reject for ordinary ASCII queries without scanning the table.
+    if b0 != '$' && b0 != 'r' && b0 != 'R' && b0 != 0xC2 && b0 != 0xE2 { return .None }
+    for i: u64 in 0..CONV_CURRENCY_SYMBOLS.len() {
+        let sym = CONV_CURRENCY_SYMBOLS[i].0
+        if conv_symbol_matches(s, at, sym) {
+            return .Some((CONV_CURRENCY_SYMBOLS[i].1, at + sym.len()))
+        }
+    }
+    .None
+}
+
+/// True when `q` contains any recognized input currency symbol.
+@budget(max_heap_allocs: 0)
+priv fn conv_has_currency_symbol(q: str) -> bool {
+    for i: u64 in 0..q.len() {
+        if conv_currency_symbol_at(q, i) is .Some { return true }
+    }
+    false
+}
+
+/// Parse a unit token at `at` in `lower`: a currency symbol (normalized to its lowercase ISO code)
+/// or an ASCII-letter unit word (with optional leading `°`).
+priv fn conv_parse_unit_token(lower: str, at: u64) -> Option<ConvToken> {
+    if conv_currency_symbol_at(lower, at) is .Some((code, end)) {
+        return .Some(ConvToken { text: code, end })
+    }
+    conv_parse_token(lower, at)
+}
 
 /// Look up an extra fiat currency by exact 3-letter code (ASCII case-insensitive).
 @budget(max_heap_allocs: 0)
