@@ -402,8 +402,9 @@ priv fn build_root_rows_borrowed(
     let non_pin_inline: bool = sel_hits > 0
     let catalog_hits: u64 = sel_hits
 
+    let cashtag: Option<u64> = if scope is SearchScope.Root { rates_cashtag(q_trim) } else { .None }
     if scope is SearchScope.Root {
-        if rates_cashtag(q_trim) is .Some(coin) {
+        if cashtag is .Some(coin) {
             let cv = crypto_quote(coin, rates, ctx.now_s, ctx.crypto_in_flight)
             pinned_inline.push(row_inline(DisplayRowKind.Convert, cv.title, cv.category, cv.copy_text,
                 subtitle: cv.note, answer_from: cv.subtitle, uri_key: "crypto:${rates_crypto_code(coin)}", sf_symbol: "chart.line.uptrend.xyaxis"))
@@ -603,8 +604,8 @@ priv fn build_root_rows_borrowed(
         }
     }
     let out: Vec<DisplayRow> = []
-    if has_alias && pinned_inline.len() > 0 {
-        // An exact user alias puts its target ahead of inline answers (such as color or calc rows).
+    if has_alias && pinned_inline.len() > 0 && cashtag is .None {
+        // Explicit cashtags reserve the quote and Quicklink slots. Other inline answers yield to an exact alias.
         for ri: u64 in 0..ranked.len() {
             if ranked[ri].receipt.stratum == 6 && ranked[ri].uri_key == alias_owner {
                 if (try ranked.remove(ri)).ok() is .Some(hit) { out.push(move hit) }

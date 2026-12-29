@@ -340,6 +340,21 @@ test "Root typing switches from stocks to a crypto answer ahead of an exact quic
     }
 }
 
+test "a cold cashtag keeps its slot ahead of an exact alias even at a one-row limit" {
+    let cat = CatalogIndex.demo()
+    let key = cat.apps[0].uri_key.clone()
+    let overrides = OverrideStore.new()
+    let dollar = "$"
+    OverrideStore.set_alias(mut overrides, "${dollar}eth", key)
+    for limit in [1u64, 2u64] {
+        let rows = build_root_rows_borrowed(cat, SearchIndex.from_entries([]), [], [], [], [], [], [], [], [], [],
+            RateTable.offline(), UsageStore.new(), overrides, "  ${dollar}eTh  ", SearchScope.Root,
+            RootQueryContext { now_s: 123, limit, crypto_in_flight: true })
+        assert rows.len() == limit && rows[0].is_quote_status() && rows[0].uri_key == "crypto:ETH"
+        if limit == 2 { assert rows[1].uri_key == key && rows[1].receipt.stratum == 6 }
+    }
+}
+
 test "cold crypto quotes do not copy placeholders and repaint in place after failure and recovery" {
     provide { std.sys.Host } {
         provide { AppTest } {
