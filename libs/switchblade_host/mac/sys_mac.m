@@ -443,7 +443,7 @@ static uint64_t app_bundle_fingerprint(
     return g2_fnv1a64_nonzero(fields, sizeof(fields));
 }
 
-static NSArray<NSString *> *app_dir_names(NSString *dirPath) {
+static NSArray<NSString *> *app_dir_names(NSString *dirPath, BOOL allowLinks) {
     DIR *d = opendir(dirPath.fileSystemRepresentation);
     if (!d) return @[];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -451,7 +451,12 @@ static NSArray<NSString *> *app_dir_names(NSString *dirPath) {
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] == '.') continue;
         NSString *nm = [NSString stringWithUTF8String:de->d_name];
-        if ([nm.lowercaseString hasSuffix:@".app"]) [names addObject:nm];
+        if (![nm.lowercaseString hasSuffix:@".app"]) continue;
+        if (!allowLinks) {
+            struct stat lst;
+            if (fstatat(dirfd(d), de->d_name, &lst, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(lst.st_mode)) continue;
+        }
+        [names addObject:nm];
     }
     closedir(d);
     [names sortUsingSelector:@selector(compare:)];
@@ -627,13 +632,13 @@ static uint64_t scan_app_roots(
         collect_app_bundles(coreServices, @[@"Finder.app"], 1, seenCanon, cacheMap, runPaths, runBids,
                             outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
         NSString *finderApps = [coreServices stringByAppendingPathComponent:@"Finder.app/Contents/Applications"];
-        collect_app_bundles(finderApps, app_dir_names(finderApps), 1, seenCanon, cacheMap, runPaths, runBids,
+        collect_app_bundles(finderApps, app_dir_names(finderApps, NO), 1, seenCanon, cacheMap, runPaths, runBids,
                             outTsv, newCacheTsv, &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
         for (NSArray *pair in roots) {
             NSString *root = pair[0];
             int prio = [pair[1] intValue];
-            collect_app_bundles(root, app_dir_names(root), prio, seenCanon, cacheMap, runPaths, runBids, outTsv, newCacheTsv,
+            collect_app_bundles(root, app_dir_names(root, YES), prio, seenCanon, cacheMap, runPaths, runBids, outTsv, newCacheTsv,
                             &cacheDirty, ignore_cache != 0, changed, changed_ctx);
 
             // Depth-1 non-symlink, non-.app subdirectories (e.g. /Applications/Utilities)
@@ -654,7 +659,7 @@ static uint64_t scan_app_roots(
             closedir(d);
             [subdirs sortUsingSelector:@selector(compare:)];
             for (NSString *sub in subdirs) {
-                collect_app_bundles(sub, app_dir_names(sub), prio, seenCanon, cacheMap, runPaths, runBids, outTsv, newCacheTsv,
+                collect_app_bundles(sub, app_dir_names(sub, YES), prio, seenCanon, cacheMap, runPaths, runBids, outTsv, newCacheTsv,
                                 &cacheDirty, ignore_cache != 0, changed, changed_ctx);
             }
         }

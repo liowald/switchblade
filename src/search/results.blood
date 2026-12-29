@@ -440,6 +440,7 @@ priv fn build_root_rows_borrowed(
                     len_pen: std.num.min(a.title.len(), 40).to_i64(),
                     tie: 65535 - std.num.min(i, 65535),
                     alias_tier,
+                    kw_tier: if cat_finder_destination_match(a, q_low, terms) { 1 } else { 0 },
                 }
                 if res_rank_candidate(ranked, usage, a.uri_key, q_low, cand, ctx) is .Some(rc) {
                     res_insert_ranked(mut ranked, row_from_app(a, i, OverrideStore.is_pinned(overrides, a.uri_key), rc), limit)

@@ -121,6 +121,9 @@ static void test_finder_catalog(NSString *tmp_root) {
     // A symlink in Applications must not displace the canonical Finder destination path.
     SEC_CHECK([fm createSymbolicLinkAtPath:[apps stringByAppendingPathComponent:@"AirDrop Link.app"]
                        withDestinationPath:airdrop error:nil]);
+    // Even a link sorted before the original inside the destination folder cannot claim its path.
+    SEC_CHECK([fm createSymbolicLinkAtPath:[finderApps stringByAppendingPathComponent:@"A Link.app"]
+                       withDestinationPath:airdrop error:nil]);
 
     char airdropCanon[PATH_MAX];
     char icloudCanon[PATH_MAX];

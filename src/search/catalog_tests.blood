@@ -40,6 +40,47 @@ test "Finder Go destinations hide their parent directory unless another app shar
     assert both.apps[1].dir_display == "~/Applications"
 }
 
+test "Finder destinations keep the original over a running copy and reject redirected helpers" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let path = "$dir/Recents.app"
+    let sys = "$path\t$path\t$dir\tcom.apple.finder.Open-Recents\tRecents\t\t\t1\t1\t0\t100"
+    let copy = "/Applications/Copy.app\t/Applications/Copy.app\t/Applications\tcom.apple.finder.Open-Recents\tCopy\t\t\t3\t1\t1\t200"
+    let helper = "$dir/Helper.app\t$dir/Helper.app\t$dir\tcom.apple.finder.Helper\tHelper\t\t\t1\t1\t0\t100"
+    let link = "$dir/Alias.app\t/Applications/Other.app\t$dir\tcom.apple.finder.Open-Alias\tAlias\t\t\t1\t1\t0\t100"
+    for raw in ["$sys\n$copy\n", "$copy\n$sys\n"] {
+        let cat = CatalogIndex.parse_tsv("$raw$helper\n$link\n", "")
+        assert cat.apps.len() == 1 && cat.apps[0].path == path && cat.apps[0].has_icon
+    }
+}
+
+test "exact Finder destinations beat learned pane results, while explicit aliases still win" {
+    let dir = "/System/Library/CoreServices/Finder.app/Contents/Applications"
+    let path = "$dir/AirDrop.app"
+    let cat = CatalogIndex.parse_tsv("$path\t$path\t$dir\tcom.apple.finder.Open-AirDrop\tAirDrop\t\t\t1\t1\t0\t100\n", "")
+    let ctx = RootQueryContext { now_s: 1795608000, platform: Platform.MacOS, limit: 1 }
+    let idx = SearchIndex.from_entries([])
+    for q in ["air drop", "AirDrop", " AIR   DROP "] {
+        let usage = UsageStore.new()
+        for _: u64 in 0..8 { UsageStore.record_launch(mut usage, "pane:airdrop", q, ctx.now_s - 2) }
+        let ov = OverrideStore.new()
+        let app = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, q, SearchScope.Root, ctx)
+        assert app.len() == 1 && app[0].uri_key == "app:$path"
+        let hidden = OverrideStore.new()
+        assert OverrideStore.hide(mut hidden, "app:$path")
+        let fallback = build_root_rows(cat, idx, [], [], [], [], [], [], usage, hidden, q, SearchScope.Root, ctx)
+        assert fallback.len() == 1 && fallback[0].uri_key == "pane:airdrop"
+        OverrideStore.set_alias(mut ov, q, "pane:airdrop")
+        let alias = build_root_rows(cat, idx, [], [], [], [], [], [], usage, ov, q, SearchScope.Root, ctx)
+        assert alias.len() == 1 && alias[0].uri_key == "pane:airdrop"
+    }
+    for q in ["air", "ai rdrop", "drop air"] {
+        let usage = UsageStore.new()
+        for _: u64 in 0..8 { UsageStore.record_launch(mut usage, "pane:airdrop", q, ctx.now_s - 2) }
+        let partial = build_root_rows(cat, idx, [], [], [], [], [], [], usage, OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert partial.len() == 1 && partial[0].uri_key == "pane:airdrop"
+    }
+}
+
 test "catalog disambiguates colliding app titles with distinct bundle IDs via dir_display" {
     let a = "/System/Applications/Notes.app\t/System/Applications/Notes.app\t/System/Applications\tcom.apple.Notes\tNotes\t\t\t2\t1\t0\t100"
     let b = "/Users/alex/Applications/Notes.app\t/Users/alex/Applications/Notes.app\t/Users/alex/Applications\tcom.custom.notes\tNotes\t\t\t1\t1\t1\t200"

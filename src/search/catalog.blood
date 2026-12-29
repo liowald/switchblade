@@ -32,6 +32,22 @@ pub struct CatalogIndex {
 priv const FINDER_PATH: str = "/System/Library/CoreServices/Finder.app"
 priv const FINDER_APPS_DIR: str = "/System/Library/CoreServices/Finder.app/Contents/Applications"
 
+/// Finder destinations are named actions. Match a complete name before learned
+/// alternatives, allowing spaces at existing word starts ("Air Drop" for AirDrop).
+@budget(max_heap_allocs: 0)
+priv fn cat_finder_destination_match(app: AppRecord, q_low: str, terms: Vec<str>) -> bool {
+    if app.parent_dir != FINDER_APPS_DIR { return false }
+    if app.title_lower == q_low { return true }
+    if terms.len() < 2 { return false }
+    let offset: u64 = 0
+    for term in terms {
+        while offset < app.title_lower.len() && app.title_lower.byte(offset) == ' ' { offset = offset + 1 }
+        if !m_bit_set(app.ws_mask, offset) || find_sub_from(app.title_lower, term, offset) != .Some(offset) { return false }
+        offset = offset + term.len()
+    }
+    offset == app.title_lower.len()
+}
+
 /// Root application directories whose names are obvious, so rows carry no redundant parent label.
 priv fn path_dir_is_system_apps(dir: str) -> bool {
     if dir == "/Applications"
@@ -122,6 +138,9 @@ priv fn cat_app_beats(cand: AppRecord, cur: AppRecord) -> bool {
     if cand.bundle_id == "com.apple.finder" && (cand.path == FINDER_PATH || cur.path == FINDER_PATH) {
         return cand.path == FINDER_PATH
     }
+    if cand.parent_dir == FINDER_APPS_DIR || cur.parent_dir == FINDER_APPS_DIR {
+        return cand.parent_dir == FINDER_APPS_DIR
+    }
     if cand.is_running != cur.is_running { cand.is_running }
     else if cand.has_icon != cur.has_icon { cand.has_icon }
     else if cand.root_prio != cur.root_prio { cand.root_prio > cur.root_prio }
@@ -167,6 +186,8 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 11 {
+            // Only canonical Finder Go launchers are destinations.
+            if cols[2] == FINDER_APPS_DIR && (!cols[3].starts_with("com.apple.finder.Open-") || cols[0] != cols[1]) { continue }
             let prio = (std.num.parse_u64(cols[7]) ?? 1).to_u8()
             let has_icon = cols[8] == "1"
             let is_running = cols[9] == "1"
