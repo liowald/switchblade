@@ -413,13 +413,28 @@ static bool lin_ax_state_matches(LinAxRequest *r, const LinAxSelection *s, uint6
 
 enum { LIN_AX_CAPTURE = 1, LIN_AX_REPLACE, LIN_AX_ANCHOR, LIN_AX_HANDOFF };
 
+static bool lin_ax_wait_for_focus(LinAxRequest *r, uint64_t delay);
+
 static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const LinAxSelection *before) {
     if ((task == LIN_AX_HANDOFF || task == LIN_AX_REPLACE) && !before) return LIN_AX_CHANGED;
     char registry[64];
     if (!lin_ax_owner(r, "org.a11y.atspi.Registry", registry, sizeof(registry))) return LIN_AX_UNSUPPORTED;
-    int status = lin_ax_locate(r, registry, s);
-    if (status) return status;
-    if (!*s->field) return LIN_AX_NO_FOCUS;
+    // Closing the panel can briefly leave no active window, then an active
+    // editor with no focused field. Only repeat a complete, unambiguous walk
+    // in that gap. Never retry a failed scan, a different target or GetText.
+    static const unsigned delays[] = {16000, 32000, 48000};
+    int status;
+    for (unsigned i = 0;; i++) {
+        s->owner[0] = s->window[0] = s->field[0] = 0;
+        status = lin_ax_locate(r, registry, s);
+        if (status) return status;
+        if (*s->field) break;
+        if (task != LIN_AX_HANDOFF) return LIN_AX_NO_FOCUS;
+        if (*s->window && (strcmp(before->owner, s->owner) || strcmp(before->window, s->window)))
+            return LIN_AX_CHANGED;
+        if (i == sizeof(delays) / sizeof(delays[0]) || !lin_ax_wait_for_focus(r, delays[i]))
+            return LIN_AX_NO_FOCUS;
+    }
     if (before && (strcmp(before->owner, s->owner) || strcmp(before->window, s->window) ||
                    strcmp(before->field, s->field))) return LIN_AX_CHANGED;
     if (!lin_ax_identity(r, s)) return LIN_AX_SECURE;

@@ -44,7 +44,12 @@ pub layer Input.EditFlow: Input {
         if host.raw == 6 { return 5 }
         if seq == 41 { 2 } else { 0 }
     }
-    fn ai_cancel_selection(_host: HostHandle, _seq: u64) -> bool { true }
+    fn ai_cancel_selection(_host: HostHandle, seq: u64) -> bool {
+        // The successful panel handoff consumes token 40. Closing the panel
+        // must not cancel it first.
+        assert seq != 40
+        true
+    }
     fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
     fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
     fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }
@@ -177,6 +182,24 @@ test "control requests and review input do not submit the selection" {
     } }
 }
 
+test "Linux panel without a valid editor token asks for input without reading another app" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        let host = HostHandle { raw: 1 }
+        for anchor in [0u64, 39] {
+            HttpSimControl.reset()
+            let st = flow_state(.Linux)
+            st.live.plugin_anchor = anchor
+            let vs = LauncherViewState.new()
+            let .Some(cmd) = ExtRegistry.find_uri(st.catalog.exts, FLOW_FIX) else { assert false; return }
+            app_run_ext_cmd(mut st, mut vs, host, cmd.id, false, 1)
+            assert !st.visible && st.live.plugin_anchor == 0 && st.live.plugin_edit.seq == 0
+            app_plugin_edit_tick(mut st, mut vs, host, 100_000_000)
+            assert st.visible && st.live.plugin.view is .Form && HttpSimControl.requests().is_empty()
+            assert plugin_form_submission(st.live.plugin)[0].value == .Text("")
+        }
+    } }
+}
+
 test "compiled guest edits from search, AI Text Tools or direct shortcut on both desktop hosts" {
     provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
         let host = HostHandle { raw: 1 }
@@ -203,7 +226,7 @@ test "compiled guest edits from search, AI Text Tools or direct shortcut on both
                     st.visible = false
                     app_run_ext_hotkey(mut st, mut vs, host, FLOW_OPT, 1)
                 }
-                assert !st.visible
+                assert !st.visible && st.live.plugin_anchor == 0
                 app_plugin_edit_tick(mut st, mut vs, host, 100_000_000)
                 assert st.live.plugin_edit.stage is .Capturing && st.live.plugin_edit.seq == 41
                 assert app_plugin_edit_wake(mut st, mut vs, host, 110_000_000)

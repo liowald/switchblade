@@ -82,6 +82,17 @@ static int lin_ax_wait_until(uint64_t us) {
     return pthread_cond_clockwait(&lin_ax_cond, &lin_ax_lock, CLOCK_MONOTONIC, &until);
 }
 
+static bool lin_ax_wait_for_focus(LinAxRequest *r, uint64_t delay) {
+    uint64_t until = lin_ax_now() + delay;
+    if (r->timed_out || until >= r->deadline) return false;
+    pthread_mutex_lock(&lin_ax_lock);
+    int rc = 0;
+    while (lin_ax_slot.seq == r->seq && !rc) rc = lin_ax_wait_until(until);
+    uint64_t host = lin_ax_slot.host;
+    pthread_mutex_unlock(&lin_ax_lock);
+    return rc == ETIMEDOUT && lin_ax_budget(r) && !gui2_linux_shell_is_headless(host);
+}
+
 static void *lin_ax_worker(void *unused) {
     (void)unused;
     pthread_mutex_lock(&lin_ax_lock);
@@ -193,7 +204,7 @@ static uint64_t lin_ax_seal_locked(LinAxSlot *s) {
 
 // 0 starts a metadata-only probe on summon. UINT64_MAX seals it before the
 // panel appears. Never bind an editor by probing after presentation.
-// A command activated in the panel passes the original token before hiding.
+// A command activated in the panel passes the original token after hiding.
 // Only a sealed single-use token can start a selection read after handoff.
 uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor) {
     if (!host || gui2_linux_shell_is_headless(host)) return 0;

@@ -176,12 +176,18 @@ priv fn app_plugin_begin_edit(mut st: LauncherState, host: HostHandle, cmd: ExtC
     app_plugin_cancel_edit(mut st, host)
     app_ai_cancel_paste(mut st, host)
     st.live.translator.pending_open_seq = 0
-    // Both systems must bind the original editor before yielding focus.
-    // Never accept whichever app happens to be active after a panel closes.
     let seq = if st.platform.is_linux() && st.visible {
-        if st.live.plugin_anchor != 0 { Input.ai_selection_handoff(host, st.live.plugin_anchor) } else { 0 }
-    } else { host_ai_capture_selection(host) }
-    if st.visible { app_hide(mut st, host) }
+        // Take the sealed editor token so app_hide won't cancel it. Start the
+        // focus handoff only once the panel has released the keyboard.
+        let anchor = st.live.plugin_anchor
+        st.live.plugin_anchor = 0
+        app_hide(mut st, host)
+        if anchor != 0 { Input.ai_selection_handoff(host, anchor) } else { 0 }
+    } else {
+        let captured = host_ai_capture_selection(host)
+        if st.visible { app_hide(mut st, host) }
+        captured
+    }
     st.panel.reset_to_root_on_show = true
     st.live.plugin_edit = PluginEdit {
         stage: .Capturing, seq, uri: cmd.uri_key.clone(), origin, approval,

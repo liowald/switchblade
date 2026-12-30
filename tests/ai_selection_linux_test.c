@@ -50,19 +50,20 @@ static bool text_view(int s) { return (s >= GTK_VIEW && s <= VIEW_BAD_CARET) || 
 
 typedef struct {
     atomic_int scenario, reads, writes, ranges, delayed, applied, post_reads, in_flight, anchored, last_text;
-    atomic_int source_reads;
-    atomic_bool hold_range, revised;
+    atomic_int source_reads, scans;
+    atomic_bool hold_range, revised, focus_gap, hold_blur;
 } Fixture;
 
 static Fixture *fixture;
 static char session[512], accessibility[512];
-static const char *owner, *other_owner;
+static const char *registry, *owner, *other_owner;
 static pthread_mutex_t mut = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static unsigned wakes;
 static unsigned seen;
+static atomic_bool headless;
 
-bool gui2_linux_shell_is_headless(uint64_t h) { return h != HOST; }
+bool gui2_linux_shell_is_headless(uint64_t h) { return h != HOST || headless; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t h, uint64_t p, bool sync) {
     (void)h; (void)p; (void)sync; abort();
 }
@@ -129,6 +130,7 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         if (s == NO_CHILD_REPLY) return 1;
         if (!strcmp(path, ROOT)) {
             const char *dest = sd_bus_message_get_destination(m);
+            if (!strcmp(dest, registry)) fixture->scans++;
             if (s == AMBIGUOUS_WINDOW && !strcmp(dest, owner))
                 return sd_bus_reply_method_return(m, "a(so)", 2u, owner, WIN, owner, WIN);
             if (!strcmp(dest, app) && !strcmp(sd_bus_message_get_interface(m), "org.a11y.atspi.Accessible"))
@@ -145,9 +147,17 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
     if (!strcmp(method, "GetState")) {
         if (s == NO_STATE_REPLY) return 1;
         uint32_t state = s == GTK4_LAST_SWITCH && fixture->source_reads == 4 ? 0 : 1u << 1;
+        // On successive registry walks, return no active window, then an
+        // active window without focus, then the scenario's actual focus.
+        if (fixture->focus_gap && fixture->scans == 1) state = 0;
         if (strcmp(path, window)) {
             state = (1u << 7) | (1u << 8) | (1u << 24) | (1u << 25) | (1u << 26) | (1u << 30);
             if (s != BLUR && !(s == LOST_FOCUS && applied) && !(s == LATE_BLUR && fixture->last_text)) state |= 1u << 12;
+            if (fixture->focus_gap && fixture->scans == 2) state &= ~(1u << 12);
+            if (fixture->hold_blur && fixture->scans == 2) {
+                fixture->delayed = 1;
+                while (fixture->hold_blur) usleep(50);
+            }
             if (s == MULTILINE) state |= 1u << 17;
             if (s == GTK_NO_LINE || s == GTK_AMBIGUOUS) state &= ~(1u << 26);
             if (s == GTK_AMBIGUOUS) state &= ~(1u << 8);
@@ -297,6 +307,7 @@ static pid_t start_provider(void) {
             service(session, "org.a11y.Bus"), service(accessibility, "org.a11y.atspi.Registry"),
             service(accessibility, "org.example.Editor"), service(accessibility, "org.example.Other")
         };
+        assert(sd_bus_get_unique_name(buses[1], &registry) >= 0);
         assert(sd_bus_get_unique_name(buses[2], &owner) >= 0);
         assert(sd_bus_get_unique_name(buses[3], &other_owner) >= 0);
         assert(write(pipefd[1], "x", 1) == 1);
@@ -338,6 +349,8 @@ static void check_context(uint64_t seq, int scenario, int status) {
 }
 
 static void prepare(int scenario) {
+    fixture->scans = 0;
+    fixture->focus_gap = false;
     fixture->ranges = 0;
     fixture->source_reads = 0;
     fixture->revised = false;
@@ -408,11 +421,13 @@ static uint64_t anchor_ready(int scenario) {
     return token;
 }
 
-static void check_handoff(int initial, int focus, int status) {
+static void check_handoff_scans(int initial, int focus, int status, bool gap, int scans) {
     uint64_t token = anchor_ready(initial);
     assert(!switchblade_mac_ai_selection_handoff(HOST + 1, token));
     assert(!switchblade_mac_ai_selection_handoff(HOST, token + 1));
     int before = fixture->reads;
+    fixture->scans = 0;
+    fixture->focus_gap = gap;
     uint64_t seq = switchblade_mac_ai_selection_handoff(HOST, token);
     assert(seq && seq != token);
     assert(!switchblade_mac_ai_selection_handoff(HOST, token));
@@ -427,7 +442,9 @@ static void check_handoff(int initial, int focus, int status) {
     fixture->scenario = focus;
     fixture->anchored = 0;
     check_context(seq, focus, status);
-    assert(fixture->reads == before + (status == 2));
+    assert(fixture->scans == scans);
+    fixture->focus_gap = false;
+    assert(fixture->reads == before + (status == 2 || focus == BAD_COUNT));
     if (initial == focus && (initial == OK || initial == GTK_TEXT || initial == GTK_VIEW || initial == GTK4_VIEW)) {
         int writes = fixture->writes;
         const char *src = text_view(initial) ? VIEW_SRC : SRC, *dst = text_view(initial) ? VIEW_DST : DST;
@@ -438,6 +455,50 @@ static void check_handoff(int initial, int focus, int status) {
     } else {
         assert(switchblade_mac_ai_cancel_selection(HOST, seq));
     }
+}
+
+static void check_handoff(int initial, int focus, int status) {
+    check_handoff_scans(initial, focus, status, false, focus == BLUR ? 4 : 1);
+}
+
+static void interrupt_focus_gap(bool cancel) {
+    uint64_t token = anchor_ready(OK);
+    int reads = fixture->reads, writes = fixture->writes;
+    fixture->anchored = fixture->delayed = fixture->scans = 0;
+    fixture->focus_gap = fixture->hold_blur = true;
+    uint64_t seq = switchblade_mac_ai_selection_handoff(HOST, token);
+    for (int i = 0; !fixture->delayed && i < 500; i++) usleep(1000);
+    assert(seq && fixture->delayed);
+    if (cancel) {
+        // The next capture drains the worker. There must be no stale context.
+        assert(switchblade_mac_ai_cancel_selection(HOST, seq));
+        fixture->hold_blur = false;
+        fixture->scenario = PASSWORD;
+        check_context(switchblade_mac_ai_capture_selection(HOST), PASSWORD, 4);
+        assert(fixture->scans == 3);
+    } else {
+        headless = true;
+        fixture->hold_blur = false;
+        check_context(seq, OK, 7);
+        headless = false;
+        assert(fixture->scans == 2);
+    }
+    assert(fixture->reads == reads && fixture->writes == writes);
+}
+
+static void check_focus_gaps(void) {
+    check_handoff_scans(OK, OK, 2, true, 3);
+    check_handoff_scans(OK, SWITCH_OWNER, 9, true, 2);
+    check_handoff_scans(OK, SWITCH_WINDOW, 9, true, 2);
+    check_handoff_scans(OK, CHANGED_FIELD, 9, true, 3);
+    check_handoff_scans(OK, PARTIAL, 9, true, 3);
+    check_handoff_scans(OK, AMBIGUOUS, 7, true, 3);
+    check_handoff_scans(OK, AMBIGUOUS_WINDOW, 7, true, 2);
+    check_handoff_scans(OK, BAD_COUNT, 10, true, 3);
+    check_handoff(OK, BAD_STATE, 8);
+    check_handoff(OK, NO_STATE_REPLY, 6);
+    interrupt_focus_gap(true);
+    interrupt_focus_gap(false);
 }
 
 static void check_text_view(void) {
@@ -554,6 +615,7 @@ int main(void) {
     capture(TERMINAL, 8);
     capture(LOOP, 8);
     capture(BLUR, 7);
+    assert(fixture->scans == 1);
     capture(LONG, 11);
     capture(BAD_STATE, 8);
     capture(GTK_AMBIGUOUS, 8);
@@ -589,6 +651,7 @@ int main(void) {
     check_replace(LATE_PASSWORD, 0, 0);
     check_replace(CHANGED_FIELD, 0, 0);
     check_replace(BLUR, 0, 0);
+    assert(fixture->scans == 2);
     check_replace(PASSWORD, 0, 0);
     check_replace(MANAGER, 0, 0);
     check_replace(PARTIAL, 0, 0);
@@ -610,6 +673,8 @@ int main(void) {
     assert(fixture->writes == 10 && fixture->post_reads == 5);
     check_text_view();
     assert(fixture->writes == 13 && fixture->post_reads == 7);
+    check_focus_gaps();
+    assert(fixture->writes == 14 && fixture->post_reads == 8);
     pid_t children[] = {provider, first, second};
     for (int i = 0; i < 3; i++) {
         assert(!kill(children[i], SIGTERM));
