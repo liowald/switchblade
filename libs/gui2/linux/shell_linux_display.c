@@ -41,6 +41,7 @@ static void wl_kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl
     // libwayland delivers sf == NULL for an in-flight leave of an already-destroyed surface.
     if (!sf || sf != s->wl_surf) return;
     s->rep_active = false;
+    sb_sh_wl_clip_forget_selection(s);
     sb_sh_xkb_compose_reset(s);
     sb_sh_focus_on_leave(&s->focus, sb_sh_mono_ns(), s->daemon_mode, s->visible, s->shown_at_ns);
 }
@@ -152,6 +153,7 @@ static void wl_seat_caps(void *d, struct wl_seat *st, uint32_t caps) {
         wl_keyboard_add_listener(s->wl_kbd, &kbd_l, s);
     } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && s->wl_kbd) {
         s->rep_active = false;
+        sb_sh_wl_clip_forget_selection(s);
         if (wl_keyboard_get_version(s->wl_kbd) >= WL_KEYBOARD_RELEASE_SINCE_VERSION) wl_keyboard_release(s->wl_kbd);
         else wl_keyboard_destroy(s->wl_kbd);
         s->wl_kbd = NULL;
@@ -210,9 +212,9 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     if (strcmp(iface, wl_compositor_interface.name) == 0) s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     else if (strcmp(iface, xdg_wm_base_interface.name) == 0) { s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2); xdg_wm_base_add_listener(s->xdg_base, &xdg_base_l, s); }
 #ifdef WL_POINTER_AXIS_VALUE120_SINCE_VERSION
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 8 ? ver : 8); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); sb_sh_wl_clip_maybe_create(s); }
 #else
-    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); }
+    else if (strcmp(iface, wl_seat_interface.name) == 0) { s->wl_seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(s->wl_seat, &seat_l, s); sb_sh_wl_ime_maybe_create(s); sb_sh_wl_clip_maybe_create(s); }
 #endif
     else if (strcmp(iface, wl_output_interface.name) == 0 && !s->wl_out) { s->wl_out = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3); wl_output_add_listener(s->wl_out, &out_l, s); }
     else sb_sh_wl_bind_ext_global(s, reg, name, iface, ver);
@@ -222,6 +224,7 @@ static const struct wl_registry_listener reg_l = { .global = reg_global, .global
 
 static void wayland_destroy_window(LinuxShell *s) {
     s->rep_active = false;
+    sb_sh_wl_clip_forget_selection(s);
     sb_sh_focus_reset(&s->focus);
     sb_sh_wl_scroll_reset(&s->wl_scroll);
     if (s->gpu) gui2_linux_gpu_rebind_surface(s->gpu, NULL, s->w_pt, s->h_pt, s->scale);
@@ -311,6 +314,8 @@ static void wayland_cleanup(LinuxShell *s) {
     if (s->wl_kbd) { wl_keyboard_destroy(s->wl_kbd); s->wl_kbd = NULL; }
     if (s->wl_ptr) { wl_pointer_destroy(s->wl_ptr); s->wl_ptr = NULL; }
     sb_sh_wl_ime_destroy(s);
+    sb_sh_wl_clip_destroy(s);
+    s->wl_has_data_control = false;
     if (s->wl_seat) { wl_seat_destroy(s->wl_seat); s->wl_seat = NULL; }
     if (s->wl_out) { wl_output_destroy(s->wl_out); s->wl_out = NULL; }
     sb_sh_wl_destroy_ext_globals(s);

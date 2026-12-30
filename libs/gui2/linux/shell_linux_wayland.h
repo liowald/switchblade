@@ -7,6 +7,8 @@
 #define SB_SH_IME_WAYLAND_PROTO
 #define SB_SH_IME_WAYLAND_SHELL
 #include "shell_linux_ime.h"
+#define SB_WL_CLIP_OFFER_SHELL
+#include "wl_clip_offer.h"
 #include <math.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -42,6 +44,13 @@ static inline void sb_sh_wl_bind_ext_global(
     } else if (strcmp(iface, sb_zwp_text_input_manager_v3_interface.name) == 0 && !s->wl_ti_mgr) {
         s->wl_ti_mgr = wl_registry_bind(reg, name, &sb_zwp_text_input_manager_v3_interface, 1u);
         sb_sh_wl_ime_maybe_create(s);
+    } else if (strcmp(iface, "ext_data_control_manager_v1") == 0 ||
+               strcmp(iface, "zwlr_data_control_manager_v1") == 0) {
+        s->wl_has_data_control = true;
+        // Registry globals can arrive in either order. Prefer the existing watcher.
+        sb_sh_wl_clip_destroy(s);
+    } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+        sb_sh_wl_clip_bind_mgr(s, reg, name, ver);
     }
 }
 

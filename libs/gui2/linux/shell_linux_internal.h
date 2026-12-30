@@ -43,6 +43,7 @@ struct xkb_keymap;
 struct xkb_state;
 struct xkb_compose_state;
 struct SbHotkeyMgr;
+struct SbWlClipState;
 
 #define INBOX_CAP 256u
 
@@ -92,6 +93,8 @@ typedef struct LinuxShell {
     struct wl_compositor *wl_comp;
     struct xdg_wm_base   *xdg_base;
     struct wl_seat       *wl_seat;
+    struct SbWlClipState *wl_clip;
+    bool                  wl_has_data_control;
     struct wl_keyboard   *wl_kbd;
     struct wl_pointer    *wl_ptr;
     struct wl_output     *wl_out;
