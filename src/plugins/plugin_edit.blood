@@ -116,9 +116,21 @@ priv fn app_plugin_cancel_edit(mut st: LauncherState, host: HostHandle) needs { 
     else { host_ai_toast(host, "", 0) }
 }
 
+/// Linux has no floating AI HUD. Use a desktop banner only when an edit
+/// needs attention. Never include a command title, input or generated text.
+priv fn plugin_edit_feedback(st: LauncherState, host: HostHandle, msg: str, ttl_ms: u64) needs { Notify } {
+    if st.platform.is_linux() {
+        if st.is_live() && !st.visible && msg != "Selection updated" {
+            let _ = Notify.timer(host, "Switchblade", msg)
+        }
+    } else {
+        host_ai_toast(host, msg, ttl_ms)
+    }
+}
+
 priv fn app_plugin_edit_stop(mut st: LauncherState, host: HostHandle, msg: str) needs { Http, Store, Input, Notify } {
     app_plugin_cancel_edit(mut st, host)
-    host_ai_toast(host, msg, 2800)
+    plugin_edit_feedback(st, host, msg, 2800)
 }
 
 /// A declined replacement must not steal focus. Offer the answer on the
@@ -130,7 +142,7 @@ priv fn app_plugin_edit_review(mut st: LauncherState, host: HostHandle, msg: str
     }
     let _ = Input.ai_cancel_selection(host, st.live.plugin_edit.seq)
     st.live.plugin_edit = PluginEdit { stage: .Review, instance_id: st.live.plugin.instance_id, deadline_ns: now_ns + EDIT_REVIEW_NS }
-    host_ai_toast(host, "$msg Reopen Switchblade to review.", 4200)
+    plugin_edit_feedback(st, host, msg, 4200)
 }
 
 priv fn app_plugin_resume_edit(mut st: LauncherState, host: HostHandle, now_ns: u64) -> bool needs { Http, Store, Input, Notify } {

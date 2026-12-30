@@ -82,7 +82,10 @@ priv fn app_plugin_edit_captured(mut st: LauncherState, mut vs: LauncherViewStat
         meta.edit_input = .Some("")
         app_summon(mut st, mut vs, host, now_ns)
         app_plugin_spawn_bytes(mut st, mut vs, host, meta, bytes.view_of(), now_ns)
-        app_set_toast(mut st, "No readable selection. Enter text to review.", now_ns)
+        let message = if ctx.status is .NoGrant && st.platform.is_macos() {
+            "Enable Accessibility in System Settings to edit selections."
+        } else { "Can’t read this selection. Paste text here to review." }
+        app_set_toast(mut st, message, now_ns)
         return ()
     }
     if now_ns >= st.live.plugin_edit.deadline_ns || !plugin_edit_source_ok(ctx, seq) {
@@ -101,7 +104,7 @@ priv fn app_plugin_edit_started(mut st: LauncherState, host: HostHandle, now_ns:
     if !(st.live.plugin_edit.stage is .Generating) { return () }
     if !plugin_edit_owns(st) || st.live.plugin.inst is .None || st.live.plugin.req_map.len() != 1 ||
         app_plugin_in_flight(st) != 1 || st.live.plugin.next_timer_ms is .Some {
-        app_plugin_edit_review(mut st, host, "No edit started.", now_ns)
+        app_plugin_edit_review(mut st, host, "No edit started. Reopen Switchblade to review.", now_ns)
         return ()
     }
     st.live.plugin_edit.request_id = .Some(st.live.plugin.req_map[0].1)
@@ -128,11 +131,11 @@ priv fn app_plugin_edit_status(mut st: LauncherState, host: HostHandle, status: 
         st.live.plugin_edit.seq = 0
         app_plugin_edit_stop(mut st, host, "Selection updated")
     } else if status == 0 {
-        app_plugin_edit_review(mut st, host, "Selection unavailable.", now_ns)
+        app_plugin_edit_review(mut st, host, "Couldn’t apply. Reopen Switchblade to copy.", now_ns)
     } else if status == 5 {
-        app_plugin_edit_review(mut st, host, "Clipboard pending.", now_ns)
+        app_plugin_edit_review(mut st, host, "Reopen Switchblade to restore your clipboard.", now_ns)
     } else {
-        app_plugin_edit_review(mut st, host, "Check the text.", now_ns)
+        app_plugin_edit_review(mut st, host, "Check the editor. Reopen Switchblade to review.", now_ns)
     }
 }
 
@@ -147,7 +150,7 @@ priv fn app_plugin_edit_response(mut st: LauncherState, host: HostHandle, instan
     }
     let result = plugin_edit_result(st.live.plugin.view, st.live.plugin_edit.source)
     if !(ev.kind is .Response) || ev.status != 200 || ev.rflags != 0 || result is .None {
-        app_plugin_edit_review(mut st, host, "Review needed.", now_ns)
+        app_plugin_edit_review(mut st, host, "Review needed. Reopen Switchblade for details.", now_ns)
         return ()
     }
     let answer = result ?? return ()
@@ -191,7 +194,7 @@ priv fn app_plugin_edit_tick(mut st: LauncherState, mut vs: LauncherViewState, h
     } else if st.live.plugin_edit.stage is .Replacing {
         let status = Input.ai_replace_status(host, st.live.plugin_edit.seq)
         if status == 1 {
-            app_plugin_edit_review(mut st, host, "Check the text.", now_ns)
+            app_plugin_edit_review(mut st, host, "Check the editor. Reopen Switchblade to review.", now_ns)
         } else {
             app_plugin_edit_status(mut st, host, status, now_ns)
         }

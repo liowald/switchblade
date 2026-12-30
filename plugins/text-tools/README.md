@@ -44,19 +44,27 @@ done
 
 Remove a line to revoke a command. After updating either file, review the new build and replace its old rows. A changed build cannot inherit approval or read a selection through the picker.
 
-On macOS grant Accessibility to the installed app. A writable, focused text field or text area must expose its exact range and support the selected-text setter. On Linux the host uses AT-SPI and only writes a completely selected, plain GTK single-line field. GTK 3 entries can expose this information. GTK 4 entries that omit the required states open a manual draft because the host cannot reliably distinguish masked input. Direct edits leave the clipboard alone by default.
+On macOS, grant Accessibility to the installed app. Switchblade checks the focused field, window, selection range and text again before changing anything. Text areas, text fields, search fields and editable combo boxes can use the native selected-text setter. Some editors need a moment to report the new text. Switchblade can wait for confirmation without sending the edit a second time.
 
-### Electron editors on macOS
+On Linux, select the **entire plain field**. AT-SPI provides a whole-field operation. Switchblade uses it for compatible GTK entries and multiline text areas. For GTK 4 text areas that omit the enabled state, it checks each character for formatting and limits both input and output to 256 characters. GNOME Text Editor’s temporary spelling underlines are fine. Masked or ambiguous fields, formatted documents and partial selections cannot use this operation. If a result is available for review, reopen Switchblade within a minute and press Return to copy it. If the field cannot be read, paste into the draft yourself.
 
-Some Electron editors report a writable selection but ignore a write. For an editor where ⇧⌘V means **Paste as Text**, you can opt into one targeted paste instead of the selected-text setter. Set the host app’s `SelectionEditPasteAsTextBundleIDs` preference to an array of exact bundle identifiers. This example allows only T3 Code in a development install. Substitute the bundle ID of your launcher if it differs.
+### Optional paste on macOS
+
+Direct edits leave the clipboard alone by default. Some editors advertise a selected-text setter but silently ignore it. You can opt individual applications into a single paste of plain text. Choose the shortcut supported by the editor and specify its exact bundle identifier in **one** preference. Conflicting entries are blocked.
+
+- `SelectionEditPasteBundleIDs` sends ⌘V.
+- `SelectionEditPasteAsTextBundleIDs` sends ⇧⌘V for Electron editors where that shortcut means **Paste as Text**.
+
+The examples below use a development install. Substitute the launcher's bundle ID and choose only the apps you trust.
 
 ```sh
-defaults write com.anomaly.switchblade.dev SelectionEditPasteAsTextBundleIDs -array com.t3tools.t3code
+defaults write com.anomaly.switchblade.dev SelectionEditPasteBundleIDs -array-add com.apple.Safari
+defaults write com.anomaly.switchblade.dev SelectionEditPasteAsTextBundleIDs -array-add com.t3tools.t3code
 ```
 
 The host saves the clipboard in memory before the final selection check. It skips protected, promised or unreadable items and snapshots larger than 32 MiB. The replacement is briefly on the Mac clipboard, marked concealed and transient. Other local apps may still be able to read it. Only the host reads the saved snapshot. The plugin and model receive the selected text.
 
-After the editor confirms the replacement, the host restores all saved items unless you copied something else. If the paste is unconfirmed, reopen Switchblade after checking the editor to recover the previous clipboard. Wait if the editor is stuck. A delayed paste could otherwise insert the old clipboard. A new copy supersedes the saved snapshot. To turn the option off, run `defaults delete com.anomaly.switchblade.dev SelectionEditPasteAsTextBundleIDs` with the same launcher ID.
+After the editor confirms the replacement, the host restores all saved items unless you copied something else. If the paste is unconfirmed, reopen Switchblade after checking the editor to recover the previous clipboard. Wait if the editor is stuck. A delayed paste could otherwise insert the old clipboard. A new copy supersedes the saved snapshot. To turn off a shortcut for all apps, remove its preference with `defaults delete`, using the same launcher ID and preference name.
 
 Reopening the launcher cancels a pending request. Unchanged results require no write. If the editor declines a change, or an edit needs review, reopen Switchblade within one minute to inspect it. If the write could not be verified, check the editor before using the result. The host never retries a write.
 

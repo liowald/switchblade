@@ -88,4 +88,46 @@ static void test_ae_permission_policy(void) {
     // Media AppleScript fallbacks address targets by bundle id to match the preflight check.
     SEC_CHECK([media_music_source(@"com.spotify.client") containsString:@"tell application id \"com.spotify.client\""]);
     SEC_CHECK([media_tab_source(@"com.brave.Browser", false) containsString:@"tell application id \"com.brave.Browser\""]);
+
+    // Password-manager app ID guard covers all Deadbolt IDs and major managers without false positives.
+    NSArray<NSString *> *blocked_ids = @[
+        @"anomaly.deadbolt",
+        @"anomaly.deadbolt.helper",
+        @"ly.anoma.deadbolt",
+        @"ly.anoma.deadbolt.helper",
+        @"com.anomaly.deadbolt",
+        @"com.kitlangton.deadbolt",
+        @"com.1password",
+        @"com.1password.1password",
+        @"com.agilebits.onepassword7",
+        @"com.bitwarden.desktop",
+        @"com.apple.Passwords",
+        @"com.apple.passwords",
+        @"com.apple.keychainaccess",
+        @"org.keepassxc.keepassxc",
+        @"me.proton.pass.electron",
+        @"in.sinew.Enpass-Desktop.App",
+        @"com.dashlane.Dashlane",
+        @"com.lastpass.lastpassmacdesktop",
+        @"com.keepersecurity.passwordmanager",
+        @"com.nordpass.macos.NordPass",
+        @"com.nordsec.nordpass",
+        @"com.SiberSystems.RoboForm",
+        @"pw.buttercup.desktop",
+    ];
+    for (NSString *app_id in blocked_ids) {
+        SEC_CHECK(g2_is_password_manager_app_id(app_id));
+    }
+    SEC_CHECK(!g2_is_password_manager_app_id(nil));
+    for (NSString *app_id in @[
+        @"",
+        @"com.apple.Safari",
+        @"com.anomaly.switchblade",
+        @"com.1passwordfake",
+        @"com.bitwardenfake",
+        @"com.example.compass",
+        @"com.example.passport",
+    ]) {
+        SEC_CHECK(!g2_is_password_manager_app_id(app_id));
+    }
 }

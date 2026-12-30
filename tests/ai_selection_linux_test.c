@@ -22,6 +22,8 @@ uint64_t switchblade_mac_ai_replace_status(uint64_t, uint64_t);
 #define HOST 42u
 #define SRC "Crème 🦊"
 #define DST "Frisch 🌿"
+#define VIEW_SRC "Crème\n🦊"
+#define VIEW_DST "Frisch\n🌿"
 #define ROOT "/org/a11y/atspi/accessible/root"
 #define WIN "/org/a11y/atspi/accessible/1"
 #define FIELD "/org/a11y/atspi/accessible/2"
@@ -35,11 +37,21 @@ enum Scenario {
     WRONG_CARET, WRONG_LENGTH, WRONG_REPLY, LOST_FOCUS, RESELECTED, REVISED,
     TERMINAL, MULTILINE, LONG_BYTES, AMBIGUOUS_WINDOW, LOOP, NOT_FULL, MANAGER,
     SWITCH_OWNER, SWITCH_WINDOW, SWITCH_ROLE, LATE_APPEND, LATE_MOVE, LATE_BLUR, LATE_PASSWORD,
-    GTK_TEXT, GTK_MULTIPLE_ACTIONS, GTK_WRONG_ACTION, GTK_NO_LINE, GTK_AMBIGUOUS
+    GTK_TEXT, GTK_MULTIPLE_ACTIONS, GTK_WRONG_ACTION, GTK_NO_LINE, GTK_AMBIGUOUS,
+    NO_CHILD_REPLY, NO_STATE_REPLY,
+    GTK_VIEW, VIEW_TAG, VIEW_SHORT, VIEW_SENTINEL, VIEW_HIDDEN, VIEW_LOCKED, VIEW_UNKNOWN, VIEW_REVISED,
+    VIEW_NO_TEXT, VIEW_PARTIAL, VIEW_NO_ENABLED, VIEW_LATE_TAG, VIEW_BAD_CARET,
+    GTK4_VIEW, GTK4_ENTRY_ACTION, GTK4_INNER_TAG, GTK4_LATE_TAG, GTK4_SHORT_RUN, GTK4_LAST_BLUR,
+    GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_INSENSITIVE
 };
+
+static bool gtk4_view(int s) { return s >= GTK4_VIEW && s <= GTK4_INSENSITIVE; }
+static bool text_view(int s) { return (s >= GTK_VIEW && s <= VIEW_BAD_CARET) || gtk4_view(s); }
 
 typedef struct {
     atomic_int scenario, reads, writes, ranges, delayed, applied, post_reads, in_flight, anchored, last_text;
+    atomic_int source_reads;
+    atomic_bool hold_range, revised;
 } Fixture;
 
 static Fixture *fixture;
@@ -114,6 +126,7 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
     const char *window = s == SWITCH_WINDOW ? WINDOW2 : WIN;
     if (!strcmp(method, "GetAddress")) return sd_bus_reply_method_return(m, "s", accessibility);
     if (!strcmp(method, "GetChildren")) {
+        if (s == NO_CHILD_REPLY) return 1;
         if (!strcmp(path, ROOT)) {
             const char *dest = sd_bus_message_get_destination(m);
             if (s == AMBIGUOUS_WINDOW && !strcmp(dest, owner))
@@ -130,13 +143,18 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         return sd_bus_reply_method_return(m, "a(so)", 0u);
     }
     if (!strcmp(method, "GetState")) {
-        uint32_t state = 1u << 1;
+        if (s == NO_STATE_REPLY) return 1;
+        uint32_t state = s == GTK4_LAST_SWITCH && fixture->source_reads == 4 ? 0 : 1u << 1;
         if (strcmp(path, window)) {
             state = (1u << 7) | (1u << 8) | (1u << 24) | (1u << 25) | (1u << 26) | (1u << 30);
             if (s != BLUR && !(s == LOST_FOCUS && applied) && !(s == LATE_BLUR && fixture->last_text)) state |= 1u << 12;
             if (s == MULTILINE) state |= 1u << 17;
             if (s == GTK_NO_LINE || s == GTK_AMBIGUOUS) state &= ~(1u << 26);
             if (s == GTK_AMBIGUOUS) state &= ~(1u << 8);
+            if (text_view(s)) state = (state & ~(1u << 26)) | (1u << 17) | (1u << 11);
+            if (s == VIEW_NO_ENABLED || gtk4_view(s)) state &= ~(1u << 8);
+            if (s == GTK4_INSENSITIVE) state &= ~(1u << 24);
+            if (s == GTK4_LAST_BLUR && fixture->source_reads == 4) state &= ~(1u << 12);
             if (s == BAD_STATE) return sd_bus_reply_method_return(m, "au", 1u, state);
         }
         return sd_bus_reply_method_return(m, "au", 2u, state, s == READ_ONLY ? 1u << 11 : 0u);
@@ -145,28 +163,54 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         if (s == NO_REPLY) return 1;
         if (s == DELAY) { fixture->delayed = 1; usleep(65000); }
         if (s == LATE_PASSWORD && fixture->last_text) return sd_bus_reply_method_return(m, "u", 40u);
-        if (s >= GTK_TEXT && s <= GTK_AMBIGUOUS) return sd_bus_reply_method_return(m, "u", 61u);
+        if ((s >= GTK_TEXT && s <= GTK_AMBIGUOUS) || text_view(s)) return sd_bus_reply_method_return(m, "u", 61u);
         return sd_bus_reply_method_return(m, "u", s == PASSWORD ? 40u : s == TERMINAL ? 60u : s == SWITCH_ROLE ? 61u : 79u);
     }
     if (!strcmp(method, "GetActions")) {
-        assert(!fixture->anchored);
+        assert(!fixture->anchored && (!text_view(s) || gtk4_view(s)));
+        if (gtk4_view(s) && s != GTK4_ENTRY_ACTION)
+            return sd_bus_reply_method_return(m, "a(sss)", 2u, "text.clear", "", "", "selection.delete", "", "");
         if (s == GTK_MULTIPLE_ACTIONS)
             return sd_bus_reply_method_return(m, "a(sss)", 2u, "Activate", "", "", "selection.delete", "", "");
         return sd_bus_reply_method_return(m, "a(sss)", 1u, s == GTK_WRONG_ACTION ? "click" : "Activate", "", "");
     }
     if (!strcmp(method, "GetAttributes")) {
         assert(!fixture->anchored);
-        if (s == SECRET) return sd_bus_reply_method_return(m, "a{ss}", 1u, "input-type", "password");
+        if (s == SECRET || (s == GTK4_LAST_SECRET && fixture->source_reads == 4))
+            return sd_bus_reply_method_return(m, "a{ss}", 1u, "input-type", "password");
         return sd_bus_reply_method_return(m, "a{ss}", 0u);
+    }
+    if (!strcmp(method, "GetAttributeRun")) {
+        assert(text_view(s) && !fixture->anchored && !strcmp(sd_bus_message_get_interface(m), "org.a11y.atspi.Text"));
+        int offset, defaults;
+        assert(sd_bus_message_read(m, "ib", &offset, &defaults) > 0);
+        int len = s == VIEW_SHORT || s == GTK4_SHORT_RUN ? 3 : applied ? 8 : 7;
+        if (gtk4_view(s) && !defaults) {
+            assert(offset >= 0 && offset < len);
+            if (offset == 4 && (s == GTK4_INNER_TAG || (s == GTK4_LATE_TAG && fixture->last_text)))
+                return sd_bus_reply_method_return(m, "a{ss}ii", 1u, "invisible", "true", 4, 5);
+            return sd_bus_reply_method_return(m, "a{ss}ii", 0u, 0, 0);
+        }
+        assert(offset == 0);
+        if (defaults) {
+            if (s == VIEW_UNKNOWN) return sd_bus_reply_method_return(m, "a{ss}ii", 0u, 0, len);
+            return sd_bus_reply_method_return(m, "a{ss}ii", 2u, "editable", s == VIEW_LOCKED ? "false" : "true",
+                                              "invisible", s == VIEW_HIDDEN ? "true" : "false", 0, len);
+        }
+        if (s == VIEW_REVISED && fixture->source_reads == 3) fixture->revised = true;
+        if (s == VIEW_TAG || (s == VIEW_LATE_TAG && fixture->last_text))
+            return sd_bus_reply_method_return(m, "a{ss}ii", 1u, "weight", "700", 0, len);
+        return sd_bus_reply_method_return(m, "a{ss}ii", 0u, 0, s == VIEW_SENTINEL ? 0 : len);
     }
     if (!strcmp(method, "GetNSelections"))
         return sd_bus_reply_method_return(m, "i", s == MULTIPLE ? 2 : s == EMPTY || (applied && s != RESELECTED) ? 0 : 1);
     if (!strcmp(method, "GetSelection")) {
         int index;
         assert(sd_bus_message_read(m, "i", &index) > 0 && !index);
-        int begin = s == PARTIAL || (s == CHANGED_RANGE && fixture->ranges > 0) ||
+        int begin = s == PARTIAL || s == VIEW_PARTIAL || (s == CHANGED_RANGE && fixture->ranges > 0) ||
                     (s == LATE_MOVE && fixture->last_text) ? 2 : 0;
         fixture->ranges++;
+        while (fixture->hold_range) usleep(50);
         return sd_bus_reply_method_return(m, "ii", begin, begin + (s == LONG ? 17000 : s == LONG_BYTES ? 5000 : applied ? 8 : 7));
     }
     if (!strcmp(method, "Get")) {
@@ -177,25 +221,30 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
             return sd_bus_reply_method_return(m, "v", "s", s == MANAGER ? "KeePassXC" : "Test Editor");
         }
         if (!strcmp(property, "ToolkitName")) return sd_bus_reply_method_return(m, "v", "s", s == NON_GTK ? "custom" : "GTK");
-        if (!strcmp(property, "CaretOffset"))
-            return sd_bus_reply_method_return(m, "v", "i", s == WRONG_CARET ? 1 : s == GTK_TEXT ? 0 : 8);
+        if (!strcmp(property, "Version")) return sd_bus_reply_method_return(m, "v", "s", gtk4_view(s) ? "4.22.4" : "3.24.52");
+        if (!strcmp(property, "CaretOffset")) {
+            int caret = s == GTK_TEXT || s == VIEW_BAD_CARET ? 0 : 8;
+            return sd_bus_reply_method_return(m, "v", "i", s == WRONG_CARET ? 1 : caret);
+        }
         assert(!strcmp(property, "CharacterCount"));
         if (s == LATE_APPEND && fixture->last_text) return sd_bus_reply_method_return(m, "v", "i", 8);
         return sd_bus_reply_method_return(m, "v", "i", s == NOT_FULL ? 11 : applied && s != WRONG_LENGTH ? 8 : 7);
     }
     if (!strcmp(method, "GetInterfaces")) {
         if (s == RICH) return sd_bus_reply_method_return(m, "as", 2u, "org.a11y.atspi.EditableText", "org.a11y.atspi.Hypertext");
+        if (text_view(s) && s != VIEW_NO_TEXT)
+            return sd_bus_reply_method_return(m, "as", 2u, "org.a11y.atspi.EditableText", "org.a11y.atspi.Text");
         return sd_bus_reply_method_return(m, "as", 1u, "org.a11y.atspi.EditableText");
     }
     if (!strcmp(method, "GetText")) {
         assert(!fixture->anchored);
         int a, b;
-        assert(sd_bus_message_read(m, "ii", &a, &b) > 0 && a == (s == PARTIAL ? 2 : 0));
+        assert(sd_bus_message_read(m, "ii", &a, &b) > 0 && a == (s == PARTIAL || s == VIEW_PARTIAL ? 2 : 0));
         assert(s != SECRET && s != PASSWORD && s != MULTIPLE && s != EMPTY && s != LONG && s != TERMINAL);
         if (applied) {
-            assert(b == 8 && s != WRONG_CARET && s != WRONG_LENGTH && s != LOST_FOCUS);
+            assert(b == 8 && s != WRONG_CARET && s != WRONG_LENGTH && s != LOST_FOCUS && s != VIEW_BAD_CARET);
             fixture->post_reads++;
-            return sd_bus_reply_method_return(m, "s", s == WRONG_REPLY ? "87654321" : DST);
+            return sd_bus_reply_method_return(m, "s", s == WRONG_REPLY ? "87654321" : text_view(s) ? VIEW_DST : DST);
         }
         if (s == LONG_BYTES) {
             assert(b == 5000);
@@ -207,15 +256,17 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         }
         assert(b == a + 7);
         fixture->reads++;
+        fixture->source_reads++;
+        if (fixture->revised) return sd_bus_reply_method_return(m, "s", "Brème\n🦊");
         if (fixture->ranges >= 4) fixture->last_text = 1;
         return sd_bus_reply_method_return(m, "s", s == CHANGED || (s == REVISED && fixture->ranges >= 4) ?
-                                          "1234567" : s == BAD_COUNT ? "1" : SRC);
+                                          "1234567" : s == BAD_COUNT ? "1" : text_view(s) ? VIEW_SRC : SRC);
     }
     if (!strcmp(method, "SetTextContents")) {
         const char *text;
-        assert(!strcmp(path, FIELD) && sd_bus_message_read(m, "s", &text) > 0 && !strcmp(text, DST));
-        assert(s == OK || s == GTK_TEXT || s == UNCERTAIN || s == DENIED || s == WRONG_CARET ||
-               s == WRONG_LENGTH || s == WRONG_REPLY || s == LOST_FOCUS || s == RESELECTED);
+        assert(!strcmp(path, FIELD) && sd_bus_message_read(m, "s", &text) > 0 && !strcmp(text, text_view(s) ? VIEW_DST : DST));
+        assert(s == OK || s == GTK_TEXT || s == GTK_VIEW || s == GTK4_VIEW || s == VIEW_BAD_CARET || s == UNCERTAIN || s == DENIED ||
+               s == WRONG_CARET || s == WRONG_LENGTH || s == WRONG_REPLY || s == LOST_FOCUS || s == RESELECTED);
         fixture->writes++;
         if (s == UNCERTAIN) { fixture->in_flight = 1; return 1; }
         fixture->applied = s != DENIED;
@@ -280,14 +331,16 @@ static void check_context(uint64_t seq, int scenario, int status) {
         fprintf(stderr, "Scenario %d, expected %d, got %s\n", scenario, status, buf);
     assert(atoi((char *)buf) == status);
     char suffix[128];
-    snprintf(suffix, sizeof(suffix), "\t%zu\t%llu\n%s", status == 2 ? strlen(SRC) : 0,
-             (unsigned long long)seq, status == 2 ? SRC : "");
+    const char *expected = status != 2 ? "" : text_view(scenario) ? VIEW_SRC : SRC;
+    snprintf(suffix, sizeof(suffix), "\t%zu\t%llu\n%s", strlen(expected), (unsigned long long)seq, expected);
     assert(strstr((char *)buf, suffix));
     assert(!switchblade_mac_ax_read_context(HOST, buf, sizeof(buf)));
 }
 
 static void prepare(int scenario) {
     fixture->ranges = 0;
+    fixture->source_reads = 0;
+    fixture->revised = false;
     fixture->applied = 0;
     fixture->last_text = 0;
     fixture->in_flight = 0;
@@ -342,7 +395,8 @@ static uint64_t anchor_ready(int scenario) {
     assert(token && token != UINT64_MAX);
     for (int i = 0; i < 500 && !fixture->ranges; i++) usleep(1000);
     assert(fixture->ranges);
-    usleep(10000); // Let the mock's last reply reach the worker before the panel barrier.
+    if (fixture->hold_range) fixture->hold_range = false; // Final reply still in flight when the panel seals.
+    else usleep(10000); // Exercise an already completed probe too.
     assert(switchblade_mac_ai_selection_handoff(HOST, UINT64_MAX) == token);
     uint8_t buf[20480];
     assert(!switchblade_mac_ax_read_context(HOST, buf, sizeof(buf)));
@@ -374,15 +428,60 @@ static void check_handoff(int initial, int focus, int status) {
     fixture->anchored = 0;
     check_context(seq, focus, status);
     assert(fixture->reads == before + (status == 2));
-    if (initial == focus && (initial == OK || initial == GTK_TEXT)) {
+    if (initial == focus && (initial == OK || initial == GTK_TEXT || initial == GTK_VIEW || initial == GTK4_VIEW)) {
         int writes = fixture->writes;
-        assert(!replace(token, SRC, DST));
-        assert(replace(seq, SRC, DST) == 1);
+        const char *src = text_view(initial) ? VIEW_SRC : SRC, *dst = text_view(initial) ? VIEW_DST : DST;
+        assert(!replace(token, src, dst));
+        assert(replace(seq, src, dst) == 1);
         await_wake();
         assert(switchblade_mac_ai_replace_status(HOST, seq) == 2 && fixture->writes == writes + 1);
     } else {
         assert(switchblade_mac_ai_cancel_selection(HOST, seq));
     }
+}
+
+static void check_text_view(void) {
+    int reads = fixture->reads, writes = fixture->writes;
+    int unreadable[] = {VIEW_NO_ENABLED, VIEW_SHORT, VIEW_HIDDEN, VIEW_LOCKED, VIEW_UNKNOWN,
+                        GTK4_ENTRY_ACTION, GTK4_INNER_TAG, GTK4_SHORT_RUN, GTK4_INSENSITIVE};
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); i++) capture(unreadable[i], 8);
+    assert(fixture->reads == reads);
+    int blocked[] = {VIEW_TAG, VIEW_SENTINEL, VIEW_NO_TEXT, VIEW_PARTIAL};
+    for (size_t i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++)
+        assert(!replace(capture(blocked[i], 2), VIEW_SRC, VIEW_DST));
+    check_handoff(GTK_TEXT, GTK_VIEW, 9);
+    check_handoff(GTK_VIEW, GTK_TEXT, 9);
+    uint64_t seq = capture(VIEW_LATE_TAG, 2);
+    assert(!replace(seq, VIEW_SRC, "line\r\nbreak"));
+    assert(!replace(seq, VIEW_SRC, "object\xef\xbf\xbc"));
+    assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
+    await_wake();
+    assert(fixture->last_text && !switchblade_mac_ai_replace_status(HOST, seq) && fixture->writes == writes);
+    seq = capture(VIEW_BAD_CARET, 2);
+    assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
+    await_wake();
+    assert(switchblade_mac_ai_replace_status(HOST, seq) == 3 && fixture->writes == writes + 1);
+    assert(!replace(seq, VIEW_SRC, VIEW_DST));
+    check_handoff(GTK_VIEW, GTK_VIEW, 2);
+    assert(fixture->writes == writes + 2);
+    seq = capture(GTK4_LATE_TAG, 2);
+    char oversized[258];
+    memset(oversized, 'a', sizeof(oversized) - 1);
+    oversized[sizeof(oversized) - 1] = 0;
+    assert(!replace(seq, VIEW_SRC, oversized));
+    assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
+    await_wake();
+    assert(fixture->last_text && !switchblade_mac_ai_replace_status(HOST, seq) && fixture->writes == writes + 2);
+    int drift[] = {VIEW_REVISED, GTK4_LAST_BLUR, GTK4_LAST_SWITCH, GTK4_LAST_SECRET};
+    for (size_t i = 0; i < sizeof(drift) / sizeof(drift[0]); i++) {
+        seq = capture(drift[i], 2);
+        assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
+        await_wake();
+        assert(fixture->source_reads == 4 && !switchblade_mac_ai_replace_status(HOST, seq));
+        assert(fixture->writes == writes + 2 && !replace(seq, VIEW_SRC, VIEW_DST));
+    }
+    check_handoff(GTK4_VIEW, GTK4_VIEW, 2);
+    assert(fixture->writes == writes + 3);
 }
 
 static void check_handoff_races(void) {
@@ -396,9 +495,11 @@ static void check_handoff_races(void) {
     assert(late && fixture->delayed);
     assert(!switchblade_mac_ai_selection_handoff(HOST, UINT64_MAX));
     assert(!switchblade_mac_ai_selection_handoff(HOST, late));
+    assert(!fixture->ranges);
     prepare(OK);
     uint64_t unsealed = switchblade_mac_ai_selection_handoff(HOST, 0);
     assert(unsealed && !switchblade_mac_ai_selection_handoff(HOST, unsealed));
+    fixture->hold_range = true;
     uint64_t old = anchor_ready(OK);
     uint64_t current = anchor_ready(OK);
     assert(old != current && !switchblade_mac_ai_selection_handoff(HOST, old));
@@ -457,6 +558,8 @@ int main(void) {
     capture(BAD_STATE, 8);
     capture(GTK_AMBIGUOUS, 8);
     capture(NO_REPLY, 6);
+    capture(NO_CHILD_REPLY, 6);
+    capture(NO_STATE_REPLY, 6);
     assert(!fixture->reads);
     capture(LONG_BYTES, 11);
     capture(BAD_COUNT, 10);
@@ -505,11 +608,13 @@ int main(void) {
     check_handoff(GTK_TEXT, GTK_TEXT, 2);
     check_handoff(GTK_TEXT, OK, 9);
     assert(fixture->writes == 10 && fixture->post_reads == 5);
+    check_text_view();
+    assert(fixture->writes == 13 && fixture->post_reads == 7);
     pid_t children[] = {provider, first, second};
     for (int i = 0; i < 3; i++) {
         assert(!kill(children[i], SIGTERM));
         assert(waitpid(children[i], NULL, 0) == children[i]);
     }
     assert(!munmap(fixture, sizeof(*fixture)));
-    puts("PASS Linux AT-SPI selection and guarded full-entry replacement (private buses)");
+    puts("PASS Linux AT-SPI selection and guarded full-field replacement (private buses)");
 }

@@ -1,4 +1,4 @@
-// Optional host-side Paste as Text for editors whose selected-text setter is a no-op.
+// Optional host-side plain-string paste for editors whose selected-text setter is a no-op.
 // Prepare the clipboard snapshot BEFORE the final AX sample. No plugin ever sees it.
 #pragma once
 #include "switchblade_mac_util.h"
@@ -25,8 +25,27 @@ typedef NS_ENUM(uint8_t, AxPasteProof) {
 typedef AxPasteEnd (^AxPasteRestore)(AxPasteProof);
 typedef AxPasteRestore (^AxPasteCommit)(bool (^claim)(void), bool (^current)(void), bool (^post)(void));
 
+typedef NS_ENUM(uint8_t, AxEditMethod) {
+    AxEditSelectedText, AxEditPaste, AxEditPasteAsText, AxEditInvalid,
+};
+
+// Permissions are per exact bundle and shortcut. Never try a second method.
 static inline bool ax_paste_opted_in(id bundleIDs, NSString *bundle) {
     return bundle.length && [bundleIDs isKindOfClass:NSArray.class] && [bundleIDs containsObject:bundle];
+}
+
+static inline AxEditMethod ax_edit_method(NSDictionary *prefs, NSString *bundle) {
+    if (!bundle.length || g2_is_password_manager_app_id(bundle)) return AxEditInvalid;
+    bool paste = ax_paste_opted_in(prefs[@"SelectionEditPasteBundleIDs"], bundle);
+    bool asText = ax_paste_opted_in(prefs[@"SelectionEditPasteAsTextBundleIDs"], bundle);
+    if (paste && asText) return AxEditInvalid;
+    return paste ? AxEditPaste : asText ? AxEditPasteAsText : AxEditSelectedText;
+}
+
+static inline CGEventFlags ax_edit_flags(AxEditMethod method) {
+    if (method == AxEditPaste) return kCGEventFlagMaskCommand;
+    if (method == AxEditPasteAsText) return kCGEventFlagMaskCommand | kCGEventFlagMaskShift;
+    return 0;
 }
 
 // A best-effort copy is not good enough for unattended edits. Prebuild every

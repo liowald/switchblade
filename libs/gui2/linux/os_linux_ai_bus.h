@@ -6,6 +6,8 @@
 
 typedef struct sd_bus LinAxBus;
 typedef struct sd_bus_message LinAxMsg;
+typedef struct sd_bus_slot LinAxPending;
+typedef int (*LinAxHandler)(LinAxMsg *, void *, void *);
 static struct {
     int (*new_bus)(LinAxBus **);
     int (*address)(LinAxBus *, const char *);
@@ -14,8 +16,15 @@ static struct {
     int (*timeout)(LinAxBus *, uint64_t);
     int (*invoke)(LinAxBus *, const char *, const char *, const char *, const char *,
                   void *, LinAxMsg **, const char *, va_list);
+    int (*submit)(LinAxBus *, LinAxPending **, const char *, const char *, const char *, const char *,
+                  LinAxHandler, void *, const char *, ...);
+    int (*process)(LinAxBus *, LinAxMsg **);
+    int (*wait)(LinAxBus *, uint64_t);
+    LinAxPending *(*cancel)(LinAxPending *);
+    int (*message_errno)(LinAxMsg *);
     int (*signature)(LinAxMsg *, const char *);
     int (*enter)(LinAxMsg *, char, const char *);
+    int (*leave)(LinAxMsg *);
     int (*read)(LinAxMsg *, const char *, ...);
     LinAxMsg *(*release)(LinAxMsg *);
     LinAxBus *(*close)(LinAxBus *);
@@ -39,8 +48,14 @@ static bool lin_ax_load_bus(void) {
     AX_BIND(start, start);
     AX_BIND(timeout, set_method_call_timeout);
     AX_BIND(invoke, call_methodv);
+    AX_BIND(submit, call_method_async);
+    AX_BIND(process, process);
+    AX_BIND(wait, wait);
+    AX_BIND(cancel, slot_unref);
+    AX_BIND(message_errno, message_get_errno);
     AX_BIND(signature, message_has_signature);
     AX_BIND(enter, message_enter_container);
+    AX_BIND(leave, message_exit_container);
     AX_BIND(read, message_read);
     AX_BIND(release, message_unref);
     AX_BIND(close, close_unref);

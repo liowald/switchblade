@@ -7,33 +7,37 @@ enum {
     LIN_AX_PENDING = 1, LIN_AX_READY = 2, LIN_AX_EMPTY = 3, LIN_AX_SECURE = 4,
     LIN_AX_TIMEOUT = 6, LIN_AX_NO_FOCUS = 7, LIN_AX_UNSUPPORTED = 8,
     LIN_AX_CHANGED = 9, LIN_AX_INCOMPLETE = 10, LIN_AX_TOO_LARGE = 11,
-    LIN_AX_MAX_TEXT = 16384
+    LIN_AX_MAX_TEXT = 16384, LIN_AX_GTK4_MAX_CHARS = 256
 };
 
 typedef struct {
     char bus_id[48], owner[64], window[384], field[384], exe[128];
     uint32_t pid, role;
     int32_t start, end;
-    bool writable;
+    bool writable, multiline, gtk4_view;
     char text[LIN_AX_MAX_TEXT + 1];
 } LinAxSelection;
 
 // org.a11y.atspi.StateType bit positions and Role values.
 enum {
     LIN_AX_ACTIVE = 1, LIN_AX_DEFUNCT = 6, LIN_AX_EDITABLE = 7, LIN_AX_ENABLED = 8,
-    LIN_AX_FOCUSED = 12, LIN_AX_MULTI_LINE = 17, LIN_AX_SENSITIVE = 24,
+    LIN_AX_FOCUSABLE = 11, LIN_AX_FOCUSED = 12, LIN_AX_MULTI_LINE = 17, LIN_AX_SENSITIVE = 24,
     LIN_AX_SHOWING = 25, LIN_AX_SINGLE_LINE = 26, LIN_AX_VISIBLE = 30, LIN_AX_READ_ONLY = 43,
     LIN_AX_PASSWORD = 40, LIN_AX_TEXT_ROLE = 61, LIN_AX_ENTRY = 79
 };
 #define LIN_AX_HAS(state, bit) (((state) & (UINT64_C(1) << (bit))) != 0)
 
-static bool lin_ax_state(LinAxRequest *r, LinAxObject obj, uint64_t *out) {
-    LIN_AX_REPLY(m) = lin_ax_call(r, obj, LIN_AX_ACCESSIBLE, "GetState", "au", "");
+static bool lin_ax_unpack_state(LinAxMsg *m, uint64_t *out) {
     uint32_t lo, hi, extra;
     if (!m || lin_ax_api.enter(m, 'a', "u") <= 0 || lin_ax_api.read(m, "uu", &lo, &hi) <= 0 ||
         lin_ax_api.read(m, "u", &extra) != 0) return false;
     *out = lo | ((uint64_t)hi << 32);
     return true;
+}
+
+static bool lin_ax_state(LinAxRequest *r, LinAxObject obj, uint64_t *out) {
+    LIN_AX_REPLY(m) = lin_ax_call(r, obj, LIN_AX_ACCESSIBLE, "GetState", "au", "");
+    return lin_ax_unpack_state(m, out);
 }
 
 static bool lin_ax_role(LinAxRequest *r, LinAxObject obj, uint32_t *role) {
@@ -45,42 +49,127 @@ static bool lin_ax_window_active(uint64_t state) {
     return LIN_AX_HAS(state, LIN_AX_ACTIVE) && !LIN_AX_HAS(state, LIN_AX_DEFUNCT);
 }
 
-// No cache dump (includes unrelated labels), active-descendant assumption, or
-// permanent event subscription. Cap the work and reject ambiguity/truncation.
-static int lin_ax_locate(LinAxRequest *r, LinAxObject parent, unsigned depth,
-                         unsigned *remaining, LinAxSelection *out) {
-    if (depth > 32) return LIN_AX_UNSUPPORTED;
-    LIN_AX_REPLY(m) = lin_ax_call(r, parent, LIN_AX_ACCESSIBLE, "GetChildren", "a(so)", "");
-    if (!m || lin_ax_api.enter(m, 'a', "(so)") <= 0) return LIN_AX_UNSUPPORTED;
+// Keep independent siblings in flight together. The entire walk still runs
+// on one worker, over one private connection. Do not ask for the global cache
+// (it contains unrelated labels), subscribe to events or read any field text.
+enum { LIN_AX_MAX_NODES = 512, LIN_AX_MAX_PENDING = 16 };
+typedef struct LinAxScan LinAxScan;
+typedef struct {
+    LinAxScan *scan;
+    LinAxPending *slot;
+    unsigned depth;
+    char name[64], path[384];
+} LinAxNode;
+
+struct LinAxScan {
+    LinAxRequest *r;
+    LinAxSelection *out;
+    unsigned count, next, active;
+    int status;
+    LinAxNode nodes[LIN_AX_MAX_NODES + 1];
+};
+
+static bool lin_ax_submit(LinAxNode *n, const char *method, LinAxHandler fn) {
+    LinAxRequest *r = n->scan->r;
+    uint64_t us = lin_ax_budget(r);
+    if (!us || lin_ax_api.timeout(r->bus, us) < 0 ||
+        lin_ax_api.submit(r->bus, &n->slot, n->name, n->path, LIN_AX_ACCESSIBLE, method, fn, n, "") < 0)
+        return false;
+    n->scan->active++;
+    return true;
+}
+
+static LinAxNode *lin_ax_received(void *ctx, LinAxMsg *m) {
+    LinAxNode *n = ctx;
+    if (lin_ax_api.message_errno(m) == ETIMEDOUT) n->scan->r->timed_out = true;
+    n->slot = lin_ax_api.cancel(n->slot);
+    n->scan->active--;
+    return n;
+}
+
+static int lin_ax_children(LinAxMsg *m, void *ctx, void *error) {
+    (void)error;
+    LinAxNode *n = lin_ax_received(ctx, m);
+    LinAxScan *scan = n->scan;
+    if (lin_ax_api.signature(m, "a(so)") <= 0 || lin_ax_api.enter(m, 'a', "(so)") <= 0) goto fail;
     for (;;) {
         const char *name, *path;
         int rc = lin_ax_api.read(m, "(so)", &name, &path);
-        if (rc == 0) return 0;
-        if (rc < 0 || !*remaining || strlen(path) >= sizeof(out->field)) return LIN_AX_UNSUPPORTED;
-        --*remaining;
-        if (!*name && depth) name = parent.name;
-        if (*name != ':' || (depth && strcmp(name, parent.name))) return LIN_AX_UNSUPPORTED;
-        LinAxObject child = {name, path};
-        if (depth != 0) {
-            uint64_t state;
-            if (!lin_ax_state(r, child, &state)) return LIN_AX_UNSUPPORTED;
-            if (depth == 1) {
-                if (!lin_ax_window_active(state)) continue;
-                if (*out->window) return LIN_AX_NO_FOCUS;
-                if (!lin_ax_copy(out->window, sizeof(out->window), path) ||
-                    !lin_ax_copy(out->owner, sizeof(out->owner), name)) return LIN_AX_UNSUPPORTED;
-            } else {
-                if (LIN_AX_HAS(state, LIN_AX_DEFUNCT)) continue;
-                if (LIN_AX_HAS(state, LIN_AX_FOCUSED)) {
-                    if (*out->field) return LIN_AX_NO_FOCUS;
-                    if (!lin_ax_copy(out->field, sizeof(out->field), path)) return LIN_AX_UNSUPPORTED;
-                    continue;
-                }
-            }
-        }
-        int status = lin_ax_locate(r, child, depth + 1, remaining, out);
-        if (status) return status;
+        if (rc == 0) return 1;
+        if (rc < 0 || scan->count >= LIN_AX_MAX_NODES + 1) goto fail;
+        if (!*name && n->depth) name = n->name;
+        if (*name != ':' || (n->depth && strcmp(name, n->name))) goto fail;
+        LinAxNode *child = &scan->nodes[scan->count++];
+        child->scan = scan;
+        child->depth = n->depth + 1;
+        if (!lin_ax_copy(child->name, sizeof(child->name), name) ||
+            !lin_ax_copy(child->path, sizeof(child->path), path)) goto fail;
     }
+fail:
+    scan->status = LIN_AX_UNSUPPORTED;
+    return 1;
+}
+
+static int lin_ax_child_state(LinAxMsg *m, void *ctx, void *error) {
+    (void)error;
+    LinAxNode *n = lin_ax_received(ctx, m);
+    LinAxSelection *out = n->scan->out;
+    uint64_t state;
+    if (lin_ax_api.signature(m, "au") <= 0 || !lin_ax_unpack_state(m, &state)) goto fail;
+    if (n->depth == 2) {
+        if (!lin_ax_window_active(state)) return 1;
+        if (*out->window) goto ambiguous;
+        if (!lin_ax_copy(out->window, sizeof(out->window), n->path) ||
+            !lin_ax_copy(out->owner, sizeof(out->owner), n->name)) goto fail;
+    } else {
+        if (LIN_AX_HAS(state, LIN_AX_DEFUNCT)) return 1;
+        if (LIN_AX_HAS(state, LIN_AX_FOCUSED)) {
+            if (*out->field) goto ambiguous;
+            if (!lin_ax_copy(out->field, sizeof(out->field), n->path)) goto fail;
+            return 1;
+        }
+    }
+    if (n->depth > 32 || !lin_ax_submit(n, "GetChildren", lin_ax_children)) goto fail;
+    return 1;
+ambiguous:
+    n->scan->status = LIN_AX_NO_FOCUS;
+    return 1;
+fail:
+    n->scan->status = LIN_AX_UNSUPPORTED;
+    return 1;
+}
+
+static int lin_ax_locate(LinAxRequest *r, const char *registry, LinAxSelection *out) {
+    LinAxScan *scan = calloc(1, sizeof(*scan));
+    if (!scan) return LIN_AX_UNSUPPORTED;
+    int result = LIN_AX_UNSUPPORTED;
+    scan->r = r;
+    scan->out = out;
+    scan->count = 1;
+    LinAxNode *root = &scan->nodes[0];
+    root->scan = scan;
+    if (!lin_ax_copy(root->name, sizeof(root->name), registry) ||
+        !lin_ax_copy(root->path, sizeof(root->path), lin_ax_root)) goto done;
+    while (!scan->status && (scan->active || scan->next < scan->count)) {
+        while (scan->active < LIN_AX_MAX_PENDING && scan->next < scan->count) {
+            LinAxNode *n = &scan->nodes[scan->next++];
+            bool queued = n->depth < 2 ? lin_ax_submit(n, "GetChildren", lin_ax_children) :
+                                         lin_ax_submit(n, "GetState", lin_ax_child_state);
+            if (!queued) goto done;
+        }
+        uint64_t us = lin_ax_budget(r);
+        if (!us) goto done;
+        int rc = lin_ax_api.process(r->bus, NULL);
+        if (rc < 0 || (!rc && lin_ax_api.wait(r->bus, us) < 0)) goto done;
+    }
+    result = scan->status;
+done:
+    // All callbacks point into this scan. Cancel on every exit, including
+    // a newer summon, a malformed reply, a second focus or a timeout.
+    for (unsigned i = 0; i < scan->count; ++i)
+        if (scan->nodes[i].slot) lin_ax_api.cancel(scan->nodes[i].slot);
+    free(scan);
+    return result;
 }
 
 static bool lin_ax_sensitive_app(const char *path) {
@@ -163,9 +252,85 @@ static bool lin_ax_entry_action(LinAxRequest *r, LinAxObject field) {
            !strcasecmp(name, "Activate") && lin_ax_api.read(actions, "(sss)", &name, &description, &keys) == 0;
 }
 
-static bool lin_ax_plain_entry(LinAxRequest *r, LinAxObject field, uint64_t state, uint32_t role) {
-    if (!LIN_AX_HAS(state, LIN_AX_EDITABLE) || !LIN_AX_HAS(state, LIN_AX_SINGLE_LINE) ||
-        LIN_AX_HAS(state, LIN_AX_MULTI_LINE) || LIN_AX_HAS(state, LIN_AX_READ_ONLY) ||
+// GtkTextView can contain styled, hidden or locked spans. Require one run
+// covering exactly the entire buffer, empty without defaults and explicitly
+// visible and editable with defaults. Never treat a sentinel range as proof.
+static bool lin_ax_view_run(LinAxRequest *r, LinAxObject field, int32_t len, bool defaults) {
+    LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetAttributeRun", "a{ss}ii", "ib", 0, defaults);
+    if (!m || lin_ax_api.enter(m, 'a', "{ss}") <= 0) return false;
+    bool visible = false, editable = false;
+    for (int i = 0; i < 128; i++) {
+        const char *key, *value;
+        int rc = lin_ax_api.read(m, "{ss}", &key, &value);
+        if (rc == 0) {
+            int32_t start, end;
+            return (!defaults || (visible && editable)) && lin_ax_api.leave(m) > 0 &&
+                   lin_ax_api.read(m, "ii", &start, &end) > 0 && start == 0 && end == len;
+        }
+        if (rc < 0 || !defaults || strlen(key) > 128 || strlen(value) > 1024) return false;
+        if (!strcmp(key, "invisible")) {
+            if (visible || strcmp(value, "false")) return false;
+            visible = true;
+        }
+        if (!strcmp(key, "editable")) {
+            if (editable || strcmp(value, "true")) return false;
+            editable = true;
+        }
+    }
+    return false;
+}
+
+// GTK 4.22 omits ENABLED even on an active GtkTextView. Its single-line
+// entries can be masked and indistinguishable, so those stay unsupported.
+// Require the version and the editing actions of the multiline control.
+static bool lin_ax_gtk4_actions(LinAxRequest *r, LinAxObject field, bool *spelling) {
+    LinAxObject app = {field.name, lin_ax_root};
+    LIN_AX_REPLY(version) = lin_ax_call(r, app, LIN_AX_PROPERTIES, "Get", "v", "ss",
+                                        "org.a11y.atspi.Application", "Version");
+    const char *name, *description, *keys;
+    if (!version || lin_ax_api.read(version, "v", "s", &name) <= 0 || strncmp(name, "4.", 2)) return false;
+    LIN_AX_REPLY(actions) = lin_ax_call(r, field, "org.a11y.atspi.Action", "GetActions", "a(sss)", "");
+    if (!actions || lin_ax_api.enter(actions, 'a', "(sss)") <= 0) return false;
+    bool clear = false, selection = false;
+    for (int i = 0; i < 64; i++) {
+        int rc = lin_ax_api.read(actions, "(sss)", &name, &description, &keys);
+        if (rc == 0) return clear && selection;
+        if (rc < 0 || !strcasecmp(name, "Activate")) return false;
+        if (!strcmp(name, "text.clear")) clear = true;
+        if (!strcmp(name, "selection.delete")) selection = true;
+        if (!strcmp(name, "spelling.enabled")) *spelling = true;
+    }
+    return false;
+}
+
+// With no tags at offset i GTK 4 returns an empty map and (0,0), even
+// if i+1 has a tag. Never infer an unstyled buffer from just offset 0.
+// Only short, completely selected buffers qualify for this bounded scan.
+// It runs on the worker after an explicit edit, never on palette open.
+static bool lin_ax_gtk4_plain(LinAxRequest *r, LinAxObject field, const LinAxSelection *s, int32_t len) {
+    bool spelling = false;
+    if (len <= 0 || len > LIN_AX_GTK4_MAX_CHARS || !lin_ax_gtk4_actions(r, field, &spelling)) return false;
+    // GNOME Text Editor annotates spelling errors even in plain .txt files.
+    // Permit only its transient diagnostic, never a document formatting tag.
+    spelling = spelling && !strcmp(s->exe, "gnome-text-editor");
+    for (int32_t i = 0; i < len; ++i) {
+        LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetAttributeRun", "a{ss}ii", "ib", i, 0);
+        const char *key, *value;
+        int32_t start, end;
+        if (!m || lin_ax_api.enter(m, 'a', "{ss}") <= 0) return false;
+        int rc = lin_ax_api.read(m, "{ss}", &key, &value);
+        if (rc < 0 || (rc && (!spelling || strcmp(key, "underline") || strcmp(value, "error") ||
+                              lin_ax_api.read(m, "{ss}", &key, &value) != 0))) return false;
+        if (lin_ax_api.leave(m) <= 0 || lin_ax_api.read(m, "ii", &start, &end) <= 0) return false;
+        if (rc ? (start < 0 || start > i || end <= i || end > len) : (start || end)) return false;
+    }
+    return true;
+}
+
+static bool lin_ax_plain_editor(LinAxRequest *r, LinAxObject field, uint64_t state, uint32_t role) {
+    bool view = LIN_AX_HAS(state, LIN_AX_MULTI_LINE);
+    if (view == LIN_AX_HAS(state, LIN_AX_SINGLE_LINE) ||
+        !LIN_AX_HAS(state, LIN_AX_EDITABLE) || LIN_AX_HAS(state, LIN_AX_READ_ONLY) ||
         !LIN_AX_HAS(state, LIN_AX_VISIBLE) || !LIN_AX_HAS(state, LIN_AX_SHOWING)) return false;
     LinAxObject app = {field.name, lin_ax_root};
     LIN_AX_REPLY(toolkit) = lin_ax_call(r, app, LIN_AX_PROPERTIES, "Get", "v", "ss",
@@ -173,15 +338,18 @@ static bool lin_ax_plain_entry(LinAxRequest *r, LinAxObject field, uint64_t stat
     const char *name;
     if (!toolkit || lin_ax_api.read(toolkit, "v", "s", &name) <= 0 ||
         (strcasecmp(name, "gtk") && strcasecmp(name, "gtk4") && strcasecmp(name, "gtk+"))) return false;
-    if (role != LIN_AX_ENTRY && (role != LIN_AX_TEXT_ROLE || !lin_ax_entry_action(r, field))) return false;
+    if (view) {
+        if (role != LIN_AX_TEXT_ROLE || !LIN_AX_HAS(state, LIN_AX_FOCUSABLE)) return false;
+    } else if (role != LIN_AX_ENTRY && (role != LIN_AX_TEXT_ROLE || !lin_ax_entry_action(r, field))) return false;
     LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_ACCESSIBLE, "GetInterfaces", "as", "");
     if (!m || lin_ax_api.enter(m, 'a', "s") <= 0) return false;
-    bool editable = false;
+    bool editable = false, text = false;
     for (int i = 0; i < 64; i++) {
         int rc = lin_ax_api.read(m, "s", &name);
-        if (rc == 0) return editable;
+        if (rc == 0) return editable && (!view || text);
         if (rc < 0 || strstr(name, "Hypertext") || strstr(name, "Hyperlink") || strstr(name, "Document")) return false;
         if (!strcmp(name, "org.a11y.atspi.EditableText")) editable = true;
+        if (!strcmp(name, LIN_AX_TEXT)) text = true;
     }
     return false;
 }
@@ -205,12 +373,13 @@ static bool lin_ax_property_is(LinAxRequest *r, LinAxObject field, const char *p
 }
 
 // The FFI takes bytes. Check the outgoing replacement before it crosses D-Bus.
-static int32_t lin_ax_entry_chars(const char *text) {
+static int32_t lin_ax_text_chars(const char *text, bool multiline) {
     const unsigned char *p = (const unsigned char *)text;
     int32_t count = 0;
     while (*p) {
         unsigned char ch = *p++;
-        if (ch < 0x20 || ch == 0x7f || (ch >= 0x80 && ch < 0xc2) || ch > 0xf4) return -1;
+        if ((ch < 0x20 && !(multiline && ch == '\n')) || ch == 0x7f ||
+            (ch >= 0x80 && ch < 0xc2) || ch > 0xf4) return -1;
         unsigned n = ch < 0x80 ? 0 : ch < 0xe0 ? 1 : ch < 0xf0 ? 2 : 3;
         if ((ch == 0xe0 && *p < 0xa0) || (ch == 0xed && *p >= 0xa0) ||
             (ch == 0xf0 && *p < 0x90) || (ch == 0xf4 && *p >= 0x90)) return -1;
@@ -223,9 +392,23 @@ static int32_t lin_ax_entry_chars(const char *text) {
 }
 
 static bool lin_ax_same_target(const LinAxSelection *a, const LinAxSelection *b) {
-    return a->pid == b->pid && a->role == b->role && a->start == b->start && a->end == b->end &&
+    return a->pid == b->pid && a->role == b->role && a->multiline == b->multiline && a->gtk4_view == b->gtk4_view &&
+           a->start == b->start && a->end == b->end &&
            !strcmp(a->bus_id, b->bus_id) && !strcmp(a->owner, b->owner) && !strcmp(a->exe, b->exe) &&
            !strcmp(a->window, b->window) && !strcmp(a->field, b->field);
+}
+
+// An attribute scan or a text read can outlive a focus change. Recheck
+// the window, field and protections even if the object path still exists.
+static bool lin_ax_state_matches(LinAxRequest *r, const LinAxSelection *s, uint64_t expected) {
+    LinAxObject field = {s->owner, s->field};
+    uint64_t state;
+    uint32_t role;
+    bool plain = true;
+    return lin_ax_state(r, (LinAxObject){s->owner, s->window}, &state) && lin_ax_window_active(state) &&
+           lin_ax_state(r, field, &state) && state == expected &&
+           lin_ax_role(r, field, &role) && role == s->role &&
+           lin_ax_attributes_safe(r, field, &plain) && plain;
 }
 
 enum { LIN_AX_CAPTURE = 1, LIN_AX_REPLACE, LIN_AX_ANCHOR, LIN_AX_HANDOFF };
@@ -234,8 +417,7 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
     if ((task == LIN_AX_HANDOFF || task == LIN_AX_REPLACE) && !before) return LIN_AX_CHANGED;
     char registry[64];
     if (!lin_ax_owner(r, "org.a11y.atspi.Registry", registry, sizeof(registry))) return LIN_AX_UNSUPPORTED;
-    unsigned remaining = 512;
-    int status = lin_ax_locate(r, (LinAxObject){registry, lin_ax_root}, 0, &remaining, s);
+    int status = lin_ax_locate(r, registry, s);
     if (status) return status;
     if (!*s->field) return LIN_AX_NO_FOCUS;
     if (before && (strcmp(before->owner, s->owner) || strcmp(before->window, s->window) ||
@@ -246,10 +428,14 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
     if (!lin_ax_state(r, window, &win_state) || !lin_ax_window_active(win_state) ||
         !lin_ax_state(r, field, &state) || !LIN_AX_HAS(state, LIN_AX_FOCUSED)) return LIN_AX_NO_FOCUS;
     // AT-SPI SENSITIVE means the widget can receive user input.
-    if (!LIN_AX_HAS(state, LIN_AX_ENABLED) || !LIN_AX_HAS(state, LIN_AX_SENSITIVE) ||
-        LIN_AX_HAS(state, LIN_AX_DEFUNCT) || !lin_ax_role(r, field, &s->role)) return LIN_AX_UNSUPPORTED;
+    if (!LIN_AX_HAS(state, LIN_AX_SENSITIVE) || LIN_AX_HAS(state, LIN_AX_DEFUNCT) ||
+        !lin_ax_role(r, field, &s->role)) return LIN_AX_UNSUPPORTED;
     if (s->role == LIN_AX_PASSWORD) return LIN_AX_SECURE;
     if (s->role != LIN_AX_TEXT_ROLE && s->role != LIN_AX_ENTRY) return LIN_AX_UNSUPPORTED;
+    s->multiline = LIN_AX_HAS(state, LIN_AX_MULTI_LINE);
+    s->gtk4_view = !LIN_AX_HAS(state, LIN_AX_ENABLED);
+    if (s->gtk4_view && (!s->multiline || s->role != LIN_AX_TEXT_ROLE ||
+        !LIN_AX_HAS(state, LIN_AX_EDITABLE) || !LIN_AX_HAS(state, LIN_AX_FOCUSABLE))) return LIN_AX_UNSUPPORTED;
     // A pre-summon probe may only retain identifiers and offsets. Never ask
     // for field attributes or text before the explicit command.
     if (task == LIN_AX_ANCHOR) return lin_ax_range(r, field, &s->start, &s->end);
@@ -258,8 +444,21 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
     status = lin_ax_range(r, field, &s->start, &s->end);
     if (status != LIN_AX_READY) return status;
     if (before && !lin_ax_same_target(before, s)) return LIN_AX_CHANGED;
-    s->writable = plain && s->start == 0 && lin_ax_plain_entry(r, field, state, s->role) &&
+    s->writable = plain && s->start == 0 && lin_ax_plain_editor(r, field, state, s->role) &&
                   lin_ax_property_is(r, field, "CharacterCount", s->end);
+    if (s->gtk4_view) {
+        if (!s->writable || !lin_ax_view_run(r, field, s->end, true) ||
+            !lin_ax_gtk4_plain(r, field, s, s->end)) return LIN_AX_UNSUPPORTED;
+        // A slow provider could have reported a new selection during the scan.
+        int32_t start, end;
+        if (!lin_ax_state_matches(r, s, state) ||
+            lin_ax_range(r, field, &start, &end) != LIN_AX_READY || start || end != s->end ||
+            !lin_ax_property_is(r, field, "CharacterCount", end)) return LIN_AX_CHANGED;
+    } else if (s->writable && s->multiline) {
+        // An unresolved or hidden run must not be read even for a draft.
+        if (!lin_ax_view_run(r, field, s->end, true)) return LIN_AX_UNSUPPORTED;
+        s->writable = lin_ax_view_run(r, field, s->end, false);
+    }
     if (task == LIN_AX_REPLACE && !s->writable) return LIN_AX_CHANGED;
 
     LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetText", "s", "ii", s->start, s->end);
@@ -279,7 +478,7 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
         !lin_ax_state(r, field, &after) || after != state || !lin_ax_role(r, field, &role) || role != s->role ||
         !lin_ax_attributes_safe(r, field, &plain) ||
         lin_ax_range(r, field, &a, &b) != LIN_AX_READY || a != s->start || b != s->end) return LIN_AX_CHANGED;
-    s->writable = s->writable && plain && lin_ax_entry_chars(text) == s->end &&
+    s->writable = s->writable && plain && lin_ax_text_chars(text, s->multiline) == s->end &&
                   lin_ax_property_is(r, field, "CharacterCount", s->end);
     memcpy(s->text, text, len + 1);
     return LIN_AX_READY;
@@ -292,16 +491,22 @@ static bool lin_ax_text_matches(LinAxRequest *r, LinAxObject field, int32_t end,
 }
 
 // Calls on this bus still address the same unique owner and both object paths.
-static bool lin_ax_entry_focused(LinAxRequest *r, const LinAxSelection *s) {
+static bool lin_ax_editor_focused(LinAxRequest *r, const LinAxSelection *s, int32_t len, uint64_t *expected) {
     LinAxObject window = {s->owner, s->window}, field = {s->owner, s->field};
     uint64_t state;
     uint32_t role;
     bool plain = true;
-    return lin_ax_state(r, window, &state) && lin_ax_window_active(state) &&
-           lin_ax_state(r, field, &state) && LIN_AX_HAS(state, LIN_AX_FOCUSED) &&
-           !LIN_AX_HAS(state, LIN_AX_DEFUNCT) && LIN_AX_HAS(state, LIN_AX_ENABLED) &&
+    if (!lin_ax_state(r, window, &state) || !lin_ax_window_active(state) ||
+        !lin_ax_state(r, field, &state)) return false;
+    *expected = state;
+    return LIN_AX_HAS(state, LIN_AX_FOCUSED) &&
+           !LIN_AX_HAS(state, LIN_AX_DEFUNCT) && LIN_AX_HAS(state, LIN_AX_ENABLED) != s->gtk4_view &&
            LIN_AX_HAS(state, LIN_AX_SENSITIVE) && lin_ax_role(r, field, &role) && role == s->role &&
-           lin_ax_attributes_safe(r, field, &plain) && plain && lin_ax_plain_entry(r, field, state, role);
+           LIN_AX_HAS(state, LIN_AX_MULTI_LINE) == s->multiline &&
+           lin_ax_attributes_safe(r, field, &plain) && plain && lin_ax_plain_editor(r, field, state, role) &&
+           (!s->multiline || (lin_ax_view_run(r, field, len, true) &&
+             (s->gtk4_view ? (lin_ax_gtk4_plain(r, field, s, len) && lin_ax_state_matches(r, s, state)) :
+                             lin_ax_view_run(r, field, len, false))));
 }
 
 // GetText(0, oldEnd) alone will also match a prefix after an append. Recheck
@@ -310,26 +515,32 @@ static bool lin_ax_entry_focused(LinAxRequest *r, const LinAxSelection *s) {
 static bool lin_ax_still_whole(LinAxRequest *r, const LinAxSelection *s) {
     LinAxObject field = {s->owner, s->field};
     int32_t start, end;
+    uint64_t state;
     return s->writable && !s->start && lin_ax_text_matches(r, field, s->end, s->text) &&
-           lin_ax_entry_focused(r, s) && lin_ax_range(r, field, &start, &end) == LIN_AX_READY &&
-           !start && end == s->end && lin_ax_property_is(r, field, "CharacterCount", end);
+           lin_ax_editor_focused(r, s, s->end, &state) &&
+           lin_ax_text_matches(r, field, s->end, s->text) &&
+           lin_ax_range(r, field, &start, &end) == LIN_AX_READY &&
+           !start && end == s->end && lin_ax_property_is(r, field, "CharacterCount", end) &&
+           lin_ax_state_matches(r, s, state);
 }
 
 // A successful SetTextContents can still truncate or ignore the value. Only
-// inspect the exact inserted span when the same entry, new length and caret
+// inspect the exact inserted span when the same editor, new length and caret
 // (or new whole-field selection) agree. Any ambiguity is terminal.
 static bool lin_ax_readback(LinAxRequest *r, const LinAxSelection *s, const char *dst) {
     LinAxObject field = {s->owner, s->field};
-    int32_t len = lin_ax_entry_chars(dst);
-    if (len <= 0 || !lin_ax_entry_focused(r, s) || !lin_ax_property_is(r, field, "CharacterCount", len)) return false;
+    int32_t len = lin_ax_text_chars(dst, s->multiline);
+    uint64_t state;
+    if (len <= 0 || !lin_ax_editor_focused(r, s, len, &state) ||
+        !lin_ax_property_is(r, field, "CharacterCount", len)) return false;
     int32_t start, end;
     int status = lin_ax_range(r, field, &start, &end);
     if (status == LIN_AX_EMPTY) {
         // GtkEntry exposed as TEXT resets the insertion point to zero on
-        // SetTextContents. ENTRY providers report the end of the inserted text.
-        int32_t caret = s->role == LIN_AX_TEXT_ROLE ? 0 : len;
+        // SetTextContents. GtkTextView and ENTRY report the end instead.
+        int32_t caret = s->role == LIN_AX_TEXT_ROLE && !s->multiline ? 0 : len;
         if (!lin_ax_property_is(r, field, "CaretOffset", caret)) return false;
     } else if (status != LIN_AX_READY || start || end != len) return false;
     return lin_ax_text_matches(r, field, len, dst) &&
-           lin_ax_property_is(r, field, "CharacterCount", len);
+           lin_ax_property_is(r, field, "CharacterCount", len) && lin_ax_state_matches(r, s, state);
 }

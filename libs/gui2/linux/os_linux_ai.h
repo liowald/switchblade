@@ -7,7 +7,7 @@
 enum { LIN_AX_REFUSED = 0, LIN_AX_QUEUED = 1, LIN_AX_DONE = 2, LIN_AX_UNCERTAIN = 3 };
 
 typedef struct {
-    uint64_t host, seq, expires, not_before;
+    uint64_t host, seq, expires, not_before, progress;
     int task, status, replacement;
     bool delivered, dispatched, finished, anchor, sealed;
     LinAxSelection selection;
@@ -23,6 +23,7 @@ static LinAxSlot lin_ax_slot;
 static bool lin_ax_current(uint64_t seq) {
     pthread_mutex_lock(&lin_ax_lock);
     bool current = seq == lin_ax_slot.seq;
+    if (current && lin_ax_slot.anchor) lin_ax_slot.progress = lin_ax_now();
     pthread_mutex_unlock(&lin_ax_lock);
     return current;
 }
@@ -46,7 +47,7 @@ static int lin_ax_replace(LinAxRequest *r, LinAxSlot *job) {
         !lin_ax_still_whole(r, &job->selection) || !lin_ax_dispatch(r)) return LIN_AX_REFUSED;
 
     // AT-SPI has no replace-range primitive. Only a fully selected, verified
-    // plain GTK entry can be changed in a single operation. Never delete+insert.
+    // plain GTK field can be changed in a single operation. Never delete+insert.
     LIN_AX_REPLY(reply) = lin_ax_call(r, field, "org.a11y.atspi.EditableText",
                                       "SetTextContents", "b", "s", job->dst);
     int ok = 0;
@@ -76,9 +77,9 @@ static void lin_ax_run(LinAxSlot *job) {
     if (request.bus) lin_ax_api.close(request.bus);
 }
 
-static void lin_ax_wait_until(uint64_t us) {
+static int lin_ax_wait_until(uint64_t us) {
     struct timespec until = {.tv_sec = (time_t)(us / 1000000), .tv_nsec = (long)(us % 1000000) * 1000};
-    pthread_cond_clockwait(&lin_ax_cond, &lin_ax_lock, CLOCK_MONOTONIC, &until);
+    return pthread_cond_clockwait(&lin_ax_cond, &lin_ax_lock, CLOCK_MONOTONIC, &until);
 }
 
 static void *lin_ax_worker(void *unused) {
@@ -113,6 +114,7 @@ static void *lin_ax_worker(void *unused) {
             else job.expires = 0;
             lin_ax_slot = job;
             if (!job.anchor) wake = job.host;
+            else pthread_cond_broadcast(&lin_ax_cond);
         }
         explicit_bzero(&job, sizeof(job));
         pthread_mutex_unlock(&lin_ax_lock);
@@ -135,13 +137,13 @@ static bool lin_ax_queue_locked(int task) {
         pthread_detach(worker);
         lin_ax_running = true;
     }
-    pthread_cond_signal(&lin_ax_cond);
+    pthread_cond_broadcast(&lin_ax_cond);
     return true;
 }
 
 static void lin_ax_discard_locked(void) {
     explicit_bzero(&lin_ax_slot, sizeof(lin_ax_slot));
-    pthread_cond_signal(&lin_ax_cond);
+    pthread_cond_broadcast(&lin_ax_cond);
 }
 
 static uint64_t lin_ax_begin_locked(uint64_t host, int task) {
@@ -168,8 +170,29 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
     return seq;
 }
 
-// 0 starts a metadata-only probe on summon. UINT64_MAX seals it immediately
-// before panel presentation, rejecting late workers without blocking a frame.
+// Give a pending metadata probe 6 ms. Deep GTK trees can take longer, but
+// only while the worker is actively advancing, never an entire bus timeout.
+// The wait releases the lock. Never seal or discard a newer generation.
+static uint64_t lin_ax_seal_locked(LinAxSlot *s) {
+    uint64_t seq = s->seq, start = lin_ax_now();
+    while (s->seq == seq && s->status == LIN_AX_PENDING) {
+        uint64_t deadline = (s->progress > start ? s->progress : start) + 6000;
+        if (deadline > start + 48000) deadline = start + 48000;
+        if (lin_ax_now() >= deadline) break;
+        int rc = lin_ax_wait_until(deadline);
+        if (rc && rc != ETIMEDOUT) break;
+    }
+    if (s->seq != seq) return 0;
+    if (s->status != LIN_AX_READY || lin_ax_now() >= s->expires) {
+        lin_ax_discard_locked();
+        return 0;
+    }
+    s->sealed = true;
+    return seq;
+}
+
+// 0 starts a metadata-only probe on summon. UINT64_MAX seals it before the
+// panel appears. Never bind an editor by probing after presentation.
 // A command activated in the panel passes the original token before hiding.
 // Only a sealed single-use token can start a selection read after handoff.
 uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor) {
@@ -181,12 +204,7 @@ uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor) {
         seq = lin_ax_begin_locked(host, LIN_AX_ANCHOR);
     } else if (s->host == host && s->anchor) {
         if (anchor == UINT64_MAX) {
-            if (s->status == LIN_AX_READY && lin_ax_now() < s->expires) {
-                s->sealed = true;
-                seq = s->seq;
-            } else {
-                lin_ax_discard_locked();
-            }
+            seq = lin_ax_seal_locked(s);
         } else if (s->seq == anchor) {
             if (s->sealed && lin_ax_now() < s->expires) seq = lin_ax_begin_locked(host, LIN_AX_HANDOFF);
             else lin_ax_discard_locked();
@@ -228,7 +246,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
             if (!s->writable) {
                 explicit_bzero(&slot->selection, sizeof(slot->selection));
                 slot->expires = 0;
-                pthread_cond_signal(&lin_ax_cond);
+                pthread_cond_broadcast(&lin_ax_cond);
             }
         }
     }
@@ -249,7 +267,8 @@ uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const
         strlen(slot->selection.text) == src_len && !memcmp(slot->selection.text, src, src_len)) {
         memcpy(slot->dst, dst, dst_len);
         slot->dst[dst_len] = 0;
-        if (lin_ax_entry_chars(slot->dst) > 0) {
+        int32_t chars = lin_ax_text_chars(slot->dst, slot->selection.multiline);
+        if (chars > 0 && (!slot->selection.gtk4_view || chars <= LIN_AX_GTK4_MAX_CHARS)) {
             slot->replacement = LIN_AX_QUEUED;
             if (lin_ax_queue_locked(LIN_AX_REPLACE)) result = LIN_AX_QUEUED;
         } else {

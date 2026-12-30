@@ -188,7 +188,8 @@ static void editor_case(NSPasteboard *pb, NSString *scenario, AxReplaceResult ex
         assert([node isEqual:pin.editor]);
         NSString *name = (__bridge NSString *)attr;
         if ([name isEqual:@"AXRole"]) *value = @"AXTextArea";
-        else if ([name isEqual:@"AXSubrole"]) return kAXErrorAttributeUnsupported;
+        else if ([name isEqual:@"AXSubrole"] || [name isEqual:@"AXSelectedTextRanges"]) return kAXErrorAttributeUnsupported;
+        else if ([name isEqual:@"AXEnabled"]) *value = @YES;
         else if ([name isEqual:@"AXWindow"]) *value = pin.window;
         else if ([name isEqual:@"AXFocused"]) *value = @(focused);
         else if ([name isEqual:@"AXSelectedTextRange"]) {
@@ -240,14 +241,130 @@ static void editor_case(NSPasteboard *pb, NSString *scenario, AxReplaceResult ex
     assert(([doc isEqual:[NSString stringWithFormat:@"pre %@ post", expected == AxReplaceVerified ? answer : original]]));
 }
 
+// The editor and its Accessibility setters are real. Supply only the window
+// and focus metadata that a detached NSTextView cannot expose on its own.
+static void native_editor(bool rich) {
+    NSTextView *view = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 480, 180)];
+    view.richText = rich;
+    NSString *prefix = @"Keep 🥝. ", *suffix = @" End.";
+    view.string = [NSString stringWithFormat:@"%@%@%@", prefix, original, suffix];
+    view.selectedRange = NSMakeRange(prefix.length, original.length);
+    id<NSAccessibility> ax = (id<NSAccessibility>)view;
+    AxRead read = ^AXError(id node, CFStringRef attr, id param, id *out) {
+        assert(node == view && !CFEqual(attr, kAXValueAttribute));
+        if (CFEqual(attr, kAXRoleAttribute)) *out = ax.accessibilityRole;
+        else if (CFEqual(attr, kAXWindowAttribute)) *out = @"fixture";
+        else if (CFEqual(attr, kAXFocusedAttribute)) *out = @YES;
+        // NSTextView does not publish AXEnabled. Its accessibilityEnabled
+        // scalar defaults to false even for a writable view.
+        else if (CFEqual(attr, kAXEnabledAttribute)) return kAXErrorAttributeUnsupported;
+        else if (CFEqual(attr, kAXSelectedTextAttribute)) *out = ax.accessibilitySelectedText;
+        else if (CFEqual(attr, kAXSelectedTextRangeAttribute)) {
+            NSRange r = ax.accessibilitySelectedTextRange;
+            *out = position(r.location, r.length);
+        } else if (CFEqual(attr, kAXStringForRangeParameterizedAttribute)) {
+            assert(ax_equal(param, position(prefix.length, answer.length)));
+            *out = [ax accessibilityStringForRange:NSMakeRange(prefix.length, answer.length)];
+        } else return kAXErrorAttributeUnsupported;
+        return kAXErrorSuccess;
+    };
+    SBAXSelection *(^capture)(void) = ^SBAXSelection *{
+        SBAXSelection *s = [SBAXSelection new];
+        s.field = true;
+        s.window = @"fixture";
+        s.editor = view;
+        assert(ax_read_node_selection(read, nil, s, 1024) == AxReady);
+        return s;
+    };
+    SBAXSelection *pin = capture();
+    assert([pin.bytes isEqual:[original dataUsingEncoding:NSUTF8StringEncoding]]);
+    __block int writes = 0;
+    AxReplaceResult result = ax_replace_once(pin, answer, read, ^bool{ return !view.window; }, ^bool(id editor) {
+        return [editor isAccessibilitySelectorAllowed:@selector(setAccessibilitySelectedText:)];
+    }, capture, ^bool{ return true; }, ^AXError(id node, CFStringRef attr, NSString *value) {
+        assert(node == view && CFEqual(attr, kAXSelectedTextAttribute) && ++writes == 1);
+        [ax setAccessibilitySelectedText:value];
+        return kAXErrorSuccess;
+    }, nil);
+    assert(result == AxReplaceVerified && writes == 1 && !view.window);
+    assert(([view.string isEqual:[NSString stringWithFormat:@"%@%@%@", prefix, answer, suffix]]));
+}
+
+static void range_read_drift(void) {
+    SBAXSelection *pin = [SBAXSelection new];
+    pin.field = true;
+    pin.window = @"window";
+    pin.editor = @"control";
+    pin.range = CFRangeMake(2, 3);
+    pin.bytes = [@"teh" dataUsingEncoding:NSUTF8StringEncoding];
+    for (NSString *move in @[@"none", @"range", @"focus", @"secure"]) {
+        NSMutableDictionary *attrs = [@{@"AXRole":@"AXTextArea", @"AXFocused":@YES,
+                                       @"AXWindow":pin.window, @"AXSelectedTextRange":position(2, 3)} mutableCopy];
+        __block int reads = 0;
+        AxRead read = ^AXError(id node, CFStringRef attr, id param, id *out) {
+            assert(node == pin.editor && !CFEqual(attr, kAXValueAttribute));
+            if (param) {
+                assert(CFEqual(attr, kAXStringForRangeParameterizedAttribute) && ax_equal(param, position(2, 3)));
+                if ([move isEqual:@"range"]) attrs[@"AXSelectedTextRange"] = position(7, 3);
+                if ([move isEqual:@"focus"]) attrs[@"AXFocused"] = @NO;
+                if ([move isEqual:@"secure"]) attrs[@"AXSubrole"] = @"AXSecureTextField";
+                ++reads;
+                *out = @"teh";
+            } else *out = attrs[(__bridge NSString *)attr];
+            return *out ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
+        };
+        assert(ax_replace_still_selected(read, pin) == [move isEqual:@"none"]);
+        assert(reads == 1);
+    }
+}
+
+static void route_checks(void) {
+    NSString *browser = @"org.example.Browser", *editor = @"org.example.Editor";
+    NSDictionary *prefs = @{@"SelectionEditPasteBundleIDs": @[browser],
+                            @"SelectionEditPasteAsTextBundleIDs": @[editor]};
+    assert(ax_edit_method(nil, browser) == AxEditSelectedText);
+    assert(ax_edit_method(prefs, @"org.example.Browser.other") == AxEditSelectedText);
+    assert(ax_edit_method(prefs, browser) == AxEditPaste);
+    assert(ax_edit_method(prefs, editor) == AxEditPasteAsText);
+    assert(ax_edit_flags(AxEditPaste) == kCGEventFlagMaskCommand);
+    assert(ax_edit_flags(AxEditPasteAsText) == (kCGEventFlagMaskCommand | kCGEventFlagMaskShift));
+    assert(!ax_edit_flags(AxEditSelectedText) && !ax_edit_flags(AxEditInvalid));
+    NSMutableDictionary *conflict = prefs.mutableCopy;
+    conflict[@"SelectionEditPasteBundleIDs"] = @[editor, @"com.apple.passwords"];
+    assert(ax_edit_method(conflict, editor) == AxEditInvalid);
+    assert(ax_edit_method(conflict, @"com.apple.passwords") == AxEditInvalid);
+    assert(ax_edit_method(conflict, nil) == AxEditInvalid);
+    __block AXError status = kAXErrorAttributeUnsupported;
+    __block bool writable = true;
+    AxIsSettable caps = ^AXError(id node, CFStringRef attr, bool *yes) {
+        assert([node isEqual:browser]);
+        if (CFEqual(attr, kAXSelectedTextAttribute)) { *yes = false; return status; }
+        assert(CFEqual(attr, kAXValueAttribute));
+        *yes = writable;
+        return kAXErrorSuccess;
+    };
+    assert(!ax_replace_writable(caps, browser, false));
+    assert(ax_replace_writable(caps, browser, true));
+    status = kAXErrorCannotComplete;
+    assert(!ax_replace_writable(caps, browser, true));
+    status = kAXErrorSuccess;
+    writable = false;
+    assert(!ax_replace_writable(caps, browser, true));
+}
+
 int main(void) {
     @autoreleasepool {
+        [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        native_editor(false);
+        native_editor(true);
         NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
         NSString *bundle = @"org.example.Editor";
         assert(ax_paste_opted_in(@[bundle], bundle));
         assert(!ax_paste_opted_in(nil, bundle) && !ax_paste_opted_in(bundle, bundle));
         assert(!ax_paste_opted_in(@[bundle], @"org.example.Editor.other"));
         assert(!ax_paste_opted_in(@[@"*"], bundle));
+        range_read_drift();
+        route_checks();
         snapshot_cases(pb);
         rejected_restore(pb, false);
         rejected_restore(pb, true);

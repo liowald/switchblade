@@ -477,7 +477,9 @@ static void grid_range_selection_checks(void) {
 static void replacement_case(NSString *scenario, AxReplaceResult expected, unsigned expectedWrites) {
     NSString *answer = @"the 🦊";
     id range = range_at(4, 3);
-    NSDictionary *field = @{@"AXRole": @"AXTextArea", @"AXWindow": @"w", @"AXFocused": @YES,
+    NSString *role = [scenario isEqual:@"combo"] ? @"AXComboBox" :
+                     [scenario isEqual:@"search"] ? @"AXSearchField" : @"AXTextArea";
+    NSDictionary *field = @{@"AXRole": role, @"AXWindow": @"w", @"AXFocused": @YES,
                             @"AXSelectedTextRange": range, @"AXSelectedText": @"teh"};
     NSMutableDictionary *tree = [@{
         @"app": @{@"AXFocusedWindow": @"w", @"AXFocusedUIElement": @"editor"},
@@ -490,7 +492,7 @@ static void replacement_case(NSString *scenario, AxReplaceResult expected, unsig
     pin.rangeMismatch = false;
     assert(!ax_replace_source(pin, (const uint8_t *)"the", 3));
     assert(!ax_replace_source(pin, (const uint8_t *)"te", 2));
-    __block unsigned writes = 0, readbacks = 0;
+    __block unsigned writes = 0, readbacks = 0, waits = 0;
     __block bool valid = true;
     __block AxReplaceTicket ticket = {0};
     assert(ax_replace_reserve(&ticket, 42, 8));
@@ -511,9 +513,18 @@ static void replacement_case(NSString *scenario, AxReplaceResult expected, unsig
             return kAXErrorSuccess;
         }
         assert(!param && ![key isEqual:@"AXValue"]);
-        if ([key isEqual:@"AXSelectedTextRange"]) {
+        if (!writes && [key isEqual:@"AXSelectedTextRange"]) {
+            *value = range;
+        } else if (writes && [key isEqual:@"AXSelectedTextRanges"] && [scenario isEqual:@"plural"]) {
             assert(writes == 1);
-            *value = [scenario isEqual:@"moved-after"] ? range_at(0, 0) : range_at(4 + answer.length, 0);
+            *value = @[range_at(4 + answer.length, 0)];
+        } else if ([key isEqual:@"AXSelectedTextRange"]) {
+            assert(writes == 1);
+            if ([scenario isEqual:@"plural"]) return kAXErrorAttributeUnsupported;
+            if (([scenario isEqual:@"delayed"] || [scenario isEqual:@"lost"]) && waits < 2) *value = range;
+            else *value = [scenario isEqual:@"moved-after"] ? range_at(0, 0) : range_at(4 + answer.length, 0);
+        } else if ([key isEqual:@"AXEnabled"] && [scenario isEqual:@"disabled"]) {
+            *value = @NO;
         } else if ([key isEqual:@"AXSubrole"] && [scenario isEqual:@"secure"]) {
             *value = @"AXSecureTextField";
         } else if ([key isEqual:@"AXFocused"] && [scenario isEqual:@"blur"]) {
@@ -551,9 +562,16 @@ static void replacement_case(NSString *scenario, AxReplaceResult expected, unsig
         if ([scenario isEqual:@"timeout"]) return kAXErrorCannotComplete;
         if ([scenario isEqual:@"revoked-after"]) valid = false;
         return kAXErrorSuccess;
+    }, ^bool(unsigned ms) {
+        assert(writes == 1 && ms > 0);
+        waits++;
+        if ([scenario isEqual:@"lost"]) valid = false;
+        return [scenario isEqual:@"delayed"] || [scenario isEqual:@"lost"];
     });
     assert(writes == expectedWrites && result == expected);
-    assert(readbacks == ([scenario isEqual:@"success"] || [scenario isEqual:@"ignored"]));
+    if ([scenario isEqual:@"delayed"]) assert(waits == 2);
+    if ([scenario isEqual:@"lost"]) assert(waits == 1);
+    assert(readbacks == (expected == AxReplaceVerified || [scenario isEqual:@"ignored"]));
     assert(ax_replace_finish(&ticket, 42, 8, result) == ![scenario isEqual:@"cancelled"]);
     assert(!ax_replace_finish(&ticket, 42, 8, AxReplaceVerified));
     assert(!ax_replace_reserve(&ticket, 42, 8) && !ax_replace_claim(&ticket, 42, 8));
@@ -569,10 +587,11 @@ static void replacement_fixtures(void) {
     assert(ax_replace_terminal(@"com.mitchellh.ghostty.debug", @"Example"));
     assert(!ax_replace_terminal(@"com.apple.TextEdit", @"TextEdit"));
     for (NSString *s in @[@"window", @"editor", @"range", @"content", @"revoked", @"cancelled",
-                          @"read-only", @"secure", @"blur"]) replacement_case(s, AxReplaceRefused, 0);
-    for (NSString *s in @[@"timeout", @"ignored", @"moved-after", @"revoked-after"])
+                          @"read-only", @"secure", @"blur", @"disabled"]) replacement_case(s, AxReplaceRefused, 0);
+    for (NSString *s in @[@"timeout", @"ignored", @"moved-after", @"revoked-after", @"lost"])
         replacement_case(s, AxReplaceUncertain, 1);
-    replacement_case(@"success", AxReplaceVerified, 1);
+    for (NSString *s in @[@"success", @"delayed", @"combo", @"search", @"plural"])
+        replacement_case(s, AxReplaceVerified, 1);
     puts("AX replacement fixtures: PASS");
 }
 

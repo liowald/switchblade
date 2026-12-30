@@ -78,15 +78,29 @@ void ax_edit_paste_recover(bool quitting) {
     }
 }
 
-static bool ax_edit_paste_allowed(NSString *bundle) {
+static AxEditMethod ax_edit_preference(NSString *bundle) {
     NSString *domain = NSBundle.mainBundle.bundleIdentifier;
-    if (!domain.length) return false;
-    NSDictionary *prefs = [NSUserDefaults.standardUserDefaults persistentDomainForName:domain];
-    return ax_paste_opted_in(prefs[@"SelectionEditPasteAsTextBundleIDs"], bundle);
+    NSDictionary *prefs = domain.length ? [NSUserDefaults.standardUserDefaults persistentDomainForName:domain] : nil;
+    return ax_edit_method(prefs, bundle);
+}
+
+// Some fields expose the selected string only through AXStringForRange.
+static AxRead ax_edit_reader(pid_t pid, double deadline, float timeout) {
+    return ^AXError(id node, CFStringRef attr, id param, id *value) {
+        *value = nil;
+        AXUIElementRef el = od_live_el(node, pid, deadline, timeout);
+        if (!el) return kAXErrorInvalidUIElement;
+        CFTypeRef ref = NULL;
+        AXError error = param ?
+            AXUIElementCopyParameterizedAttributeValue(el, attr, (__bridge CFTypeRef)param, &ref) :
+            AXUIElementCopyAttributeValue(el, attr, &ref);
+        *value = CFBridgingRelease(ref);
+        return error;
+    };
 }
 
 static void ax_post_edit(SwitchbladeDesktop *d, uint64_t seq, NSRunningApplication *app, SBAXSelection *pin,
-                         AxPasteCommit paste, bool (^valid)(void), bool (^claim)(void),
+                         AxEditMethod method, AxPasteCommit paste, bool (^valid)(void), bool (^claim)(void),
                          AxReplaceResult (^confirm)(void)) {
     uint64_t host = d->host;
     double checked = NSProcessInfo.processInfo.systemUptime;
@@ -97,16 +111,20 @@ static void ax_post_edit(SwitchbladeDesktop *d, uint64_t seq, NSRunningApplicati
             return !app.terminated && valid() && desktop_target_still_focused(pid) &&
                    NSProcessInfo.processInfo.systemUptime - checked < 0.05;
         };
-        if (!ax_edit_paste_busy() && current() && ax_can_post_events() && ax_edit_paste_allowed(app.bundleIdentifier)) {
+        CGEventFlags flags = ax_edit_flags(method);
+        if (flags && !ax_edit_paste_busy() && current() && ax_can_post_events() &&
+            ax_edit_preference(app.bundleIdentifier) == method) {
             CGKeyCode key = layout_cmd_keycode_for_char('v', kVK_ANSI_V);
             CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
             if (src) {
                 __block bool posted = false;
                 g_edit_restore = paste(^bool{ return current() && claim(); }, ^bool{
-                    AxRead last = od_live_reader(pid, checked + 0.05, 0.01f);
-                    return current() && ax_replace_still_selected(last, pin) && current();
+                    AxRead last = ax_edit_reader(pid, checked + 0.05, 0.01f);
+                    AxIsSettable writable = ax_live_settable(pid, checked + 0.05, 0.01f);
+                    return current() && ax_replace_writable(writable, pin.editor, method == AxEditPaste) &&
+                           ax_replace_still_selected(last, pin) && current();
                 }, ^bool{
-                    posted = desktop_post_synth_key_to(pid, src, key, kCGEventFlagMaskCommand | kCGEventFlagMaskShift, NULL, 0);
+                    posted = desktop_post_synth_key_to(pid, src, key, flags, NULL, 0);
                     return posted;
                 });
                 CFRelease(src);
@@ -135,7 +153,7 @@ static void ax_post_edit(SwitchbladeDesktop *d, uint64_t seq, NSRunningApplicati
 }
 
 static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_t pid,
-                                        SBAXSelection *pin, NSString *answer, AxPasteCommit paste) {
+                                        SBAXSelection *pin, NSString *answer, AxEditMethod method, AxPasteCommit paste) {
     bool (^valid)(void) = ^bool{
         return desktop_current() == d && atomic_load(&g_active_host) == d->host &&
                switchblade_session_on_console() && !atomic_load(&d->visible) &&
@@ -146,19 +164,15 @@ static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_
     if (!app || app.terminated || ax_replace_terminal(app.bundleIdentifier, app.localizedName) ||
         ax_is_password_manager_bundle(app.bundleIdentifier)) return AxReplaceRefused;
     double deadline = NSProcessInfo.processInfo.systemUptime + (paste ? 1.5 : 1.0);
-    AxRead read = ^AXError(id node, CFStringRef attr, id param, id *value) {
-        *value = nil;
-        AXUIElementRef el = od_live_el(node, pid, deadline, 0.08f);
-        if (!el) return kAXErrorInvalidUIElement;
-        CFTypeRef ref = NULL;
-        AXError error = param ?
-            AXUIElementCopyParameterizedAttributeValue(el, attr, (__bridge CFTypeRef)param, &ref) :
-            AXUIElementCopyAttributeValue(el, attr, &ref);
-        *value = CFBridgingRelease(ref);
-        return error;
-    };
+    AxRead read = ax_edit_reader(pid, deadline, 0.08f);
+    AxIsSettable writable = ax_live_settable(pid, deadline, 0.08f);
     bool (^settable)(id) = ^bool(id editor) {
-        return od_live_settable(pid, deadline, 0.08f)(editor, kAXSelectedTextAttribute);
+        return ax_replace_writable(writable, editor, method == AxEditPaste);
+    };
+    bool (^pause)(unsigned) = ^bool(unsigned ms) {
+        if (NSProcessInfo.processInfo.systemUptime + ms / 1000.0 > deadline) return false;
+        usleep(ms * 1000);
+        return true;
     };
     SBAXSelection *(^sample)(void) = ^SBAXSelection *(void) {
         SBAXSelection *sample = nil;
@@ -177,12 +191,8 @@ static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_
         if (!ax_replace_ready(pin, answer, read, valid, settable, sample)) return AxReplaceRefused;
         CFIndex expectedLength = ax_replace_expected_length(read, pin, answer);
         if (expectedLength < 0) return AxReplaceRefused;
-        ax_post_edit(d, seq, app, pin, paste, valid, claim, ^AxReplaceResult{
-            return ax_replace_confirm(pin, answer, expectedLength, read, valid, ^bool(unsigned ms) {
-                if (NSProcessInfo.processInfo.systemUptime + ms / 1000.0 > deadline) return false;
-                usleep(ms * 1000);
-                return true;
-            });
+        ax_post_edit(d, seq, app, pin, method, paste, valid, claim, ^AxReplaceResult{
+            return ax_replace_confirm(pin, answer, expectedLength, read, valid, pause);
         });
         return AxReplacePending;
     }
@@ -190,7 +200,7 @@ static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_
         AXUIElementRef el = od_live_el(editor, pid, deadline, 0.08f);
         if (!el || !valid()) return kAXErrorInvalidUIElement;
         return AXUIElementSetAttributeValue(el, attr, (__bridge CFTypeRef)text);
-    });
+    }, pause);
 }
 
 uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const uint8_t *src,
@@ -211,10 +221,12 @@ uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const
     pthread_mutex_unlock(&d->ax_mu);
     if (!queued) return AxReplaceRefused;
     AxPasteCommit paste = nil;
-    if (ax_edit_paste_allowed(bundle)) {
+    AxEditMethod method = ax_edit_preference(bundle);
+    if (method != AxEditSelectedText) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (NSThread.isMainThread && !ax_edit_paste_busy() && [app.bundleIdentifier isEqual:bundle] &&
-            !ax_replace_terminal(bundle, app.localizedName) && ax_is_electron_app_url(app.bundleURL) &&
+        if (ax_edit_flags(method) && NSThread.isMainThread && !ax_edit_paste_busy() &&
+            [app.bundleIdentifier isEqual:bundle] && !ax_replace_terminal(bundle, app.localizedName) &&
+            (method != AxEditPasteAsText || ax_is_electron_app_url(app.bundleURL)) &&
             desktop_target_still_focused(pid) && ax_can_post_events()) {
             paste = ax_paste_prepare(NSPasteboard.generalPasteboard, answer, ^(NSInteger generation) {
                 d->pb_last_change_count = generation;
@@ -228,7 +240,7 @@ uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const
     dispatch_async(ax_serial_queue(), ^{
         @autoreleasepool {
             if (desktop_for(host) != d) return;
-            AxReplaceResult result = ax_replace_live(d, seq, pid, pin, answer, paste);
+            AxReplaceResult result = ax_replace_live(d, seq, pid, pin, answer, method, paste);
             if (result != AxReplacePending) ax_replace_complete(d, host, seq, result);
         }
     });
