@@ -13,9 +13,14 @@ enum {
 typedef struct {
     char bus_id[48], owner[64], window[384], field[384], exe[128];
     uint32_t pid, role;
-    int32_t start, end;
+    int32_t start, end, total;
     bool writable, multiline, gtk4_view;
+    // Only text goes over the host ABI. For a partial GTK 4 edit keep the
+    // bounded, validated original in this expiring native pin, never in a
+    // plugin, log, notification or clipboard.
     char text[LIN_AX_MAX_TEXT + 1];
+    char original[4 * LIN_AX_GTK4_MAX_CHARS + 1];
+    size_t prefix_bytes;
 } LinAxSelection;
 
 // org.a11y.atspi.StateType bit positions and Role values.
@@ -283,7 +288,11 @@ static bool lin_ax_view_run(LinAxRequest *r, LinAxObject field, int32_t len, boo
 // GTK 4.22 omits ENABLED even on an active GtkTextView. Its single-line
 // entries can be masked and indistinguishable, so those stay unsupported.
 // Require the version and the editing actions of the multiline control.
-static bool lin_ax_gtk4_actions(LinAxRequest *r, LinAxObject field, bool *spelling) {
+typedef struct {
+    bool spelling, history;
+} LinAxActions;
+
+static bool lin_ax_gtk4_actions(LinAxRequest *r, LinAxObject field, LinAxActions *out) {
     LinAxObject app = {field.name, lin_ax_root};
     LIN_AX_REPLY(version) = lin_ax_call(r, app, LIN_AX_PROPERTIES, "Get", "v", "ss",
                                         "org.a11y.atspi.Application", "Version");
@@ -298,22 +307,25 @@ static bool lin_ax_gtk4_actions(LinAxRequest *r, LinAxObject field, bool *spelli
         if (rc < 0 || !strcasecmp(name, "Activate")) return false;
         if (!strcmp(name, "text.clear")) clear = true;
         if (!strcmp(name, "selection.delete")) selection = true;
-        if (!strcmp(name, "spelling.enabled")) *spelling = true;
+        if (!strcmp(name, "spelling.enabled")) out->spelling = true;
+        // GTK exposes enabled, parameterless widget actions. SetTextContents
+        // clears the text buffer's undo stack. Never splice across history.
+        if (strcasestr(name, "undo") || strcasestr(name, "redo")) out->history = true;
     }
     return false;
 }
 
 // With no tags at offset i GTK 4 returns an empty map and (0,0), even
 // if i+1 has a tag. Never infer an unstyled buffer from just offset 0.
-// Only short, completely selected buffers qualify for this bounded scan.
-// It runs on the worker after an explicit edit, never on palette open.
-static bool lin_ax_gtk4_plain(LinAxRequest *r, LinAxObject field, const LinAxSelection *s, int32_t len) {
-    bool spelling = false;
-    if (len <= 0 || len > LIN_AX_GTK4_MAX_CHARS || !lin_ax_gtk4_actions(r, field, &spelling)) return false;
+// Bound the scan to the range about to be read. For a write that means
+// every character, including both sides of a partial selection.
+static bool lin_ax_gtk4_plain(LinAxRequest *r, LinAxObject field, const LinAxSelection *s,
+                              int32_t first, int32_t last, int32_t len, LinAxActions actions) {
+    if (first < 0 || last <= first || last > len || last - first > LIN_AX_GTK4_MAX_CHARS) return false;
     // GNOME Text Editor annotates spelling errors even in plain .txt files.
     // Permit only its transient diagnostic, never a document formatting tag.
-    spelling = spelling && !strcmp(s->exe, "gnome-text-editor");
-    for (int32_t i = 0; i < len; ++i) {
+    bool spelling = actions.spelling && !strcmp(s->exe, "gnome-text-editor");
+    for (int32_t i = first; i < last; ++i) {
         LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetAttributeRun", "a{ss}ii", "ib", i, 0);
         const char *key, *value;
         int32_t start, end;
@@ -366,10 +378,14 @@ static int lin_ax_range(LinAxRequest *r, LinAxObject field, int32_t *begin, int3
     return LIN_AX_READY;
 }
 
-static bool lin_ax_property_is(LinAxRequest *r, LinAxObject field, const char *prop, int32_t value) {
+static bool lin_ax_property(LinAxRequest *r, LinAxObject field, const char *prop, int32_t *value) {
     LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_PROPERTIES, "Get", "v", "ss", LIN_AX_TEXT, prop);
+    return m && lin_ax_api.read(m, "v", "i", value) > 0;
+}
+
+static bool lin_ax_property_is(LinAxRequest *r, LinAxObject field, const char *prop, int32_t value) {
     int32_t count;
-    return m && lin_ax_api.read(m, "v", "i", &count) > 0 && count == value;
+    return lin_ax_property(r, field, prop, &count) && count == value;
 }
 
 // The FFI takes bytes. Check the outgoing replacement before it crosses D-Bus.
@@ -409,6 +425,35 @@ static bool lin_ax_state_matches(LinAxRequest *r, const LinAxSelection *s, uint6
            lin_ax_state(r, field, &state) && state == expected &&
            lin_ax_role(r, field, &role) && role == s->role &&
            lin_ax_attributes_safe(r, field, &plain) && plain;
+}
+
+static bool lin_ax_range_matches(LinAxRequest *r, LinAxObject field, const LinAxSelection *s) {
+    int32_t start, end;
+    return lin_ax_range(r, field, &start, &end) == LIN_AX_READY &&
+           start == s->start && end == s->end && lin_ax_property_is(r, field, "CharacterCount", s->total);
+}
+
+static bool lin_ax_partial(const LinAxSelection *s) {
+    return s->start != 0 || s->end != s->total;
+}
+
+// GTK's GetText offsets count Unicode scalars, not bytes. Don't locate the
+// selection by searching for its contents: another occurrence can be equal.
+static bool lin_ax_original(LinAxRequest *r, LinAxObject field, LinAxSelection *s,
+                            const char *selected, size_t bytes) {
+    if (!s->gtk4_view || !s->writable || s->total > LIN_AX_GTK4_MAX_CHARS) return false;
+    LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetText", "s", "ii", 0, s->total);
+    const char *text;
+    if (!m || lin_ax_api.read(m, "s", &text) <= 0 ||
+        !lin_ax_copy(s->original, sizeof(s->original), text) || lin_ax_text_chars(text, true) != s->total)
+        return false;
+    const char *p = text;
+    for (int32_t i = 0; i < s->start; ++i) {
+        ++p;
+        while (((unsigned char)*p & 0xc0) == 0x80) ++p;
+    }
+    s->prefix_bytes = (size_t)(p - text);
+    return bytes <= strlen(p) && !memcmp(p, selected, bytes);
 }
 
 enum { LIN_AX_CAPTURE = 1, LIN_AX_REPLACE, LIN_AX_ANCHOR, LIN_AX_HANDOFF };
@@ -459,20 +504,26 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
     status = lin_ax_range(r, field, &s->start, &s->end);
     if (status != LIN_AX_READY) return status;
     if (before && !lin_ax_same_target(before, s)) return LIN_AX_CHANGED;
-    s->writable = plain && s->start == 0 && lin_ax_plain_editor(r, field, state, s->role) &&
-                  lin_ax_property_is(r, field, "CharacterCount", s->end);
+    s->writable = plain && lin_ax_plain_editor(r, field, state, s->role) &&
+                  lin_ax_property(r, field, "CharacterCount", &s->total) && s->total >= s->end;
+    if (task == LIN_AX_REPLACE && s->total != before->total) return LIN_AX_CHANGED;
     if (s->gtk4_view) {
-        if (!s->writable || !lin_ax_view_run(r, field, s->end, true) ||
-            !lin_ax_gtk4_plain(r, field, s, s->end)) return LIN_AX_UNSUPPORTED;
+        LinAxActions actions = {0};
+        if (!s->writable || !lin_ax_view_run(r, field, s->total, true) ||
+            !lin_ax_gtk4_actions(r, field, &actions)) return LIN_AX_UNSUPPORTED;
+        // Even when a safe write isn't possible the selected span can be
+        // reviewed. No text outside that span is requested on this path.
+        if (lin_ax_partial(s) && (actions.history || s->total > LIN_AX_GTK4_MAX_CHARS)) s->writable = false;
+        if (task == LIN_AX_REPLACE && !s->writable) return LIN_AX_CHANGED;
+        if (!lin_ax_gtk4_plain(r, field, s, s->writable ? 0 : s->start,
+                                s->writable ? s->total : s->end, s->total, actions)) return LIN_AX_UNSUPPORTED;
         // A slow provider could have reported a new selection during the scan.
-        int32_t start, end;
-        if (!lin_ax_state_matches(r, s, state) ||
-            lin_ax_range(r, field, &start, &end) != LIN_AX_READY || start || end != s->end ||
-            !lin_ax_property_is(r, field, "CharacterCount", end)) return LIN_AX_CHANGED;
-    } else if (s->writable && s->multiline) {
-        // An unresolved or hidden run must not be read even for a draft.
-        if (!lin_ax_view_run(r, field, s->end, true)) return LIN_AX_UNSUPPORTED;
-        s->writable = lin_ax_view_run(r, field, s->end, false);
+        if (!lin_ax_state_matches(r, s, state) || !lin_ax_range_matches(r, field, s)) return LIN_AX_CHANGED;
+    } else if (s->writable) {
+        // GtkEntry can silently truncate a suffix to its configured max length.
+        // GTK 3 views provide no reliable history signal for partial writes.
+        if (s->multiline && !lin_ax_view_run(r, field, s->total, true)) return LIN_AX_UNSUPPORTED;
+        s->writable = !lin_ax_partial(s) && (!s->multiline || lin_ax_view_run(r, field, s->total, false));
     }
     if (task == LIN_AX_REPLACE && !s->writable) return LIN_AX_CHANGED;
 
@@ -486,6 +537,11 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
     for (size_t i = 0; i < len; i++) if (((unsigned char)text[i] & 0xc0) != 0x80) chars++;
     if (chars != s->end - s->start) return LIN_AX_INCOMPLETE;
     if (task == LIN_AX_REPLACE && strcmp(before->text, text)) return LIN_AX_CHANGED;
+    if (s->writable && lin_ax_partial(s)) {
+        if (!lin_ax_state_matches(r, s, state) || !lin_ax_range_matches(r, field, s) ||
+            !lin_ax_original(r, field, s, text, len) ||
+            (task == LIN_AX_REPLACE && strcmp(before->original, s->original))) return LIN_AX_CHANGED;
+    }
     int32_t a, b;
     uint32_t role;
     uint64_t after;
@@ -493,8 +549,8 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
         !lin_ax_state(r, field, &after) || after != state || !lin_ax_role(r, field, &role) || role != s->role ||
         !lin_ax_attributes_safe(r, field, &plain) ||
         lin_ax_range(r, field, &a, &b) != LIN_AX_READY || a != s->start || b != s->end) return LIN_AX_CHANGED;
-    s->writable = s->writable && plain && lin_ax_text_chars(text, s->multiline) == s->end &&
-                  lin_ax_property_is(r, field, "CharacterCount", s->end);
+    s->writable = s->writable && plain && lin_ax_text_chars(text, s->multiline) == s->end - s->start &&
+                  lin_ax_property_is(r, field, "CharacterCount", s->total);
     memcpy(s->text, text, len + 1);
     return LIN_AX_READY;
 }
@@ -503,6 +559,12 @@ static bool lin_ax_text_matches(LinAxRequest *r, LinAxObject field, int32_t end,
     LIN_AX_REPLY(m) = lin_ax_call(r, field, LIN_AX_TEXT, "GetText", "s", "ii", 0, end);
     const char *actual;
     return m && lin_ax_api.read(m, "s", &actual) > 0 && !strcmp(actual, expected);
+}
+
+static bool lin_ax_gtk4_stable(LinAxRequest *r, LinAxObject field, const LinAxSelection *s, int32_t len) {
+    LinAxActions actions = {0};
+    return lin_ax_gtk4_actions(r, field, &actions) && (!lin_ax_partial(s) || !actions.history) &&
+           lin_ax_gtk4_plain(r, field, s, 0, len, len, actions);
 }
 
 // Calls on this bus still address the same unique owner and both object paths.
@@ -520,29 +582,30 @@ static bool lin_ax_editor_focused(LinAxRequest *r, const LinAxSelection *s, int3
            LIN_AX_HAS(state, LIN_AX_MULTI_LINE) == s->multiline &&
            lin_ax_attributes_safe(r, field, &plain) && plain && lin_ax_plain_editor(r, field, state, role) &&
            (!s->multiline || (lin_ax_view_run(r, field, len, true) &&
-             (s->gtk4_view ? (lin_ax_gtk4_plain(r, field, s, len) && lin_ax_state_matches(r, s, state)) :
+             (s->gtk4_view ? (lin_ax_gtk4_stable(r, field, s, len) && lin_ax_state_matches(r, s, state)) :
                              lin_ax_view_run(r, field, len, false))));
 }
 
 // GetText(0, oldEnd) alone will also match a prefix after an append. Recheck
 // the pinned field, exact selection and full length after the final byte read.
 // SetTextContents has no compare-and-swap, so keep the write adjacent.
-static bool lin_ax_still_whole(LinAxRequest *r, const LinAxSelection *s) {
+static bool lin_ax_still_selected(LinAxRequest *r, const LinAxSelection *s) {
     LinAxObject field = {s->owner, s->field};
-    int32_t start, end;
+    const char *expected = lin_ax_partial(s) ? s->original : s->text;
+    LinAxActions actions = {0};
     uint64_t state;
-    return s->writable && !s->start && lin_ax_text_matches(r, field, s->end, s->text) &&
-           lin_ax_editor_focused(r, s, s->end, &state) &&
-           lin_ax_text_matches(r, field, s->end, s->text) &&
-           lin_ax_range(r, field, &start, &end) == LIN_AX_READY &&
-           !start && end == s->end && lin_ax_property_is(r, field, "CharacterCount", end) &&
+    return s->writable && *expected && lin_ax_text_matches(r, field, s->total, expected) &&
+           lin_ax_editor_focused(r, s, s->total, &state) &&
+           lin_ax_text_matches(r, field, s->total, expected) &&
+           (!lin_ax_partial(s) || (lin_ax_gtk4_actions(r, field, &actions) && !actions.history)) &&
+           lin_ax_range_matches(r, field, s) &&
            lin_ax_state_matches(r, s, state);
 }
 
 // A successful SetTextContents can still truncate or ignore the value. Only
-// inspect the exact inserted span when the same editor, new length and caret
-// (or new whole-field selection) agree. Any ambiguity is terminal.
-static bool lin_ax_readback(LinAxRequest *r, const LinAxSelection *s, const char *dst) {
+// inspect the written buffer when the same editor, new length and caret (or
+// new whole-field selection) agree. Verify both adjacent spans too.
+static bool lin_ax_readback(LinAxRequest *r, const LinAxSelection *s, const char *dst, uint64_t host) {
     LinAxObject field = {s->owner, s->field};
     int32_t len = lin_ax_text_chars(dst, s->multiline);
     uint64_t state;
@@ -556,6 +619,19 @@ static bool lin_ax_readback(LinAxRequest *r, const LinAxSelection *s, const char
         int32_t caret = s->role == LIN_AX_TEXT_ROLE && !s->multiline ? 0 : len;
         if (!lin_ax_property_is(r, field, "CaretOffset", caret)) return false;
     } else if (status != LIN_AX_READY || start || end != len) return false;
-    return lin_ax_text_matches(r, field, len, dst) &&
-           lin_ax_property_is(r, field, "CharacterCount", len) && lin_ax_state_matches(r, s, state);
+    if (!lin_ax_text_matches(r, field, len, dst) ||
+        !lin_ax_property_is(r, field, "CharacterCount", len) || !lin_ax_state_matches(r, s, state)) return false;
+
+    // GTK puts the caret at the end of the document. After verifying the sole
+    // text write, place it just after the replacement if the user hasn't moved
+    // it. An unavailable caret operation never retries or invalidates the edit.
+    int32_t suffix = s->total - s->end;
+    if (s->gtk4_view && suffix > 0 && suffix < len && status == LIN_AX_EMPTY &&
+        lin_ax_range(r, field, &start, &end) == LIN_AX_EMPTY &&
+        lin_ax_state_matches(r, s, state) && lin_ax_property_is(r, field, "CaretOffset", len) &&
+        !gui2_linux_shell_is_headless(host)) {
+        LIN_AX_REPLY(caret) = lin_ax_call(r, field, LIN_AX_TEXT, "SetCaretOffset", "b", "i", len - suffix);
+        (void)caret;
+    }
+    return true;
 }

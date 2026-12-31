@@ -196,6 +196,12 @@ sanitized, truncated or error view is ineligible. The host independently
 checks the original editor, focus, range and bytes before writing. The
 ordinary clipboard-paste gesture rules are unchanged.
 
+The guest receives only the selected span. For a partial edit in a supported
+plain GTK 4 text area the native host also verifies the surrounding text
+locally. A completed partial edit keeps the result view available for a
+minute because GTK cannot undo that operation. Offer a way to compare or
+recover the original input. See [editor support and limits](../plugins/text-tools/README.md#which-editors-can-apply-an-edit).
+
 The host also supplies `InitContext.env.local_date` as YYYY-MM-DD when
 the local time zone is available. Older hosts default to an empty string.
 

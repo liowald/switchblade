@@ -4,7 +4,7 @@
 #pragma once
 #include "os_linux_ai_atspi.h"
 
-enum { LIN_AX_REFUSED = 0, LIN_AX_QUEUED = 1, LIN_AX_DONE = 2, LIN_AX_UNCERTAIN = 3 };
+enum { LIN_AX_REFUSED = 0, LIN_AX_QUEUED = 1, LIN_AX_DONE = 2, LIN_AX_UNCERTAIN = 3, LIN_AX_PARTIAL_DONE = 6 };
 
 typedef struct {
     uint64_t host, seq, expires, not_before, progress;
@@ -44,17 +44,18 @@ static int lin_ax_replace(LinAxRequest *r, LinAxSlot *job) {
     explicit_bzero(&now, sizeof(now));
     LinAxObject field = {job->selection.owner, job->selection.field};
     if (!verified || gui2_linux_shell_is_headless(job->host) ||
-        !lin_ax_still_whole(r, &job->selection) || !lin_ax_dispatch(r)) return LIN_AX_REFUSED;
+        !lin_ax_still_selected(r, &job->selection) || !lin_ax_dispatch(r)) return LIN_AX_REFUSED;
 
-    // AT-SPI has no replace-range primitive. Only a fully selected, verified
-    // plain GTK field can be changed in a single operation. Never delete+insert.
+    // One call to the pinned field. AT-SPI has no replace-range primitive.
+    // Never send separate delete and insert operations.
     LIN_AX_REPLY(reply) = lin_ax_call(r, field, "org.a11y.atspi.EditableText",
                                       "SetTextContents", "b", "s", job->dst);
     int ok = 0;
     // A transport failure after dispatch is ambiguous. Never retry a write.
     if (!reply || lin_ax_api.read(reply, "b", &ok) <= 0) return LIN_AX_UNCERTAIN;
     if (!ok) return LIN_AX_REFUSED;
-    return lin_ax_readback(r, &job->selection, job->dst) ? LIN_AX_DONE : LIN_AX_UNCERTAIN;
+    if (!lin_ax_readback(r, &job->selection, job->dst, job->host)) return LIN_AX_UNCERTAIN;
+    return lin_ax_partial(&job->selection) ? LIN_AX_PARTIAL_DONE : LIN_AX_DONE;
 }
 
 static void lin_ax_run(LinAxSlot *job) {
@@ -181,13 +182,14 @@ uint64_t switchblade_mac_ai_edit_capture(uint64_t host) {
     return seq;
 }
 
-// Give a pending metadata probe 6 ms. Deep GTK trees can take longer, but
-// only while the worker is actively advancing, never an entire bus timeout.
-// The wait releases the lock. Never seal or discard a newer generation.
+// Give an unscheduled worker 6 ms. Once replies arrive, allow a scheduling
+// gap between calls on deep GTK trees. Keep the same 48 ms hard limit on
+// panel presentation. The wait releases the lock, so recheck the generation.
 static uint64_t lin_ax_seal_locked(LinAxSlot *s) {
     uint64_t seq = s->seq, start = lin_ax_now();
     while (s->seq == seq && s->status == LIN_AX_PENDING) {
-        uint64_t deadline = (s->progress > start ? s->progress : start) + 6000;
+        uint64_t deadline = start + 6000;
+        if (s->progress + 12000 > deadline) deadline = s->progress + 12000;
         if (deadline > start + 48000) deadline = start + 48000;
         if (lin_ax_now() >= deadline) break;
         int rc = lin_ax_wait_until(deadline);
@@ -265,6 +267,26 @@ uint64_t switchblade_mac_ai_edit_context(uint64_t host, uint8_t *buf, uint64_t c
     return n > 0 && (uint64_t)n < cap ? (uint64_t)n : 0;
 }
 
+// Compose locally, after the guest has returned its answer. Bound the entire
+// new buffer, not just the selection, so the receipt can check every byte.
+static bool lin_ax_prepare_value(LinAxSlot *slot, const uint8_t *dst, size_t bytes) {
+    const LinAxSelection *s = &slot->selection;
+    size_t prefix = 0, suffix = 0;
+    const char *tail = "";
+    if (lin_ax_partial(s)) {
+        if (!s->gtk4_view || !s->original[0]) return false;
+        prefix = s->prefix_bytes;
+        tail = s->original + prefix + strlen(s->text);
+        suffix = strlen(tail);
+    }
+    if (prefix + bytes + suffix > LIN_AX_MAX_TEXT) return false;
+    memcpy(slot->dst, s->original, prefix);
+    memcpy(slot->dst + prefix, dst, bytes);
+    memcpy(slot->dst + prefix + bytes, tail, suffix + 1);
+    int32_t chars = lin_ax_text_chars(slot->dst, s->multiline);
+    return chars > 0 && (!s->gtk4_view || chars <= LIN_AX_GTK4_MAX_CHARS);
+}
+
 uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const uint8_t *src,
                                               uint64_t src_len, const uint8_t *dst, uint64_t dst_len) {
     if (!host || !seq || !src || !src_len || src_len > LIN_AX_MAX_TEXT ||
@@ -276,10 +298,7 @@ uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const
     if (slot->host == host && slot->seq == seq && slot->delivered && !slot->replacement &&
         slot->selection.writable && lin_ax_now() < slot->expires &&
         strlen(slot->selection.text) == src_len && !memcmp(slot->selection.text, src, src_len)) {
-        memcpy(slot->dst, dst, dst_len);
-        slot->dst[dst_len] = 0;
-        int32_t chars = lin_ax_text_chars(slot->dst, slot->selection.multiline);
-        if (chars > 0 && (!slot->selection.gtk4_view || chars <= LIN_AX_GTK4_MAX_CHARS)) {
+        if (lin_ax_prepare_value(slot, dst, dst_len)) {
             slot->replacement = LIN_AX_QUEUED;
             if (lin_ax_queue_locked(LIN_AX_REPLACE)) result = LIN_AX_QUEUED;
         } else {

@@ -44,9 +44,18 @@ done
 
 Remove a line to revoke a command. After updating either file, review the new build and replace its old rows. A changed build cannot inherit approval or read a selection through the picker.
 
-On macOS, grant Accessibility to the installed app. Switchblade checks the focused field, window, selection range and text again before changing anything. Text areas, text fields, search fields and editable combo boxes can use the native selected-text setter. Some editors need a moment to report the new text. Switchblade can wait for confirmation without sending the edit a second time.
+### Which editors can apply an edit?
 
-On Linux, select the **entire plain field**. AT-SPI provides a whole-field operation. Switchblade uses it for compatible GTK entries and multiline text areas. For GTK 4 text areas that omit the enabled state, it checks each character for formatting and limits both input and output to 256 characters. GNOME Text Editor’s temporary spelling underlines are fine. Masked or ambiguous fields, formatted documents and partial selections cannot use this operation. If a result is available for review, reopen Switchblade within a minute and press Return to copy it. If the field cannot be read, paste into the draft yourself.
+**macOS.** Grant Accessibility to the installed app. Switchblade checks the focused field, window, selection range and text again before changing anything. Text areas, text fields, search fields and editable combo boxes can use the native selected-text setter. If a field lacks a focus attribute, its app must confirm both the window and the editor. Switchblade can wait for a delayed response and verify the inserted range using plain or attributed text. It never retries the write.
+
+**Linux.** Compatible plain GTK entries and text areas support whole-field selections. In a short GTK 4 text area such as GNOME Text Editor, you can also select just part of a paragraph. Only the selection goes to the plugin and Qwen. Linux never uses the clipboard to apply an edit.
+
+- [AT-SPI](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/iface.EditableText.html) can replace a whole field in one call. For a partial edit, the native host keeps a temporary copy of the plain buffer in memory. It checks the selection, surrounding bytes, formatting, focus and available Undo and Redo actions again before writing. It verifies the complete result afterward. A change can still race the final check.
+- Both the old and new GTK 4 buffers must fit in 256 characters. GNOME Text Editor’s temporary spelling underlines are allowed. A partial edit with available Undo or Redo, a longer document, or a single-line field goes to review when the selection is readable. Masked, hidden or ambiguous fields cannot authorize a write.
+- After verifying the result, Switchblade asks GTK to put the caret just after the replacement. It skips this step if the focus, caret or selection has changed. An editor that declines can leave the caret at the document end.
+- [GTK’s whole-buffer operation](https://docs.gtk.org/gtk4/method.TextBuffer.set_text.html) cannot be undone with Ctrl-Z. After a successful partial edit, reopen Switchblade within a minute and choose **Compare with Original** or **Edit Input** to recover the selected text. The original is available in that private view without another model request.
+
+If the result needs review, reopen Switchblade within a minute. Return copies a finished result. If the selection can't be read, the command can open an empty draft for manual input.
 
 ### Optional paste on macOS
 

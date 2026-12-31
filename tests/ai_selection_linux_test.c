@@ -44,15 +44,19 @@ enum Scenario {
     GTK_VIEW, VIEW_TAG, VIEW_SHORT, VIEW_SENTINEL, VIEW_HIDDEN, VIEW_LOCKED, VIEW_UNKNOWN, VIEW_REVISED,
     VIEW_NO_TEXT, VIEW_PARTIAL, VIEW_NO_ENABLED, VIEW_LATE_TAG, VIEW_BAD_CARET,
     GTK4_VIEW, GTK4_ENTRY_ACTION, GTK4_INNER_TAG, GTK4_LATE_TAG, GTK4_SHORT_RUN, GTK4_LAST_BLUR,
-    GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_INSENSITIVE
+    GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_INSENSITIVE,
+    SLICE, SLICE_START, SLICE_END, SLICE_CARET_DENIED, SLICE_CARET_MOVED, SLICE_NEW_SELECTION,
+    SLICE_HISTORY, SLICE_REDO, SLICE_LONG, SLICE_HIDDEN, SLICE_DISAGREE,
+    SLICE_SHORT, SLICE_MOVE, SLICE_PREFIX, SLICE_SUFFIX, SLICE_LATE_UNDO, SLICE_LATE_TAG,
+    SLICE_LATE_CHANGE, SLICE_WRONG_RECEIPT, SLICE_LOST_FOCUS, SLICE_TRUNCATED
 };
 
-static bool gtk4_view(int s) { return s >= GTK4_VIEW && s <= GTK4_INSENSITIVE; }
+static bool gtk4_view(int s) { return s >= GTK4_VIEW && s <= SLICE_TRUNCATED; }
 static bool text_view(int s) { return (s >= GTK_VIEW && s <= VIEW_BAD_CARET) || gtk4_view(s); }
 
 typedef struct {
     atomic_int scenario, reads, writes, ranges, delayed, applied, post_reads, in_flight, anchored, last_text;
-    atomic_int source_reads, scans;
+    atomic_int source_reads, scans, whole_reads, caret_reads, caret_moves;
     atomic_bool hold_range, revised, focus_gap, hold_blur;
 } Fixture;
 
@@ -64,6 +68,8 @@ static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static unsigned wakes;
 static unsigned seen;
 static atomic_bool headless;
+
+#include "ai_selection_linux_partial.h"
 
 bool gui2_linux_shell_is_headless(uint64_t h) { return h != HOST || headless; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t h, uint64_t p, bool sync) {
@@ -125,6 +131,10 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
     (void)data; (void)error;
     const char *method = sd_bus_message_get_member(m), *path = sd_bus_message_get_path(m);
     int s = fixture->scenario, applied = fixture->applied;
+    if (s >= SLICE) {
+        int rc = slice_reply(m, method, s, applied);
+        if (rc) return rc;
+    }
     const char *app = s == SWITCH_OWNER ? other_owner : owner;
     const char *window = s == SWITCH_WINDOW ? WINDOW2 : WIN;
     if (!strcmp(method, "GetAddress")) return sd_bus_reply_method_return(m, "s", accessibility);
@@ -166,7 +176,8 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
             if (text_view(s)) state = (state & ~(1u << 26)) | (1u << 17) | (1u << 11);
             if (s == VIEW_NO_ENABLED || gtk4_view(s)) state &= ~(1u << 8);
             if (s == GTK4_INSENSITIVE) state &= ~(1u << 24);
-            if (s == GTK4_LAST_BLUR && fixture->source_reads == 4) state &= ~(1u << 12);
+            if ((s == GTK4_LAST_BLUR && fixture->source_reads == 4) || (s == SLICE_LOST_FOCUS && applied))
+                state &= ~(1u << 12);
             if (s == BAD_STATE) return sd_bus_reply_method_return(m, "au", 1u, state);
         }
         return sd_bus_reply_method_return(m, "au", 2u, state, s == READ_ONLY ? 1u << 11 : 0u);
@@ -347,6 +358,10 @@ static void check_context(uint64_t seq, int scenario, int status) {
     const char *expected = status != 2 ? "" : text_view(scenario) ? VIEW_SRC : SRC;
     snprintf(suffix, sizeof(suffix), "\t%zu\t%llu\n%s", strlen(expected), (unsigned long long)seq, expected);
     assert(strstr((char *)buf, suffix));
+    if (scenario >= SLICE) {
+        assert(!strstr((char *)buf, "🪄") && !strstr((char *)buf, "🌱"));
+        assert(!strcmp(strchr((char *)buf, '\n') + 1, expected));
+    }
     assert(!switchblade_mac_ai_edit_context(HOST, buf, sizeof(buf)));
 }
 
@@ -355,6 +370,8 @@ static void prepare(int scenario) {
     fixture->focus_gap = false;
     fixture->ranges = 0;
     fixture->source_reads = 0;
+    fixture->whole_reads = 0;
+    fixture->caret_reads = fixture->caret_moves = 0;
     fixture->revised = false;
     fixture->applied = 0;
     fixture->last_text = 0;
@@ -547,6 +564,51 @@ static void check_text_view(void) {
     assert(fixture->writes == writes + 3);
 }
 
+static void check_partial_edits(void) {
+    int writes = fixture->writes, reads = fixture->reads;
+    capture(SLICE_HIDDEN, 8);
+    assert(fixture->reads == reads);
+    capture(SLICE_DISAGREE, 9);
+    capture(SLICE_SHORT, 9);
+    int review[] = {SLICE_HISTORY, SLICE_REDO, SLICE_LONG};
+    for (size_t i = 0; i < sizeof(review) / sizeof(review[0]); i++) {
+        uint64_t seq = capture(review[i], 2);
+        assert(fixture->source_reads == 1 && !fixture->whole_reads && !replace(seq, VIEW_SRC, VIEW_DST));
+    }
+    int changed[] = {SLICE_MOVE, SLICE_PREFIX, SLICE_SUFFIX, SLICE_LATE_UNDO, SLICE_LATE_TAG,
+                     SLICE_LATE_CHANGE, SLICE_HISTORY, SLICE_REDO};
+    for (size_t i = 0; i < sizeof(changed) / sizeof(changed[0]); i++) {
+        uint64_t seq = capture(SLICE, 2);
+        fixture->scenario = changed[i];
+        assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
+        await_wake();
+        assert(!switchblade_mac_ai_replace_status(HOST, seq) && !replace(seq, VIEW_SRC, VIEW_DST));
+        assert(fixture->writes == writes);
+    }
+    int edits[] = {SLICE, SLICE_START, SLICE_END, SLICE_CARET_DENIED, SLICE_CARET_MOVED, SLICE_NEW_SELECTION,
+                   SLICE_WRONG_RECEIPT, SLICE_LOST_FOCUS, SLICE_TRUNCATED};
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i++) {
+        int s = edits[i];
+        uint64_t token = anchor_ready(s);
+        assert(!fixture->whole_reads && !fixture->source_reads);
+        fixture->anchored = 0;
+        uint64_t seq = switchblade_mac_ai_selection_handoff(HOST, token);
+        check_context(seq, s, 2);
+        assert(fixture->whole_reads == 1 && fixture->source_reads == 1);
+        char too_large[255];
+        memset(too_large, 'a', sizeof(too_large) - 1);
+        too_large[sizeof(too_large) - 1] = 0;
+        assert(!replace(seq, VIEW_SRC, too_large));
+        assert(!replace(seq, SLICE_LEFT VIEW_SRC SLICE_RIGHT, VIEW_DST));
+        assert(replace(seq, VIEW_SRC, VIEW_DST) == 1 && !replace(seq, VIEW_SRC, VIEW_DST));
+        await_wake();
+        writes++;
+        assert(switchblade_mac_ai_replace_status(HOST, seq) == (s <= SLICE_NEW_SELECTION ? 6u : 3u));
+        assert(fixture->caret_moves == (s == SLICE || s == SLICE_START || s == SLICE_CARET_DENIED));
+        assert(!replace(seq, VIEW_SRC, VIEW_DST) && fixture->writes == writes);
+    }
+}
+
 static void check_handoff_races(void) {
     assert(!switchblade_mac_ai_selection_handoff(HOST + 1, 0));
     assert(!switchblade_mac_ai_selection_handoff(HOST, UINT64_MAX));
@@ -677,11 +739,12 @@ int main(void) {
     assert(fixture->writes == 13 && fixture->post_reads == 7);
     check_focus_gaps();
     assert(fixture->writes == 14 && fixture->post_reads == 8);
+    check_partial_edits();
     pid_t children[] = {provider, first, second};
     for (int i = 0; i < 3; i++) {
         assert(!kill(children[i], SIGTERM));
         assert(waitpid(children[i], NULL, 0) == children[i]);
     }
     assert(!munmap(fixture, sizeof(*fixture)));
-    puts("PASS Linux AT-SPI selection and guarded full-field replacement (private buses)");
+    puts("PASS Linux AT-SPI selection and guarded full and partial replacement (private buses)");
 }

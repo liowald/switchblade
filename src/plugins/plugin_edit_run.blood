@@ -130,6 +130,10 @@ priv fn app_plugin_edit_status(mut st: LauncherState, host: HostHandle, status: 
     if status == 2 {
         st.live.plugin_edit.seq = 0
         app_plugin_edit_stop(mut st, host, "Selection updated")
+    } else if status == 6 && st.platform.is_linux() {
+        // GTK's whole-buffer setter is irreversible. Keep the guest's original
+        // and result available briefly, without retaining editor authority.
+        app_plugin_edit_review(mut st, host, "Selection updated. Reopen within a minute to compare with the original.", now_ns)
     } else if status == 0 {
         app_plugin_edit_review(mut st, host, "Couldn’t apply. Reopen Switchblade to copy.", now_ns)
     } else if status == 5 {
