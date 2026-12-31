@@ -48,6 +48,35 @@ priv fn app_copy_clip_text(st: LauncherState, host: HostHandle, ci: u64) -> bool
         || host_write_clipboard(host, e.text)
 }
 
+/// Copy clip `ci` and promote it on success. When `dismiss` is true on a live panel, hide instead
+/// of showing a toast so the app underneath is frontmost for pasting; demo and headless stay open
+/// with the toast, matching `PasteClip`.
+priv fn app_copy_clip(mut st: LauncherState, host: HostHandle, ci: u64, dismiss: bool, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let cid = st.clipboard.items[ci].id
+    let is_img = st.clipboard.items[ci].kind is ClipKind.Image
+    let ok = if is_img {
+        let ipath = st.clipboard.items[ci].image_path.clone()
+        app_clip_ensure_image_staged(st, ipath) && host_write_clipboard_image(host, ipath)
+    } else {
+        app_copy_clip_text(st, host, ci)
+    }
+    if !ok {
+        app_set_toast(mut st, if is_img { "Image file missing" } else { "Couldn’t copy to clipboard" }, now_ns)
+        return ()
+    }
+    let hide = dismiss && st.is_live()
+    if hide { app_hide(mut st, host) }
+    host_haptic(host, HapticKind.Alignment)
+    let toast = if hide { "" } else if is_img { "Copied image" } else { "Copied clip" }
+    app_after_clip_used(mut st, cid, toast, now_ns)
+}
+
+/// Copy the selected Clipboard row and hide a live panel when the copy succeeds.
+priv fn app_copy_selected_clip_and_hide(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let ci = clip_selected_item_idx(st) ?? return ()
+    app_copy_clip(mut st, host, ci, true, now_ns)
+}
+
 /// Save as Snippet: open the snippet editor over Clipboard, prefilled from text clip `ci`.
 priv fn app_clip_save_snippet(mut st: LauncherState, ci: u64, now_ns: u64) {
     let e = st.clipboard.items[ci].clone()

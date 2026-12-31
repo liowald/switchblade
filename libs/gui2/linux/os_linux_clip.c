@@ -126,12 +126,20 @@ static uint64_t linux_read_clipboard_text(uint8_t *buf, uint64_t cap,
     Gui2LinuxChildOpts opts = { .timeout_ms = 150, .merge_stderr = false, .drain_to_eof = false };
     int code = 127;
     size_t got = gui2_linux_run_child((char *const *)argv, &opts, (char *)raw, raw_cap, &code);
-    if (code == 124 || (code != 0 && got + 1u < raw_cap)) { free(raw); return 0; }
+    if (code == 124 || (code != 0 && got + 1u < raw_cap)) {
+        if (got > 0) explicit_bzero(raw, got);
+        free(raw);
+        return 0;
+    }
     // TOCTOU guard: a password manager may have republished a concealed clip inside the 120 ms
     // inspect window. Re-read TARGETS now and discard the bytes rather than record a secret.
     g_clip_snap.until_ns = 0;
     ClipTypesSnap after = linux_clipboard_inspect(be);
-    if (!after.valid || after.concealed) { free(raw); return 0; }
+    if (!after.valid || after.concealed) {
+        if (got > 0) explicit_bzero(raw, got);
+        free(raw);
+        return 0;
+    }
 
     bool raw_trunc = (got > max_out);
     bool truncated = raw_trunc;
@@ -146,12 +154,15 @@ static uint64_t linux_read_clipboard_text(uint8_t *buf, uint64_t cap,
         truncated = raw_trunc || (n < got);
     }
     buf[n] = '\0';
+    if (got > 0) explicit_bzero(raw, got);
     free(raw);
     if (out_truncated) *out_truncated = truncated;
     if (got == 0 && code == 0 && out_empty_ok) *out_empty_ok = true;
     return (uint64_t)n;
 }
 
+// Matches CLIP_POLL_CAP in src/clipboard/clipboard.blood (262144 + 4 UTF-8 + 1 NUL).
+#define OS_LIN_CLIP_POLL_CAP        262149u
 // Matches macOS CLIP_IMG_MAX_COMPRESSED_BYTES and the write-side PNG limit.
 #define OS_LIN_CLIP_IMG_MAX_BYTES   (16u * 1024u * 1024u)
 #define OS_LIN_CLIP_IMG_TIMEOUT_MS  1500
@@ -293,9 +304,6 @@ static uint64_t linux_finish_polled_png(uint64_t host, uint8_t *img, size_t n,
     return (w > 0 && (uint64_t)w < oc) ? (uint64_t)w : 0;
 }
 
-// Match CLIP_POLL_CAP so a long copy made while history is paused stays out
-// of history when the same clipboard is offered again after focus returns.
-#define OS_LIN_CLIP_SYNC_CAP (256u * 1024u + 5u)
 #define SB_WL_CLIP_OFFER_POLL
 #include "wl_clip_offer.h"
 #include "wl_clip_offer_read.h"
@@ -342,20 +350,25 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
         g_clip_snap = (ClipTypesSnap){ 0 };
         return 1;
     }
-    if (be == CLIP_BACKEND_WL || be == CLIP_BACKEND_XCLIP) {
-        // An empty/non-text snapshot from before resume cannot describe the current copy.
-        // Keep the backoff for a hung owner.
-        if (g_clip_snap.valid || g_clip_snap.empty) g_clip_snap.until_ns = 0;
-        bool empty_ok = false;
-        uint8_t *tmp = (uint8_t *)malloc(OS_LIN_CLIP_SYNC_CAP);
-        uint64_t n = tmp ? linux_read_clipboard_text(tmp, OS_LIN_CLIP_SYNC_CAP,
-                                                     &empty_ok, &g_last_clip_oversize) : 0;
-        if (n && !g_last_clip_oversize) g_last_clip_hash = os_lin_fnv1a_bytes(tmp, (size_t)n);
+    // Discard MIME information from before resume, but retain the backoff for a hung owner.
+    if (g_clip_snap.valid || g_clip_snap.empty) g_clip_snap.until_ns = 0;
+    bool empty_ok = false;
+    uint64_t text_len = 0;
+    // Match CLIP_POLL_CAP so paused or startup clips up to the poll limit hash identically to poll.
+    const size_t sync_cap = OS_LIN_CLIP_POLL_CAP;
+    uint8_t *tmp = (uint8_t *)malloc(sync_cap);
+    if (tmp) {
+        text_len = linux_read_clipboard_text(tmp, sync_cap, &empty_ok, &g_last_clip_oversize);
+        if (text_len && !g_last_clip_oversize) g_last_clip_hash = os_lin_fnv1a_bytes(tmp, (size_t)text_len);
+        explicit_bzero(tmp, sync_cap);
         free(tmp);
+    }
+    // Also seed g_last_img_hash so an existing PNG on the clipboard is skipped on startup.
+    if (!g_last_clip_oversize && (be == CLIP_BACKEND_WL || be == CLIP_BACKEND_XCLIP)) {
         ClipTypesSnap snap = linux_clipboard_inspect(be);
         // Without a change notification, recovery from a failed read may still be
         // the paused clipboard. Use the first successful read as the baseline.
-        g_text_sync_pending = !n && !empty_ok && !g_last_clip_oversize && !linux_clip_text_absent(snap);
+        g_text_sync_pending = !text_len && !empty_ok && !linux_clip_text_absent(snap);
         if (snap.valid && !snap.concealed && snap.has_png) {
             size_t n = 0;
             uint8_t *img = linux_read_clipboard_png(be, snap.png_type, &n, NULL, NULL);
@@ -746,3 +759,4 @@ int os_lin_clip_watch_prepare(int *io_timeout_ms) { return os_lin_clip_watch_pre
 bool os_lin_clip_watch_finish(short revents) { return os_lin_clip_watch_finish_for(&g_clip_gate, revents); }
 
 #include "os_linux_selection.h"
+#include "os_linux_ai_pin.h"

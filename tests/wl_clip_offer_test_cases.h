@@ -4,110 +4,12 @@
 
 extern void os_lin_wl_offer_register(const OsLinWlOfferOps *ops, void *ctx);
 
-static void test_clipboard_resume_helper(const char *root) {
-    // Use a file since a full-size clip exceeds Linux's per-environment-string limit.
-    char path[256];
-    snprintf(path, sizeof(path), "%s/paused.txt", root);
-    CHECK(setenv("SB_TEXT_FILE", path, 1) == 0);
-    static uint8_t poll_buf[256u * 1024u + 5u];
-    static char paused[sizeof(poll_buf) + 1u];
-    const size_t lengths[] = { 65535u, 65536u, 256u * 1024u, sizeof(poll_buf) - 1u };
-    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
-        size_t len = lengths[i];
-        memset(paused, 'a', len);
-        paused[len] = '\0';
-        write_file(path, paused, 0600);
-        CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-        sleep_ms(135);
-        CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-
-        // A same-length copy differing only in the last byte must still record once.
-        paused[len - 1u] = 'b';
-        write_file(path, paused, 0600);
-        CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == len);
-        CHECK(memcmp(poll_buf, paused, len) == 0);
-        CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    }
-
-    // An authoritative watcher distinguishes a fresh copy of the very same bytes.
-    g_test_gen = 8; g_test_exact = true;
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    g_test_gen++;
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-
-    // The watcher also identifies a genuine new copy after an unreadable baseline.
-    CHECK(unlink(path) == 0);
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    write_file(path, paused, 0600);
-    g_test_gen++;
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
-    g_test_gen = 0; g_test_exact = false;
-
-    // An oversize baseline must not suppress a subsequent exact-fit copy of its prefix.
-    paused[sizeof(poll_buf) - 1u] = 'c';
-    write_file(path, paused, 0600);
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    paused[sizeof(poll_buf) - 1u] = '\0';
-    write_file(path, paused, 0600);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
-
-    // If the text read fails on resume, recovery cannot count as a new copy.
-    CHECK(unlink(path) == 0);
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    write_file(path, paused, 0600);
-    sleep_ms(135);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    CHECK(unsetenv("SB_TEXT_FILE") == 0);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 5u);
-    CHECK(memcmp(poll_buf, "alpha", 5u) == 0);
-
-    // A successfully read empty string is a valid baseline.
-    CHECK(setenv("SB_TEXT", "", 1) == 0);
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    CHECK(setenv("SB_TEXT", "alpha", 1) == 0);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 5u);
-
-    // Resume inside the previous empty MIME snapshot's 120 ms cache window.
-    CHECK(setenv("SB_TYPES", "", 1) == 0);
-    sleep_ms(135);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    CHECK(setenv("SB_TYPES", "text/plain;charset=utf-8\\n", 1) == 0);
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    sleep_ms(135);
-    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
-    printf("PASS test_clipboard_resume_helper\n");
-}
-
-static void test_headless_clipboard(const char *imgs, const char *png, const char *logp) {
-    uint8_t buf[256], out[512];
-    g_test_headless = true;
-    // No clipboard backend may run for an invalid or headless window, even
-    // before the watcher knows whether this compositor supports data control.
-    for (uint64_t host = 0; host <= 1; host++) {
-        CHECK(switchblade_mac_clipboard_sync(host) == 0u);
-        CHECK(switchblade_mac_read_clipboard(host, buf, sizeof(buf)) == 0u);
-        CHECK(switchblade_mac_read_clipboard_for_paste(host, buf, sizeof(buf)) == 0u);
-        CHECK(switchblade_mac_clipboard_poll(host, buf, sizeof(buf)) == 0u);
-        CHECK(switchblade_mac_clipboard_poll_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
-        CHECK(switchblade_mac_read_clipboard_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
-        CHECK(switchblade_mac_write_clipboard(host, (const uint8_t *)"test", 4u) == 0u);
-        CHECK(switchblade_mac_write_clipboard_image(host, (const uint8_t *)png, strlen(png)) == 0u);
-        CHECK(switchblade_mac_write_clipboard_file(host, (const uint8_t *)png, strlen(png)) == 0u);
-        CHECK(count_lines(logp) == 0);
-    }
-    printf("PASS test_headless_clipboard (no tool calls)\n");
-    g_test_headless = false;
-}
-
 typedef struct {
-    int    fd;
-    size_t total;
-    bool   is_png;
-    bool   hold_open;
-    int    hold_ms;
+    int            fd;
+    const uint8_t *data;
+    size_t         total;
+    bool           hold_open;
+    int            hold_ms;
 } MockOfferWriterArg;
 
 static void *mock_offer_writer_main(void *arg) {
@@ -120,12 +22,13 @@ static void *mock_offer_writer_main(void *arg) {
     }
     uint8_t chunk[65536];
     memset(chunk, 0x42, sizeof(chunk));
-    if (wa->is_png) { chunk[0] = 0x89; chunk[1] = 'P'; chunk[2] = 'N'; chunk[3] = 'G'; }
+    chunk[0] = 0x89; chunk[1] = 'P'; chunk[2] = 'N'; chunk[3] = 'G';
     size_t sent = 0;
     while (sent < wa->total) {
         size_t step = wa->total - sent;
         if (step > sizeof(chunk)) step = sizeof(chunk);
-        ssize_t w = write(wa->fd, chunk, step);
+        const uint8_t *src = wa->data ? (wa->data + sent) : chunk;
+        ssize_t w = write(wa->fd, src, step);
         if (w > 0) { sent += (size_t)w; continue; }
         if (w < 0 && errno == EINTR) continue;
         // Reader closed pipe early (e.g. oversize guard triggered EPIPE).
@@ -142,7 +45,7 @@ typedef struct {
     size_t           text_len;
     const uint8_t   *png_data;
     size_t           png_len;
-    size_t           stream_len;     // stream large fixtures without blocking the reader
+    size_t           stream_png_len; // >0 streams from a helper thread (for >16 MiB test)
     bool             stall;          // holds dup'd write_fd open past timeout without writing
     int              receive_calls;
     char             last_mime[64];
@@ -195,13 +98,12 @@ static bool mock_offer_receive(void *ctx, uint64_t expected_gen, const char *mim
     if (!exact_offered) return false;
 
     bool is_png = clip_ascii_eq_ci(mime, mlen, "image/png");
-    if (m->stream_len > 0) {
+    if (is_png && m->stream_png_len > 0) {
         MockOfferWriterArg *wa = (MockOfferWriterArg *)calloc(1, sizeof(*wa));
         CHECK(wa != NULL);
         wa->fd = fcntl(write_fd, F_DUPFD_CLOEXEC, 0);
         CHECK(wa->fd >= 0);
-        wa->is_png = is_png;
-        wa->total = m->stream_len;
+        wa->total = m->stream_png_len;
         CHECK(pthread_create(&m->last_th, NULL, mock_offer_writer_main, wa) == 0);
         m->has_th = true;
         return true;
@@ -209,6 +111,17 @@ static bool mock_offer_receive(void *ctx, uint64_t expected_gen, const char *mim
 
     const uint8_t *src = is_png ? m->png_data : m->text_data;
     size_t len = is_png ? m->png_len : m->text_len;
+    if (src && len > 32768u) {
+        MockOfferWriterArg *wa = (MockOfferWriterArg *)calloc(1, sizeof(*wa));
+        CHECK(wa != NULL);
+        wa->fd = fcntl(write_fd, F_DUPFD_CLOEXEC, 0);
+        CHECK(wa->fd >= 0);
+        wa->data = src;
+        wa->total = len;
+        CHECK(pthread_create(&m->last_th, NULL, mock_offer_writer_main, wa) == 0);
+        m->has_th = true;
+        return true;
+    }
     size_t off = 0;
     while (src && off < len) {
         ssize_t w = write(write_fd, src + off, len - off);
@@ -230,7 +143,7 @@ static void mock_offer_set(MockWlOffer *m, uint64_t gen, bool has_offer, bool ov
     m->snap.has_offer = has_offer;
     m->snap.overflow = overflow;
     snprintf(m->snap.mimes, sizeof(m->snap.mimes), "%s", mimes ? mimes : "");
-    m->stream_len = 0;
+    m->stream_png_len = 0;
     m->stall = false;
 }
 
@@ -378,7 +291,7 @@ static void test_wl_data_device_offer_poll(const char *root) {
 
     // 11. Oversize PNG (> 16 MiB) is rejected without hanging.
     mock_offer_set(&m, 23, true, false, "image/png\n");
-    m.stream_len = (16u * 1024u * 1024u) + 4096u;
+    m.stream_png_len = (16u * 1024u * 1024u) + 4096u;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
     mock_offer_join(&m);
@@ -503,7 +416,7 @@ static void test_wl_data_device_offer_poll(const char *root) {
 
     // Oversize PNG -> immediately re-copy prior PNG (inside 2s backoff) -> oversize PNG -> small text.
     mock_offer_set(&m, 47, true, false, "image/png\n");
-    m.stream_len = (16u * 1024u * 1024u) + 4096u;
+    m.stream_png_len = (16u * 1024u * 1024u) + 4096u;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
     mock_offer_join(&m);
@@ -513,7 +426,7 @@ static void test_wl_data_device_offer_poll(const char *root) {
     CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) > 0u);
 
     mock_offer_set(&m, 49, true, false, "image/png\n");
-    m.stream_len = (16u * 1024u * 1024u) + 4096u;
+    m.stream_png_len = (16u * 1024u * 1024u) + 4096u;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
     mock_offer_join(&m);
@@ -592,32 +505,14 @@ static void test_wl_data_device_offer_poll(const char *root) {
     mock_offer_set(&m, 63, true, false, "image/png\nx-kde-passwordManagerHint\n");
     CHECK(switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
     mock_offer_set(&m, 64, true, false, "image/png\n");
-    m.stream_len = (16u * 1024u * 1024u) + 4096u;
+    m.stream_png_len = (16u * 1024u * 1024u) + 4096u;
     n = switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out));
     CHECK(n == 10u && memcmp(out, "!too_large", 10u) == 0);
     mock_offer_join(&m);
 
-    // Re-enabling history must skip even a full-size copy made while paused.
-    const size_t limit = 256u * 1024u;
-    uint8_t *large = malloc(limit + 5u);
-    CHECK(large != NULL);
-    mock_offer_set(&m, 65, true, false, "text/plain\n");
-    m.stream_len = limit;
-    rc_before = m.receive_calls;
-    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
-    mock_offer_set(&m, 66, true, false, "text/plain\n");
-    m.stream_len = limit;
-    CHECK(switchblade_mac_clipboard_poll(1, large, limit + 5u) == 0u);
-    CHECK(m.receive_calls == rc_before + 2);
-    mock_offer_set(&m, 67, true, false, "text/plain\n");
-    m.stream_len = limit - 1u;
-    CHECK(switchblade_mac_clipboard_poll(1, large, limit + 5u) == limit - 1u);
-    mock_offer_join(&m);
-    free(large);
-
     // Data-control compositor, unset WAYLAND_DISPLAY, and forced wl-paste stay off the offer path.
     m.text_data = (const uint8_t *)"ignored"; m.text_len = 7;
-    mock_offer_set(&m, 68, true, false, "text/plain;charset=utf-8\n");
+    mock_offer_set(&m, 65, true, false, "text/plain;charset=utf-8\n");
     rc_before = m.receive_calls;
     g_test_wl_no_dc = false;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
@@ -639,6 +534,48 @@ static void test_wl_data_device_offer_poll(const char *root) {
     CHECK(n == 15u && memcmp(buf, "forced-wl-paste", 15u) == 0);
     CHECK(count_lines(logp) > 0);
     unsetenv("SWITCHBLADE_WL_PASTE_POLL");
+
+    // 20b. #1597: offer clipboard_sync matches CLIP_POLL_CAP (262,149) across re-summon offers.
+    {
+        const size_t poll_cap = 262149u;
+        uint8_t *big_in = (uint8_t *)malloc(300000u);
+        uint8_t *big_out = (uint8_t *)malloc(poll_cap);
+        CHECK(big_in != NULL && big_out != NULL);
+        const size_t lens[] = { 65535u, 65536u, 262144u, 262148u, 262149u, 300000u };
+        uint64_t g = 200u;
+        for (size_t i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+            rc_before = m.receive_calls;
+            memset(big_in, 'a', lens[i]);
+            m.text_data = big_in; m.text_len = lens[i];
+            mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+            CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+            mock_offer_join(&m);
+            mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+            CHECK(switchblade_mac_clipboard_poll(1, big_out, poll_cap) == 0u);
+            mock_offer_join(&m);
+            CHECK(m.receive_calls == rc_before + 2);
+            if (lens[i] == 262144u) {
+                m.text_len--;
+                mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+                CHECK(switchblade_mac_clipboard_poll(1, big_out, poll_cap) == m.text_len);
+                mock_offer_join(&m);
+            }
+        }
+        // New offer differing only at byte 65,536 is recorded after syncing a 200,000-byte clip.
+        memset(big_in, 'a', 200000u);
+        m.text_data = big_in; m.text_len = 200000u;
+        mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+        CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+        mock_offer_join(&m);
+        big_in[65536u] = 'b';
+        mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+        CHECK(switchblade_mac_clipboard_poll(1, big_out, poll_cap) == 200000u);
+        CHECK(big_out[65536u] == 'b');
+        mock_offer_join(&m);
+        m.text_data = NULL; m.text_len = 0;
+        free(big_out);
+        free(big_in);
+    }
 
     // 21. Even before an offer provider is registered, no_data_control sync skips spawning wl-paste.
     os_lin_wl_offer_register(NULL, NULL);

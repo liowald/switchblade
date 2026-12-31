@@ -92,21 +92,7 @@ priv fn app_exec_clip_action(mut st: LauncherState, host: HostHandle, action: Ro
                 app_set_toast(mut st, "Image file missing", now_ns)
             }
         }
-        RowActionKind.CopyResult => {
-            let is_img = ckind is ClipKind.Image
-            let ok = if is_img {
-                let ipath = st.clipboard.items[ci].image_path.clone()
-                app_clip_ensure_image_staged(st, ipath) && host_write_clipboard_image(host, ipath)
-            } else {
-                app_copy_clip_text(st, host, ci)
-            }
-            if ok {
-                host_haptic(host, HapticKind.Alignment)
-                app_after_clip_used(mut st, cid, if is_img { "Copied image" } else { "Copied clip" }, now_ns)
-            } else {
-                app_set_toast(mut st, if is_img { "Image file missing" } else { "Couldn’t copy to clipboard" }, now_ns)
-            }
-        }
+        RowActionKind.CopyResult => app_copy_clip(mut st, host, ci, false, now_ns)
         RowActionKind.QuickLook => {
             if live_io && (ckind is ClipKind.Image) {
                 if clip_encrypt_active(st) {

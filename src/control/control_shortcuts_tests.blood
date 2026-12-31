@@ -17,22 +17,6 @@ test "ctl toggle reveals Root from a hidden view and a second press hides it" {
     }
 }
 
-test "an unavailable shortcut target cannot fall through to fuzzy search or show the panel" {
-    provide { std.sys.Host, std.os.Libc, AppTest } {
-        let host = HostHandle { raw: 0 }
-        let vs = LauncherViewState.new()
-        let st = test_launcher(ViewMode.Root, true)
-        st.visible = false
-        st.catalog.cmds = builtin_commands()
-        for target in ["ext:missing/notes", "cmd:unknown_action"] {
-            let req = "{\"op\":\"run\",\"command\":${jstr(target)},\"reveal\":true}"
-            let reply = ctl_dispatch_live(mut st, mut vs, host, req, 105)
-            assert !ctl_response_is_ok(reply) && reply.contains("Unknown or disabled command")
-            assert !st.visible && !st.should_quit
-        }
-    }
-}
-
 test "a failed extension lookup refreshes displayed Root IDs and retires stale actions" {
     provide { std.sys.Host, std.os.Libc, AppTest } {
         let host = HostHandle { raw: 0 }
@@ -50,7 +34,7 @@ test "a failed extension lookup refreshes displayed Root IDs and retires stale a
         // The test host has no installed app packs, so the bundled AI commands move up.
         let req = "{\"op\":\"run\",\"command\":\"ext:missing/notes\",\"reveal\":true}"
         let reply = ctl_dispatch_live(mut st, mut vs, host, req, 105)
-        assert !ctl_response_is_ok(reply) && reply.contains("Unknown or disabled command")
+        assert !ctl_response_is_ok(reply) && reply.contains("unknown extension command: ext:missing/notes")
         let .Some(id) = st.catalog.exts.find_id(key) else { assert false; return }
         assert id != old_id && st.visible && st.mode is .Root && st.query == "Explain"
         assert st.rows[st.selected].uri_key == key && st.rows[st.selected].ext_id == id

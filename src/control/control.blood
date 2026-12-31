@@ -482,16 +482,10 @@ priv fn ctl_dispatch_live(
             st.should_quit = true
             ctl_ok_json("{\"quitting\":true}")
         }
-        ControlOp.Show => {
-            if !st.visible { app_summon(mut st, mut vs, host, now_ns) }
-            ctl_ok_json("{\"visible\":true}")
-        }
-        // Decide and act in one turn. A toggle starts at Root unless an edit is ready for review.
-        ControlOp.Hide | ControlOp.Toggle => {
-            if st.visible {
-                app_hide(mut st, host)
-            } else if parsed_op is ControlOp.Toggle {
-                st.panel.reset_to_root_on_show = true
+        ControlOp.Show | ControlOp.Hide | ControlOp.Toggle => {
+            if st.visible && !(parsed_op is ControlOp.Show) { app_hide(mut st, host) }
+            else if !st.visible && !(parsed_op is ControlOp.Hide) {
+                if parsed_op is ControlOp.Toggle { st.panel.reset_to_root_on_show = true }
                 app_summon(mut st, mut vs, host, now_ns)
             }
             ctl_ok_json("{\"visible\":${jbool(st.visible)}}")
@@ -544,12 +538,19 @@ priv fn ctl_dispatch_live(
                 .Some((row, if by_slug { "" } else { q_target.clone() }))
             } else if audio {
                 return ctl_err_json("Audio device unavailable")
-            } else if OverrideStore.ext_allows(st.overrides, q_target) && ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
+            } else if low.starts_with("cmd:") {
+                if deep_link_find_action(low[4..low.len()]) is .Some(act) && !deep_link_action_available(act, st.platform) {
+                    return ctl_err_json("$q_target: ${st.platform.unavailable()}")
+                }
+                return ctl_err_json("unknown command: $q_target")
+            } else if ExtRegistry.find_uri(st.catalog.exts, q_target) is .Some(ecmd) {
+                if !OverrideStore.ext_allows(st.overrides, q_target) {
+                    return ctl_err_json("extension command is disabled: $q_target")
+                }
                 let row = row_from_ext(ecmd, RowBuildFlags { pinned: OverrideStore.is_pinned(st.overrides, ecmd.uri_key), has_sel: app_script_selection(st).len() > 0 }, RankReceipt {})
                 .Some((row, ""))
-            } else if low.starts_with("ext:") || low.starts_with("cmd:") {
-                // An explicit, missing or disabled ID must never run a fuzzy search result.
-                return ctl_err_json("Unknown or disabled command")
+            } else if low.starts_with("ext:") {
+                return ctl_err_json("unknown extension command: $q_target")
             } else {
                 app_prepare_root_sources(mut st, host, q_target, now_ns)
                 let rows = ctl_live_root_rows(st, q_target, 5, true)

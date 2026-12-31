@@ -26,7 +26,7 @@
 } while (0)
 
 // Only handle 1 can represent a live window, backed by the fake clipboard tools.
-static bool g_test_headless = false;
+static bool g_test_headless = true;
 bool gui2_linux_shell_is_headless(uint64_t host) { return host != 1u || g_test_headless; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
@@ -38,6 +38,7 @@ bool os_lin_active_app(char *id, size_t id_sz, char *name, size_t name_sz) {
     if (name && name_sz) name[0] = 0;
     return false;
 }
+bool os_lin_active_target(OsLinActiveTarget *out) { if (out) memset(out, 0, sizeof(*out)); return false; }
 
 // Minimal deterministic stubs for icon_linux_render.c symbols used by icon_linux.c.
 void sb_icon_cairo_rrect(cairo_t *cr, double x, double y, double w, double h, double r) {
@@ -340,7 +341,7 @@ static void test_fc_face_index(void) {
     printf("PASS test_fc_face_index\n");
 }
 
-#include "wl_clip_offer_test_cases.h"
+#include "clip_sync_cap_test_cases.h"
 
 // ---- 2. Event-driven clipboard polling ----
 static void test_clip_gen_gate(const char *root) {
@@ -362,9 +363,8 @@ static void test_clip_gen_gate(const char *root) {
              "fi\n"
              "case \"$*\" in\n"
              "  *image/png*) exec /bin/cat \"%s\" ;;\n"
-             "esac\n"
-             "if [ -n \"$SB_TEXT_FILE\" ]; then exec /bin/cat \"$SB_TEXT_FILE\"; fi\n"
-             "printf '%%s' \"$SB_TEXT\"\n", logp, png);
+             "  *) printf '%%s' \"$SB_TEXT\" ;;\n"
+             "esac\n", logp, png);
     write_script(bin, "wl-paste", script);
     snprintf(script, sizeof(script), "#!/bin/sh\necho copy >> '%s'\n/bin/cat >/dev/null\n", logp);
     write_script(bin, "wl-copy", script);
@@ -381,7 +381,6 @@ static void test_clip_gen_gate(const char *root) {
 
     // Baseline (no watcher: gen = 0): 5 idle ticks spaced past the 120ms inspect cache TTL.
     g_test_gen = 0; g_test_exact = false;
-    test_clipboard_resume_helper(root);
     CHECK(switchblade_mac_clipboard_sync(1) == 1u);
     unlink(logp);
     for (int i = 0; i < 5; i++) {
@@ -777,6 +776,8 @@ static void test_reduced_motion(const char *root) {
     printf("PASS test_reduced_motion\n");
 }
 
+#include "wl_clip_offer_test_cases.h"
+
 int main(void) {
     char root[] = "/tmp/sb-perf-audio-XXXXXX";
     CHECK(mkdtemp(root) != NULL);
@@ -784,6 +785,7 @@ int main(void) {
     test_icon_atlas_grow();
     test_fc_face_index();
     test_clip_gen_gate(root);
+    test_clip_sync_cap(root);
     test_wl_data_device_offer_poll(root);
     test_clip_watch_hidden_wake(root);
     test_audio_read(root);

@@ -50,11 +50,10 @@ priv fn app_handle_mode_nav(mut st: LauncherState, mut vs: LauncherViewState, ho
             } else if mods.shift && key == KEY_RETURN && st.clipboard.paste_stack.len() > 0 {
                 app_exec_clip_action(mut st, host, RowActionKind.StackPasteNext, now_ns)
             } else if key == KEY_RETURN {
-                let act = match st.overrides.clip_enter_action {
-                    ClipEnterAction.Paste => RowActionKind.PasteClip
-                    ClipEnterAction.Copy => RowActionKind.CopyResult
+                match st.overrides.clip_enter_action {
+                    ClipEnterAction.Paste => app_exec_clip_action(mut st, host, RowActionKind.PasteClip, now_ns)
+                    ClipEnterAction.Copy => app_copy_selected_clip_and_hide(mut st, host, now_ns)
                 }
-                app_exec_clip_action(mut st, host, act, now_ns)
             } else {
                 app_step_list(mut st, mut vs, clip_list_viewport(st.input.clip_indices.len()), key, mods, now_ns)
             }
