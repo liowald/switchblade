@@ -160,6 +160,7 @@ static uint64_t linux_read_clipboard_text(uint8_t *buf, uint64_t cap,
 
 static uint64_t g_last_clip_hash         = 0;
 static bool     g_last_clip_oversize     = false;
+static bool     g_text_sync_pending      = false;
 static uint64_t g_last_img_hash          = 0;
 static OsLinClipGenGate g_clip_gate      = { 0 };
 static uint64_t g_self_text_hash         = 0;
@@ -168,12 +169,18 @@ static uint64_t g_self_write_until_ns    = 0;
 static uint64_t g_img_backoff_until_ns   = 0;
 static bool     g_img_oversize_logged    = false;
 
+// A failed TARGETS query does not prove that the previous text has gone away.
+static bool linux_clip_text_absent(ClipTypesSnap snap) {
+    return snap.empty || (snap.valid && (snap.concealed || !snap.has_text));
+}
+
 static bool linux_clip_begin_poll(ClipBackend be, bool is_img, uint64_t *out_gen) {
     bool changed = false;
     bool skip = os_lin_clip_gate_begin(&g_clip_gate, be == CLIP_BACKEND_WL, be == CLIP_BACKEND_XCLIP,
                                        is_img, &changed, out_gen);
     if (changed) {
         g_clip_snap.until_ns = 0;
+        g_text_sync_pending = false;
         g_last_clip_hash = g_last_img_hash = g_img_backoff_until_ns = 0;
         g_last_clip_oversize = false;
         g_img_oversize_logged = false;
@@ -237,6 +244,7 @@ static bool linux_write_clipboard_text(const uint8_t *text, uint64_t text_len, p
     char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : (be == CLIP_BACKEND_XCLIP ? argv_xc : argv_xs);
     bool ok = linux_write_clipboard_argv((char *const *)argv, text, (size_t)text_len, 250, out_pid);
     if (ok) {
+        g_text_sync_pending = false;
         g_img_backoff_until_ns = 0;
         g_img_oversize_logged = false;
         g_last_img_hash = 0;
@@ -312,6 +320,7 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
     ClipBackend be = pick_clip_read_backend();
     g_last_clip_hash = 0;
     g_last_clip_oversize = false;
+    g_text_sync_pending = false;
     g_last_img_hash = 0;
     g_self_text_hash = 0;
     g_self_img_hash = 0;
@@ -333,16 +342,20 @@ uint64_t switchblade_mac_clipboard_sync(uint64_t host) {
         g_clip_snap = (ClipTypesSnap){ 0 };
         return 1;
     }
-    const size_t sync_cap = OS_LIN_CLIP_SYNC_CAP;
-    uint8_t *tmp = (uint8_t *)malloc(sync_cap);
-    if (tmp) {
-        uint64_t n = switchblade_mac_read_clipboard(host, tmp, sync_cap);
-        if (n > 0) g_last_clip_hash = os_lin_fnv1a_bytes(tmp, (size_t)n);
-        free(tmp);
-    }
-    // Also seed g_last_img_hash so an existing PNG on the clipboard is skipped on startup.
     if (be == CLIP_BACKEND_WL || be == CLIP_BACKEND_XCLIP) {
+        // An empty/non-text snapshot from before resume cannot describe the current copy.
+        // Keep the backoff for a hung owner.
+        if (g_clip_snap.valid || g_clip_snap.empty) g_clip_snap.until_ns = 0;
+        bool empty_ok = false;
+        uint8_t *tmp = (uint8_t *)malloc(OS_LIN_CLIP_SYNC_CAP);
+        uint64_t n = tmp ? linux_read_clipboard_text(tmp, OS_LIN_CLIP_SYNC_CAP,
+                                                     &empty_ok, &g_last_clip_oversize) : 0;
+        if (n && !g_last_clip_oversize) g_last_clip_hash = os_lin_fnv1a_bytes(tmp, (size_t)n);
+        free(tmp);
         ClipTypesSnap snap = linux_clipboard_inspect(be);
+        // Without a change notification, recovery from a failed read may still be
+        // the paused clipboard. Use the first successful read as the baseline.
+        g_text_sync_pending = !n && !empty_ok && !g_last_clip_oversize && !linux_clip_text_absent(snap);
         if (snap.valid && !snap.concealed && snap.has_png) {
             size_t n = 0;
             uint8_t *img = linux_read_clipboard_png(be, snap.png_type, &n, NULL, NULL);
@@ -365,6 +378,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         return linux_clip_offer_active(false) ? linux_clip_poll_offer_text(host, buf, cap) : 0;
     }
     ClipTypesSnap snap = linux_clipboard_inspect(be);
+    if (linux_clip_text_absent(snap)) g_text_sync_pending = false;
     if (snap.empty || (snap.valid && snap.concealed)) {
         g_last_clip_hash = g_last_img_hash = 0;
         g_last_clip_oversize = false;
@@ -385,6 +399,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         // Never emit a truncated prefix as a complete clip; clear the hash so a later exact-cap
         // copy still records, and suppress the paired image fallback for this selection.
         buf[0] = '\0';
+        g_text_sync_pending = false;
         g_last_clip_hash = 0;
         g_last_img_hash = 0;
         g_last_clip_oversize = true;
@@ -392,6 +407,7 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
         return 0;
     }
     if (n == 0) {
+        if (empty_ok || linux_clip_text_absent(g_clip_snap)) g_text_sync_pending = false;
         if (empty_ok) {
             g_last_clip_hash = 0;
             g_last_clip_oversize = false;
@@ -406,6 +422,11 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
     g_last_clip_oversize = false;
     os_lin_clip_gate_done(&g_clip_gate, gen, true, false);
     uint64_t h = os_lin_fnv1a_bytes(buf, (size_t)n);
+    if (g_text_sync_pending) {
+        g_text_sync_pending = false;
+        g_last_clip_hash = h;
+        return 0;
+    }
     if (h == g_last_clip_hash) return 0;
     if (g_self_text_hash != 0 && h == g_self_text_hash && os_lin_mono_ns() <= g_self_write_until_ns) {
         g_self_text_hash = 0; g_last_clip_hash = h; return 0;
@@ -474,6 +495,7 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *d, u
         return linux_clip_offer_active(false) ? linux_clip_poll_offer_image(host, d, dl, o, oc) : 0;
     }
     ClipTypesSnap snap = linux_clipboard_inspect(be);
+    if (linux_clip_text_absent(snap)) g_text_sync_pending = false;
     if (snap.empty || (snap.valid && snap.concealed)) {
         g_last_clip_hash = g_last_img_hash = 0;
         g_last_clip_oversize = false;
@@ -564,6 +586,7 @@ static uint64_t linux_write_clipboard_image(const uint8_t *p, uint64_t pl, pid_t
     char *const *argv = (be == CLIP_BACKEND_WL) ? argv_wl : argv_xc;
     bool ok = linux_write_clipboard_argv((char *const *)argv, buf, got, 1000, out_pid);
     if (ok) {
+        g_text_sync_pending = false;
         g_img_backoff_until_ns = 0;
         g_img_oversize_logged = false;
         g_last_clip_hash = 0;
@@ -621,7 +644,11 @@ static uint64_t linux_write_clipboard_file(const uint8_t *p, uint64_t pl, pid_t 
             ok = linux_write_clipboard_argv(argv_xc, (const uint8_t *)uri, ulen, 250, out_pid);
         }
     }
-    if (ok) { g_clip_snap.until_ns = 0; g_last_clip_hash = 0; g_last_img_hash = 0; }
+    if (ok) {
+        g_clip_snap.until_ns = 0;
+        g_text_sync_pending = false;
+        g_last_clip_hash = g_last_img_hash = 0;
+    }
     return ok ? 1u : 0u;
 }
 
@@ -662,6 +689,7 @@ static bool linux_write_clipboard_secret(const uint8_t *text, uint64_t text_len,
     }
     if (ok) {
         g_clip_snap.until_ns = 0;
+        g_text_sync_pending = false;
         g_last_clip_hash = os_lin_fnv1a_bytes(text, (size_t)text_len);
     }
     return ok;

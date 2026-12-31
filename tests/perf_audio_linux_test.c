@@ -362,8 +362,9 @@ static void test_clip_gen_gate(const char *root) {
              "fi\n"
              "case \"$*\" in\n"
              "  *image/png*) exec /bin/cat \"%s\" ;;\n"
-             "  *) printf '%%s' \"$SB_TEXT\" ;;\n"
-             "esac\n", logp, png);
+             "esac\n"
+             "if [ -n \"$SB_TEXT_FILE\" ]; then exec /bin/cat \"$SB_TEXT_FILE\"; fi\n"
+             "printf '%%s' \"$SB_TEXT\"\n", logp, png);
     write_script(bin, "wl-paste", script);
     snprintf(script, sizeof(script), "#!/bin/sh\necho copy >> '%s'\n/bin/cat >/dev/null\n", logp);
     write_script(bin, "wl-copy", script);
@@ -380,7 +381,7 @@ static void test_clip_gen_gate(const char *root) {
 
     // Baseline (no watcher: gen = 0): 5 idle ticks spaced past the 120ms inspect cache TTL.
     g_test_gen = 0; g_test_exact = false;
-    test_clipboard_resume_without_watcher();
+    test_clipboard_resume_helper(root);
     CHECK(switchblade_mac_clipboard_sync(1) == 1u);
     unlink(logp);
     for (int i = 0; i < 5; i++) {

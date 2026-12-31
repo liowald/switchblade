@@ -4,20 +4,81 @@
 
 extern void os_lin_wl_offer_register(const OsLinWlOfferOps *ops, void *ctx);
 
-static void test_clipboard_resume_without_watcher(void) {
-    // A helper-based read used to hash just the first 65,535 bytes on resume.
-    static char paused[65537];
+static void test_clipboard_resume_helper(const char *root) {
+    // Use a file since a full-size clip exceeds Linux's per-environment-string limit.
+    char path[256];
+    snprintf(path, sizeof(path), "%s/paused.txt", root);
+    CHECK(setenv("SB_TEXT_FILE", path, 1) == 0);
     static uint8_t poll_buf[256u * 1024u + 5u];
-    for (size_t len = 65535u; len <= 65536u; len++) {
+    static char paused[sizeof(poll_buf) + 1u];
+    const size_t lengths[] = { 65535u, 65536u, 256u * 1024u, sizeof(poll_buf) - 1u };
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        size_t len = lengths[i];
         memset(paused, 'a', len);
         paused[len] = '\0';
-        CHECK(setenv("SB_TEXT", paused, 1) == 0);
+        write_file(path, paused, 0600);
         CHECK(switchblade_mac_clipboard_sync(1) == 1u);
         sleep_ms(135);
         CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+
+        // A same-length copy differing only in the last byte must still record once.
+        paused[len - 1u] = 'b';
+        write_file(path, paused, 0600);
+        CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == len);
+        CHECK(memcmp(poll_buf, paused, len) == 0);
+        CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
     }
+
+    // An authoritative watcher distinguishes a fresh copy of the very same bytes.
+    g_test_gen = 8; g_test_exact = true;
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+    g_test_gen++;
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+
+    // The watcher also identifies a genuine new copy after an unreadable baseline.
+    CHECK(unlink(path) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    write_file(path, paused, 0600);
+    g_test_gen++;
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
+    g_test_gen = 0; g_test_exact = false;
+
+    // An oversize baseline must not suppress a subsequent exact-fit copy of its prefix.
+    paused[sizeof(poll_buf) - 1u] = 'c';
+    write_file(path, paused, 0600);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    paused[sizeof(poll_buf) - 1u] = '\0';
+    write_file(path, paused, 0600);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == sizeof(poll_buf) - 1u);
+
+    // If the text read fails on resume, recovery cannot count as a new copy.
+    CHECK(unlink(path) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    write_file(path, paused, 0600);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+    CHECK(unsetenv("SB_TEXT_FILE") == 0);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 5u);
+    CHECK(memcmp(poll_buf, "alpha", 5u) == 0);
+
+    // A successfully read empty string is a valid baseline.
+    CHECK(setenv("SB_TEXT", "", 1) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
     CHECK(setenv("SB_TEXT", "alpha", 1) == 0);
     CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 5u);
+
+    // Resume inside the previous empty MIME snapshot's 120 ms cache window.
+    CHECK(setenv("SB_TYPES", "", 1) == 0);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+    CHECK(setenv("SB_TYPES", "text/plain;charset=utf-8\\n", 1) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, poll_buf, sizeof(poll_buf)) == 0u);
+    printf("PASS test_clipboard_resume_helper\n");
 }
 
 static void test_headless_clipboard(const char *imgs, const char *png, const char *logp) {
