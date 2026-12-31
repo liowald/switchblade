@@ -1,7 +1,7 @@
 /// AI Commands controller: runs a prompt extension command against the OpenCode server Ask AI uses.
-/// A hidden-panel hotkey reads the selection through Accessibility at run time. Paste commands
-/// silently replace the selected text on completion; result commands open the answer
-/// in the Ask AI view. Each run gets its own session, deleted afterwards unless continued in Chat.
+/// A hidden-panel hotkey reads the current selection. Paste commands require a pinned target.
+/// Linux shows the answer in Ask AI so the user can choose Paste, Copy or Continue in Chat.
+/// Each run gets its own session, deleted afterwards unless continued in Chat.
 namespace switchblade
 
 priv const AI_TOAST_ERR_MS: u64 = 2400
@@ -97,7 +97,8 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
         app_ai_notify(mut st, host, err, AI_TOAST_ERR_MS, now_ns)
         return ()
     }
-    let paste = ai_run_mode(cmd.mode) is AiRunMode.Paste
+    // Linux PRIMARY identifies text only. A delayed paste could land in another app.
+    let paste = !st.platform.is_linux() && ai_run_mode(cmd.mode) is AiRunMode.Paste
     if paste && !host_ai_pin_target(host) {
         app_ai_notify(mut st, host, "Can't paste into this app", AI_TOAST_ERR_MS, now_ns)
         return ()
