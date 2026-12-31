@@ -339,8 +339,13 @@ static void test_running_apps_detection(void) {
     make_fake_proc(proc_root, "999", "/usr/bin/selfapp", "selfapp\n");
     // Updated-while-running binary with " (deleted)" suffix.
     make_fake_proc(proc_root, "101", "/usr/bin/kitty (deleted)", "kitty\n");
-    // Long binary matched via 15-byte truncated comm.
+    // Long binary with 15-byte truncated comm confirmed via /proc/<pid>/cmdline.
     make_fake_proc(proc_root, "102", NULL, "very-long-app-n\n");
+    static const char long_cmd[] = "/usr/bin/very-long-app-name\0";
+    snprintf(p, sizeof(p), "%s/102/cmdline", proc_root);
+    write_bytes(p, long_cmd, sizeof(long_cmd) - 1u);
+    // Long binary with 15-byte truncated comm and NO cmdline must fail closed.
+    make_fake_proc(proc_root, "107", NULL, "unconfirmed-15-\n");
     // Wrapper-launched app matched via StartupWMClass (case-insensitive).
     make_fake_proc(proc_root, "103", "/opt/foo/myeditor", "myeditor\n");
     // Generic shell running; must not match a bash-only .desktop entry.
@@ -368,6 +373,8 @@ static void test_running_apps_detection(void) {
     write_file(p, "[Desktop Entry]\nType=Application\nName=Masked\nExec=/usr/bin/maskedapp\n");
     snprintf(p, sizeof(p), "%s/masked.desktop", user_apps);
     write_file(p, "[Desktop Entry]\nType=Application\nName=Masked\nExec=/usr/bin/maskedapp\nHidden=true\n");
+    snprintf(p, sizeof(p), "%s/unconfirmed.desktop", sys_apps);
+    write_file(p, "[Desktop Entry]\nType=Application\nName=Unconfirmed\nExec=/usr/bin/unconfirmed-15-app\n");
     snprintf(p, sizeof(p), "%s/stopped.desktop", sys_apps);
     write_file(p, "[Desktop Entry]\nType=Application\nName=Stopped\nExec=/usr/bin/notrunning\n");
 
@@ -389,12 +396,282 @@ static void test_running_apps_detection(void) {
     assert(strstr(s, "\tselfapp\n") == NULL);
     assert(strstr(s, "\tswitchblade\n") == NULL);
     assert(strstr(s, "\tmasked\n") == NULL);
+    assert(strstr(s, "\tunconfirmed\n") == NULL);
     assert(strstr(s, "\tstopped\n") == NULL);
 
     // Non-matching UID yields no running apps.
     assert(os_lin_running_apps_from(proc_root, dirs, 2, geteuid() + 1u, 999, buf, sizeof(buf)) == 0);
 
     rm_rf(base);
+}
+
+static void make_fake_proc_cmd(const char *proc_root, const char *pid, const char *exe_target,
+                               const char *comm, const void *cmdline, size_t cmdline_len) {
+    make_fake_proc(proc_root, pid, exe_target, comm);
+    if (cmdline) {
+        char cp[1024];
+        snprintf(cp, sizeof(cp), "%s/%s/cmdline", proc_root, pid);
+        write_bytes(cp, cmdline, cmdline_len);
+    }
+}
+
+static bool procs_match_exec(const OsLinProcName *procs, size_t np, const char *exec_line, const char *wm_class) {
+    OsLinAppTarget t;
+    os_lin_parse_exec_target(exec_line, wm_class, &t);
+    return os_lin_any_proc_matches_target(procs, np, &t);
+}
+
+static void test_comm_truncation_fails_closed(void) {
+    char base[] = "/tmp/sb-sys-comm-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char proc_root[512], p[1024];
+    snprintf(proc_root, sizeof(proc_root), "%s/proc", base);
+    assert(mkdir(proc_root, 0700) == 0);
+
+    // 301: omarchy-launch-shell running under /bin/bash; omarchy-launch-webapp is NOT running.
+    static const char c301[] = "/bin/bash\0/usr/bin/omarchy-launch-shell\0";
+    make_fake_proc_cmd(proc_root, "301", "/usr/bin/bash", "omarchy-launch-\n", c301, sizeof(c301) - 1u);
+
+    // 302: direct argv[0] with >15-byte basename (no readable exe).
+    static const char c302[] = "/usr/bin/sb-direct-exec-alpha\0--flag\0";
+    make_fake_proc_cmd(proc_root, "302", NULL, "sb-direct-exec-\n", c302, sizeof(c302) - 1u);
+
+    // 303: #!/bin/sh script with >15-byte basename.
+    static const char c303[] = "/bin/sh\0/usr/bin/sb-shebang-sh-alpha\0arg1\0";
+    make_fake_proc_cmd(proc_root, "303", "/usr/bin/dash", "sb-shebang-sh-a\n", c303, sizeof(c303) - 1u);
+
+    // 304 & 305: shell flags (-e, -euo pipefail) before script; also tests dedup keeps both
+    // processes when exe_base and 15-byte comm are identical but cmd_base differs.
+    static const char c304[] = "/bin/bash\0-e\0/usr/bin/sb-sh-flag-run-alpha\0";
+    static const char c305[] = "/bin/bash\0-euo\0pipefail\0/usr/bin/sb-sh-flag-run-beta\0";
+    make_fake_proc_cmd(proc_root, "304", "/usr/bin/bash", "sb-sh-flag-run-\n", c304, sizeof(c304) - 1u);
+    make_fake_proc_cmd(proc_root, "305", "/usr/bin/bash", "sb-sh-flag-run-\n", c305, sizeof(c305) - 1u);
+
+    // 306: /usr/bin/env with KEY=VAL and -u before bash script.
+    static const char c306[] = "/usr/bin/env\0FOO=1\0-u\0BAR\0bash\0/usr/local/bin/sb-env-bash-01-alpha\0";
+    make_fake_proc_cmd(proc_root, "306", "/usr/bin/env", "sb-env-bash-01-\n", c306, sizeof(c306) - 1u);
+
+    // 307: python3 -u running a script with >15-byte basename.
+    static const char c307[] = "python3\0-u\0/usr/bin/sb-py-script-0-alpha\0";
+    make_fake_proc_cmd(proc_root, "307", "/usr/bin/python3.12", "sb-py-script-0-\n", c307, sizeof(c307) - 1u);
+
+    // 308-312: inline-code / module flags must NEVER treat the code string as a script filename.
+    static const char c308[] = "bash\0-c\0sb-inline-code-bash\0";
+    static const char c309[] = "bash\0-ec\0sb-inline-code-bashec\0";
+    static const char c310[] = "node\0-e\0sb-inline-code-node\0";
+    static const char c311[] = "perl\0-e\0sb-inline-code-perl\0";
+    static const char c312[] = "python3\0-c\0sb-inline-code-pyc\0";
+    static const char c313[] = "python3\0-m\0sb-inline-code-pym\0";
+    make_fake_proc_cmd(proc_root, "308", "/usr/bin/bash", "sb-inline-code-\n", c308, sizeof(c308) - 1u);
+    make_fake_proc_cmd(proc_root, "309", "/usr/bin/bash", "sb-inline-code-\n", c309, sizeof(c309) - 1u);
+    make_fake_proc_cmd(proc_root, "310", "/usr/bin/node", "sb-inline-code-\n", c310, sizeof(c310) - 1u);
+    make_fake_proc_cmd(proc_root, "311", "/usr/bin/perl", "sb-inline-code-\n", c311, sizeof(c311) - 1u);
+    make_fake_proc_cmd(proc_root, "312", "/usr/bin/python3", "sb-inline-code-\n", c312, sizeof(c312) - 1u);
+    make_fake_proc_cmd(proc_root, "313", "/usr/bin/python3", "sb-inline-code-\n", c313, sizeof(c313) - 1u);
+
+    // 314: only the first non-option operand is inspected; later args/URLs are ignored.
+    static const char c314[] = "/bin/bash\0/usr/bin/other-helper\0https://example.com/sb-second-arg0-app\0";
+    make_fake_proc_cmd(proc_root, "314", "/usr/bin/bash", "sb-second-arg0-\n", c314, sizeof(c314) - 1u);
+
+    // 315: exact 15-byte comm backed by 20-byte cmdline (must not match 15-byte name).
+    static const char c315[] = "/usr/bin/sb-exact-15char-long\0";
+    make_fake_proc_cmd(proc_root, "315", NULL, "sb-exact-15char\n", c315, sizeof(c315) - 1u);
+
+    // 316: exact 15-byte comm backed by exact 15-byte cmdline (must match 15-byte name).
+    static const char c316[] = "/usr/bin/sb-exact-15only\0";
+    make_fake_proc_cmd(proc_root, "316", NULL, "sb-exact-15only\n", c316, sizeof(c316) - 1u);
+
+    // 317-321: missing, empty, unreadable, mismatched, and case-mismatched cmdline fail closed.
+    make_fake_proc_cmd(proc_root, "317", NULL, "sb-missing-cmd-\n", NULL, 0u);
+    make_fake_proc_cmd(proc_root, "318", NULL, "sb-empty-cmd-0-\n", "", 0u);
+    static const char c319[] = "/usr/bin/sb-unrd-cmd-00-app\0";
+    make_fake_proc_cmd(proc_root, "319", NULL, "sb-unrd-cmd-00-\n", c319, sizeof(c319) - 1u);
+    snprintf(p, sizeof(p), "%s/319/cmdline", proc_root);
+    assert(chmod(p, 0000) == 0);
+    static const char c320[] = "/usr/bin/totally-different\0";
+    make_fake_proc_cmd(proc_root, "320", NULL, "sb-mism-cmd-00-\n", c320, sizeof(c320) - 1u);
+    static const char c321[] = "/usr/bin/SB-CASE-CMD-00-app\0";
+    make_fake_proc_cmd(proc_root, "321", NULL, "sb-case-cmd-00-\n", c321, sizeof(c321) - 1u);
+
+    // 322: buffer-truncated argv[0] (4096+ bytes with no NUL inside the first 4096 bytes).
+    char big[4200];
+    memset(big, 'a', sizeof(big));
+    big[0] = '/';
+    static const char t1[] = "/sb-trunc-buf-1-app";
+    size_t t1_len = sizeof(t1) - 1u;
+    memcpy(big + 4096u - t1_len, t1, t1_len);
+    memcpy(big + 4096u, "-extra\0", 7u);
+    make_fake_proc_cmd(proc_root, "322", NULL, "sb-trunc-buf-1-\n", big, 4096u + 7u);
+
+    // 323: buffer-truncated script operand argv[1] (no NUL inside first 4096 bytes).
+    memset(big, 'b', sizeof(big));
+    static const char sh0[] = "/bin/sh\0/";
+    memcpy(big, sh0, sizeof(sh0) - 1u);
+    static const char t2[] = "/sb-trunc-buf-2-app";
+    size_t t2_len = sizeof(t2) - 1u;
+    memcpy(big + 4096u - t2_len, t2, t2_len);
+    make_fake_proc_cmd(proc_root, "323", "/usr/bin/dash", "sb-trunc-buf-2-\n", big, 4096u);
+
+    // 324: complete NUL-terminated argv[0] followed by a huge truncated trailing user arg.
+    memset(big, 'x', sizeof(big));
+    static const char t3[] = "/usr/bin/sb-trunc-arg-3-app\0";
+    memcpy(big, t3, sizeof(t3) - 1u);
+    make_fake_proc_cmd(proc_root, "324", NULL, "sb-trunc-arg-3-\n", big, sizeof(big));
+
+    // 325: <15-byte comm (14 bytes) matches exactly without cmdline or exe.
+    make_fake_proc_cmd(proc_root, "325", NULL, "sb-short-14chr\n", NULL, 0u);
+
+    // 326: >15-byte native binary matches via exe_base even without cmdline.
+    make_fake_proc_cmd(proc_root, "326", "/usr/bin/sb-native-long-alpha", "sb-native-long-\n", NULL, 0u);
+
+    OsLinProcName procs[64];
+    size_t np = os_lin_collect_running_procs(proc_root, geteuid(), 9999, procs, 64u);
+    assert(np > 0u);
+
+    // Shared 15-byte prefix: shell matches (including case-insensitive WMClass), webapp does not.
+    assert(procs_match_exec(procs, np, "/usr/bin/omarchy-launch-shell", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/omarchy-launch-webapp", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/omarchy-launch-", NULL));
+    assert(procs_match_exec(procs, np, "/bin/sh -c run", "Omarchy-Launch-Shell"));
+    assert(!procs_match_exec(procs, np, "/bin/sh -c run", "Omarchy-Launch-Webapp"));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-direct-exec-alpha", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-direct-exec-beta", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-shebang-sh-alpha", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-shebang-sh-apple", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-sh-flag-run-alpha", NULL));
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-sh-flag-run-beta", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-sh-flag-run-gamma", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/local/bin/sb-env-bash-01-alpha", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/local/bin/sb-env-bash-01-beta", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-py-script-0-alpha", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-py-script-0-beta", NULL));
+
+    assert(!procs_match_exec(procs, np, "sb-inline-code-bash", NULL));
+    assert(!procs_match_exec(procs, np, "sb-inline-code-bashec", NULL));
+    assert(!procs_match_exec(procs, np, "sb-inline-code-node", NULL));
+    assert(!procs_match_exec(procs, np, "sb-inline-code-perl", NULL));
+    assert(!procs_match_exec(procs, np, "sb-inline-code-pyc", NULL));
+    assert(!procs_match_exec(procs, np, "sb-inline-code-pym", NULL));
+    assert(!procs_match_exec(procs, np, "sb-second-arg0-app", NULL));
+
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-exact-15char", NULL));
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-exact-15char-long", NULL));
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-exact-15only", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-exact-15only-x", NULL));
+
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-missing-cmd-app", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-missing-cmd-", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-empty-cmd-0-app", NULL));
+    if (geteuid() != 0) {
+        assert(!procs_match_exec(procs, np, "/usr/bin/sb-unrd-cmd-00-app", NULL));
+    }
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-mism-cmd-00-app", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-case-cmd-00-app", NULL));
+
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-trunc-buf-1-app", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-trunc-buf-2-app", NULL));
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-trunc-arg-3-app", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-short-14chr", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-short-14chr-x", NULL));
+
+    assert(procs_match_exec(procs, np, "/usr/bin/sb-native-long-alpha", NULL));
+    assert(!procs_match_exec(procs, np, "/usr/bin/sb-native-long-beta", NULL));
+
+    snprintf(p, sizeof(p), "%s/319/cmdline", proc_root);
+    (void)chmod(p, 0600);
+    rm_rf(base);
+}
+
+static void test_live_quit_shared_comm_prefix(void) {
+    char base[] = "/tmp/sb-sys-live-XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char alpha[512], beta[512], alpha_desk[512], beta_desk[512], exact_desk[512], body[1024];
+    snprintf(alpha, sizeof(alpha), "%s/sb-test-prefix-alpha", base);
+    snprintf(beta, sizeof(beta), "%s/sb-test-prefix-beta", base);
+    write_file(alpha, "#!/bin/sh\nread _line\n");
+    write_file(beta, "#!/bin/sh\nread _line\n");
+    assert(chmod(alpha, 0700) == 0);
+    assert(chmod(beta, 0700) == 0);
+
+    snprintf(alpha_desk, sizeof(alpha_desk), "%s/alpha.desktop", base);
+    snprintf(body, sizeof(body), "[Desktop Entry]\nType=Application\nName=Alpha\nExec=%s\n", alpha);
+    write_file(alpha_desk, body);
+    snprintf(beta_desk, sizeof(beta_desk), "%s/beta.desktop", base);
+    snprintf(body, sizeof(body), "[Desktop Entry]\nType=Application\nName=Beta\nExec=%s\n", beta);
+    write_file(beta_desk, body);
+    snprintf(exact_desk, sizeof(exact_desk), "%s/exact.desktop", base);
+    snprintf(body, sizeof(body), "[Desktop Entry]\nType=Application\nName=Exact\nExec=%s/sb-test-prefix-\n", base);
+    write_file(exact_desk, body);
+
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        close(pfd[1]);
+        if (dup2(pfd[0], STDIN_FILENO) < 0) _exit(127);
+        if (pfd[0] != STDIN_FILENO) close(pfd[0]);
+        char *argv[] = { alpha, NULL };
+        execv(alpha, argv);
+        _exit(127);
+    }
+    close(pfd[0]);
+
+    // Wait until the child has exec'd and Linux has set its 15-byte truncated comm.
+    char cpath[128], comm[32];
+    snprintf(cpath, sizeof(cpath), "/proc/%d/comm", (int)pid);
+    bool ready = false;
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 10000000L };
+    for (int step = 0; step < 200; step++) {
+        FILE *f = fopen(cpath, "r");
+        if (f) {
+            comm[0] = 0;
+            if (fgets(comm, sizeof(comm), f) && strncmp(comm, "sb-test-prefix-\n", 16) == 0) ready = true;
+            fclose(f);
+            if (ready) break;
+        }
+        nanosleep(&ts, NULL);
+    }
+
+    int64_t q_beta = -99, fq_beta = -99, q_exact = -99, q_alpha = -99;
+    bool alive_after_beta = false, exited_after_alpha = false;
+    int st = 0;
+    if (ready) {
+        q_beta = switchblade_mac_app_lifecycle((const uint8_t *)beta_desk, strlen(beta_desk), SWITCHBLADE_APP_OP_QUIT);
+        fq_beta = switchblade_mac_app_lifecycle((const uint8_t *)beta_desk, strlen(beta_desk), SWITCHBLADE_APP_OP_FORCE_QUIT);
+        q_exact = switchblade_mac_app_lifecycle((const uint8_t *)exact_desk, strlen(exact_desk), SWITCHBLADE_APP_OP_QUIT);
+        alive_after_beta = (waitpid(pid, &st, WNOHANG) == 0 && kill(pid, 0) == 0);
+        if (alive_after_beta) {
+            q_alpha = switchblade_mac_app_lifecycle((const uint8_t *)alpha_desk, strlen(alpha_desk), SWITCHBLADE_APP_OP_QUIT);
+            for (int step = 0; step < 200; step++) {
+                pid_t wr = waitpid(pid, &st, WNOHANG);
+                if (wr == pid) { exited_after_alpha = true; break; }
+                nanosleep(&ts, NULL);
+            }
+        }
+    }
+
+    // Always reap the child before asserting.
+    close(pfd[1]);
+    if (!exited_after_alpha) {
+        (void)kill(pid, SIGKILL);
+        (void)os_lin_waitpid_nointr(pid, &st, 0);
+    }
+    rm_rf(base);
+
+    assert(ready);
+    assert(q_beta == 0);
+    assert(fq_beta == 0);
+    assert(q_exact == 0);
+    assert(alive_after_beta);
+    assert(q_alpha == 1);
+    assert(exited_after_alpha);
 }
 
 static void test_proc_net_tcp_and_live_port(void) {
@@ -441,9 +718,18 @@ static void test_proc_net_tcp_and_live_port(void) {
     assert(os_lin_find_pid_listen_port(base, 42, "node", socks, n) == 80u);
     assert(os_lin_find_pid_listen_port(base, 42, "opencode", socks, n) == 4096u);
 
-    // Live end-to-end check against /proc/net/tcp with an ephemeral loopback listener.
+    // Duplicate fd to an already-seen socket is deduplicated; all unique ports are returned.
+    snprintf(p, sizeof(p), "%s/9", fd_dir); assert(symlink("socket:[5004]", p) == 0); // 80 dup
+    uint16_t got[8] = { 0 };
+    assert(os_lin_find_pid_listen_ports(base, 42, "node", socks, n, got, 8) == 4u);
+    assert(got[0] == 80u && got[1] == 4096u && got[2] == 8080u && got[3] == 49374u);
+    assert(os_lin_find_pid_listen_ports(base, 42, "opencode", socks, n, got, 8) == 4u);
+    assert(got[0] == 4096u && got[1] == 49374u && got[2] == 80u && got[3] == 8080u);
+
+    // Live end-to-end check against /proc/net/tcp with two ephemeral loopback listeners.
     int sfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    assert(sfd >= 0);
+    int sfd2 = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(sfd >= 0 && sfd2 >= 0);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -455,6 +741,22 @@ static void test_proc_net_tcp_and_live_port(void) {
     assert(getsockname(sfd, (struct sockaddr *)&addr, &alen) == 0);
     uint16_t live_port = ntohs(addr.sin_port);
     assert(live_port > 0);
+
+    struct sockaddr_in addr2;
+    memset(&addr2, 0, sizeof(addr2));
+    addr2.sin_family = AF_INET;
+    addr2.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr2.sin_port = 0;
+    assert(bind(sfd2, (struct sockaddr *)&addr2, sizeof(addr2)) == 0);
+    assert(listen(sfd2, 1) == 0);
+    socklen_t alen2 = sizeof(addr2);
+    assert(getsockname(sfd2, (struct sockaddr *)&addr2, &alen2) == 0);
+    uint16_t live_port2 = ntohs(addr2.sin_port);
+    assert(live_port2 > 0 && live_port2 != live_port);
+    uint16_t lo = live_port < live_port2 ? live_port : live_port2;
+    uint16_t hi = live_port < live_port2 ? live_port2 : live_port;
+    char want_ports[32];
+    snprintf(want_ports, sizeof(want_ports), "%u,%u", (unsigned)lo, (unsigned)hi);
 
     size_t cap = 512u * 1024u;
     uint8_t *buf = (uint8_t *)malloc(cap);
@@ -470,13 +772,14 @@ static void test_proc_net_tcp_and_live_port(void) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
         if (strncmp(line, prefix, (size_t)plen) == 0) {
-            // pid \t cpu \t mem \t port \t comm \t exe
+            // pid \t cpu \t mem \t ports \t comm \t exe
             char *t1 = strchr(line, '\t');
             char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
             char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
-            assert(t3 != NULL);
-            uint64_t reported = gui2_parse_u64(t3 + 1, NULL);
-            assert(reported == (uint64_t)live_port);
+            char *t4 = t3 ? strchr(t3 + 1, '\t') : NULL;
+            assert(t3 != NULL && t4 != NULL);
+            size_t flen = (size_t)(t4 - (t3 + 1));
+            assert(flen == strlen(want_ports) && memcmp(t3 + 1, want_ports, flen) == 0);
             found_self = true;
             break;
         }
@@ -486,6 +789,7 @@ static void test_proc_net_tcp_and_live_port(void) {
     assert(found_self);
     free(buf);
     close(sfd);
+    close(sfd2);
     rm_rf(base);
 }
 
@@ -1002,12 +1306,107 @@ static void test_watch_multiple_roots(void) {
     rm_rf(base);
 }
 
+static void test_watch_regular_package_suffix_files(void) {
+    char base[] = "/tmp/sb_watch_pkg_XXXXXX";
+    assert(mkdtemp(base) != NULL);
+    char root[WL_PATH_CAP], stage[WL_PATH_CAP];
+    snprintf(root, sizeof(root), "%s/root", base);
+    snprintf(stage, sizeof(stage), "%s/stage", base);
+    assert(mkdir(root, 0700) == 0);
+
+    LinuxWatch *w = make_test_watch(root);
+    sb_watch_walk_root(w);
+
+    static const char *const keep_names[] = {
+        "backup.bundle", "backup.BUNDLE", "installer.pkg", "main.framework", "notes.txt",
+    };
+    char keep_paths[5][WL_PATH_CAP];
+    for (size_t i = 0; i < 5u; i++) {
+        snprintf(keep_paths[i], sizeof(keep_paths[i]), "%s/%s", root, keep_names[i]);
+        write_file(keep_paths[i], "x");
+    }
+
+    char app_file[WL_PATH_CAP], fw_dir[WL_PATH_CAP], fw_inner[WL_PATH_CAP];
+    char b_dir[WL_PATH_CAP], p_dir[WL_PATH_CAP];
+    snprintf(app_file, sizeof(app_file), "%s/Foo.app", root);
+    snprintf(fw_dir, sizeof(fw_dir), "%s/Kit.framework", root);
+    snprintf(fw_inner, sizeof(fw_inner), "%s/Kit.framework/inside.txt", root);
+    snprintf(b_dir, sizeof(b_dir), "%s/dir.bundle", root);
+    snprintf(p_dir, sizeof(p_dir), "%s/dir.pkg", root);
+    write_file(app_file, "x");
+    assert(mkdir(fw_dir, 0700) == 0);
+    write_file(fw_inner, "x");
+    assert(mkdir(b_dir, 0700) == 0);
+    assert(mkdir(p_dir, 0700) == 0);
+
+    sb_watch_read_events(w);
+    for (size_t i = 0; i < 5u; i++) assert(pending_has(w, keep_paths[i]));
+    assert(!pending_has(w, app_file));
+    assert(pending_has(w, fw_dir));
+    assert(!pending_has(w, fw_inner));
+    assert(pending_has(w, b_dir));
+    assert(pending_has(w, p_dir));
+
+    // Deletions of those regular files and package directories are queued too, while files inside
+    // a package directory are never watched or queued.
+    w->pending_len = 0;
+    w->files_dirty = false;
+    for (size_t i = 0; i < 5u; i++) assert(unlink(keep_paths[i]) == 0);
+    assert(unlink(fw_inner) == 0);
+    assert(rmdir(fw_dir) == 0);
+    assert(rmdir(b_dir) == 0);
+    assert(rmdir(p_dir) == 0);
+    sb_watch_read_events(w);
+    for (size_t i = 0; i < 5u; i++) assert(pending_has(w, keep_paths[i]));
+    assert(pending_has(w, fw_dir));
+    assert(!pending_has(w, fw_inner));
+    assert(pending_has(w, b_dir));
+    assert(pending_has(w, p_dir));
+
+    // Moved-in directory (watch_and_queue_tree) queues package directories as leaves without
+    // descending into them, and still skips .app entries.
+    w->pending_len = 0;
+    w->files_dirty = false;
+    assert(mkdir(stage, 0700) == 0);
+    char s_b[WL_PATH_CAP], s_p[WL_PATH_CAP], s_app[WL_PATH_CAP], s_fw[WL_PATH_CAP], s_fwi[WL_PATH_CAP];
+    snprintf(s_b, sizeof(s_b), "%s/nested.bundle", stage);
+    snprintf(s_p, sizeof(s_p), "%s/nested.pkg", stage);
+    snprintf(s_app, sizeof(s_app), "%s/Nested.app", stage);
+    snprintf(s_fw, sizeof(s_fw), "%s/Sub.framework", stage);
+    snprintf(s_fwi, sizeof(s_fwi), "%s/Sub.framework/secret.txt", stage);
+    write_file(s_b, "x");
+    write_file(s_p, "x");
+    write_file(s_app, "x");
+    assert(mkdir(s_fw, 0700) == 0);
+    write_file(s_fwi, "x");
+
+    char moved[WL_PATH_CAP], m_b[WL_PATH_CAP], m_p[WL_PATH_CAP], m_app[WL_PATH_CAP], m_fw[WL_PATH_CAP], m_fwi[WL_PATH_CAP];
+    snprintf(moved, sizeof(moved), "%s/moved", root);
+    snprintf(m_b, sizeof(m_b), "%s/nested.bundle", moved);
+    snprintf(m_p, sizeof(m_p), "%s/nested.pkg", moved);
+    snprintf(m_app, sizeof(m_app), "%s/Nested.app", moved);
+    snprintf(m_fw, sizeof(m_fw), "%s/Sub.framework", moved);
+    snprintf(m_fwi, sizeof(m_fwi), "%s/Sub.framework/secret.txt", moved);
+    assert(rename(stage, moved) == 0);
+    sb_watch_read_events(w);
+    assert(pending_has(w, m_b));
+    assert(pending_has(w, m_p));
+    assert(!pending_has(w, m_app));
+    assert(pending_has(w, m_fw));
+    assert(!pending_has(w, m_fwi));
+
+    free_test_watch(w);
+    rm_rf(base);
+}
+
 int main(void) {
     test_shader_bevel_present();
     test_x11_panel_placement();
     test_exec_basename_and_guards();
     test_flatpak_and_snap_isolation();
     test_running_apps_detection();
+    test_comm_truncation_fails_closed();
+    test_live_quit_shared_comm_prefix();
     test_proc_net_tcp_and_live_port();
     test_app_dirs_and_watcher_parity();
     test_panel_height_and_wayland_dims();
@@ -1016,6 +1415,7 @@ int main(void) {
     test_desktop_exec_unescaping_and_fields();
     test_watch_nested_and_renamed_dirs();
     test_watch_multiple_roots();
+    test_watch_regular_package_suffix_files();
     test_desktop_subfolder_scan_and_watch();
     printf("sys_linux_test: ok\n");
     return 0;

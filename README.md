@@ -11,12 +11,19 @@ A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https:/
 | Platform | |
 | --- | --- |
 | **macOS 15+**, Apple Silicon | [Disk image](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64-dmg) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/macos-arm64) |
-| **Windows 11 x64** | [Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip) |
-| **Linux x64**, Wayland or X11 | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
+| **Windows 11 x64** (Windows 10 21H2 / build 19044+ best-effort) | [Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip) |
+| **Linux x64**, Wayland or X11 | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [AUR](https://aur.archlinux.org/packages/switchblade-bin) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
+
+Or install with a package manager:
+
+```sh
+brew install --cask anomalyco/tap/switchblade   # macOS and Linux x64
+yay -S switchblade-bin                          # Arch Linux (AUR)
+```
 
 The Mac app is signed and notarized, the Windows builds are Authenticode-signed, and both update themselves.
 
-Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x`, start `switchblade --background`, then bind a shortcut to `switchblade` in your compositor.
+Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x` and start `switchblade --background`. The built-in Summon Hotkey defaults to `Alt+Space` on X11 and on Wayland compositors whose `GlobalShortcuts` portal assigns keys (configurable in onboarding and Settings › Hotkeys). On Hyprland, the portal registers the shortcut without assigning a key, so add a bind in your Hyprland config for `switchblade --toggle` (or bind the `global` dispatcher to `switchblade:sb-1`); on compositors without the portal, bind a shortcut to `switchblade --toggle`.
 
 ### Native workflows in this fork
 
@@ -40,7 +47,7 @@ Use `switchblade ext list --json` to find installed command IDs.
 - **Storage and Uninstall** (macOS): see what fills your disk, and remove apps with the files they leave behind.
 - **Everyday tools:** emoji, snippets, Quicklinks, translation, weather and timers.
 - **Extensions:** add commands with a text file, or write sandboxed WebAssembly plugins in Blood.
-- **Command line:** script the launcher with `switchblade ctl`, or connect an agent with `switchblade mcp`.
+- **Command line:** script the launcher with `switchblade <command>`, or connect an agent with `switchblade mcp`.
 
 > [!WARNING]
 > Uninstall normally moves apps to the Trash, but Homebrew removals are permanent. The optional Deep Clean runs Homebrew’s `--zap`, which can also delete data that isn’t on the list you reviewed.
@@ -67,7 +74,7 @@ cd switchblade
 ./scripts/build-linux.sh   # builds .build/switchblade
 ```
 
-**Windows 11 x64**, from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
+**Windows 11 x64** (Windows 10 21H2 / build 19044+ best-effort), from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
 
 ```sh
 ./scripts/install-toolchain.sh windows-x86_64

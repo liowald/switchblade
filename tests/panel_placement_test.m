@@ -43,5 +43,50 @@ int main(void) {
     assert(NSEqualRects(frame, NSMakeRect(45, 66, 750, 460)));
     frame = panel_placement(work, compact, 1.5, frame, &automatic);
     assert(NSEqualRects(frame, NSMakeRect(20, 458, 1125, 84))); // oversized: keep search reachable
+
+    // Resetting clears a dragged origin immediately and restores the default anchor
+    // across subsequent resizes and summons, while still allowing a later drag.
+    work = NSMakeRect(0, 0, 1440, 900);
+    panel_placement_reset(&automatic);
+    frame = panel_placement(work, full, 1, NSZeroRect, &automatic);
+    assert(NSEqualRects(frame, NSMakeRect(345, 264, 750, 460)));
+    NSRect dragged = NSMakeRect(120, 180, 750, 460);
+    frame = panel_placement(work, full, 1, dragged, &automatic);
+    assert(NSEqualRects(frame, dragged));
+    panel_placement_reset(&automatic);
+    assert(NSIsEmptyRect(automatic));
+    frame = panel_placement(work, full, 1, dragged, &automatic);
+    assert(NSEqualRects(frame, NSMakeRect(345, 264, 750, 460)));
+    frame = panel_placement(work, compact, 1, frame, &automatic);
+    assert(NSEqualRects(frame, NSMakeRect(345, 668, 750, 56)));
+    // Resetting while compact keeps the shared top edge (724) and forgets the drag.
+    NSRect dragged_compact = NSMakeRect(60, 520, 750, 56);
+    frame = panel_placement(work, compact, 1, dragged_compact, &automatic);
+    assert(NSEqualRects(frame, dragged_compact));
+    panel_placement_reset(&automatic);
+    frame = panel_placement(work, compact, 1, dragged_compact, &automatic);
+    assert(NSEqualRects(frame, NSMakeRect(345, 668, 750, 56)));
+
+    // Pointer-to-screen matching (#851): unflipped AppKit screen coordinates place the
+    // top row at y == NSMaxY(frame), which must belong to that display rather than falling
+    // back to the focused display or spilling onto a display stacked above it.
+    NSRect main_a = NSMakeRect(0, 0, 1440, 900);
+    NSRect side_b = NSMakeRect(1440, -180, 1920, 1080); // tops aligned at y = 900
+    assert(panel_screen_contains_mouse(NSMakePoint(1500, 900), side_b));
+    assert(!panel_screen_contains_mouse(NSMakePoint(1500, 900), main_a));
+    assert(panel_screen_contains_mouse(NSMakePoint(1500, 899), side_b));
+    assert(panel_screen_contains_mouse(NSMakePoint(1500, -179), side_b));
+    assert(!panel_screen_contains_mouse(NSMakePoint(1500, -180), side_b));
+    assert(panel_screen_contains_mouse(NSMakePoint(1440, 900), side_b));
+    assert(!panel_screen_contains_mouse(NSMakePoint(1440, 900), main_a));
+    assert(panel_screen_contains_mouse(NSMakePoint(0, 900), main_a));
+    assert(!panel_screen_contains_mouse(NSMakePoint(3360, 900), side_b));
+
+    NSRect above_b = NSMakeRect(0, 900, 1920, 1080); // stacked above main_a
+    assert(panel_screen_contains_mouse(NSMakePoint(100, 1980), above_b));
+    assert(!panel_screen_contains_mouse(NSMakePoint(100, 1980), main_a));
+    assert(panel_screen_contains_mouse(NSMakePoint(100, 900), main_a));
+    assert(!panel_screen_contains_mouse(NSMakePoint(100, 900), above_b));
+    assert(panel_screen_contains_mouse(NSMakePoint(100, 1), main_a));
     return 0;
 }

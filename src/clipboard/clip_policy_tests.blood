@@ -3,20 +3,24 @@
 namespace switchblade
 
 test "retention enums map, label, step and measure their windows" {
-    let labels: Vec<str> = ["7 Days", "30 Days", "3 Months", "1 Year", "Forever"]
-    let secs: Vec<i64> = [604800, 2592000, 7776000, 31536000, 0]
-    for i: u64 in 0..5 {
+    let labels: Vec<str> = ["7 Days", "30 Days", "3 Months", "1 Year", "Forever", "1 Hour", "1 Day"]
+    let secs: Vec<i64> = [604800, 2592000, 7776000, 31536000, 0, 3600, 86400]
+    for i: u64 in 0..7 {
         let r = ClipRetention.from_ix(i)
         assert r.ix() == i
         assert r.label() == labels[i]
         assert r.secs() == secs[i]
     }
     assert ClipRetention.from_ix(99) == ClipRetention.Quarter
-    assert ClipRetention.Week.step(true) == ClipRetention.Month
-    assert ClipRetention.Quarter.step(true) == ClipRetention.Year
-    assert ClipRetention.Forever.step(true) == ClipRetention.Week
-    assert ClipRetention.Week.step(false) == ClipRetention.Forever
-    assert ClipRetention.Forever == ClipRetention.Forever && ClipRetention.Week != ClipRetention.Month
+    let order: Vec<ClipRetention> = [
+        ClipRetention.Hour, ClipRetention.Day, ClipRetention.Week,
+        ClipRetention.Month, ClipRetention.Quarter, ClipRetention.Year, ClipRetention.Forever,
+    ]
+    for i: u64 in 0..order.len() {
+        assert order[i].step(true) == order[(i + 1) % order.len()]
+        assert order[i].step(false) == order[(i + order.len() - 1) % order.len()]
+    }
+    assert ClipRetention.Forever == ClipRetention.Forever && ClipRetention.Hour != ClipRetention.Day
 }
 
 test "max-items enums map, label, step and cap, and unlimited is zero" {
@@ -78,6 +82,19 @@ test "clip overrides only write non-default R, M, MB and E rows and read them ba
         assert std.text.contains(enc, "MB\t${preset.ix()}\n")
         assert OverrideStore.decode_tsv(enc).clip_max_bytes == preset
     }
+    let ret_cases: Vec<(ClipRetention, u64)> = [
+        (ClipRetention.Week, 0), (ClipRetention.Month, 1),
+        (ClipRetention.Year, 3), (ClipRetention.Forever, 4),
+        (ClipRetention.Hour, 5), (ClipRetention.Day, 6),
+    ]
+    for (preset, want_ix) in ret_cases {
+        let p = OverrideStore.new()
+        p.clip_retention = preset
+        let enc = OverrideStore.encode_tsv(p)
+        assert std.text.contains(enc, "R\t$want_ix\n")
+        assert OverrideStore.decode_tsv(enc).clip_retention == preset
+    }
+    assert OverrideStore.decode_tsv("R\t2\n").clip_retention == ClipRetention.Quarter
     o.clip_retention = ClipRetention.Forever
     o.clip_max_items = ClipMaxItems.Unlimited
     o.clip_max_bytes = ClipMaxBytes.Unlimited
@@ -134,23 +151,107 @@ test "default ignored password managers pre-seed, omit I rows until edited, and 
     assert OverrideStore.encode_tsv(empty_back) == empty_tsv
 }
 
-test "Windows clipboard defaults use executable source stems, not macOS bundle IDs" {
+test "default ignored password managers match each platform's source identifiers and stay under cap" {
+    let win = default_clip_ignored_apps_for(Platform.Windows)
+    let lin = default_clip_ignored_apps_for(Platform.Linux)
+    let mac = default_clip_ignored_apps_for(Platform.MacOS)
+    for list in [win.clone(), lin.clone(), mac.clone()] {
+        assert list.len() >= 8 && list.len() < 64
+        let seen: Map<str, bool> = Map.new()
+        for raw in list {
+            let low = std.text.lower(raw)
+            assert !seen.contains(low)
+            seen.insert(low, true)
+        }
+    }
+
+    for id in ["1password", "keepassxc", "bitwarden", "deadbolt", "stickypassword", "sticky_password", "protonpass", "nordpass", "buttercup", "pass"] {
+        assert win.contains(id)
+    }
+    assert !win.contains("com.1password.1password")
+
+    for id in [
+        "1password", "bitwarden", "com.bitwarden.desktop", "keepassxc", "org.keepassxc.keepassxc",
+        "deadbolt", "anomaly.deadbolt", "ly.anoma.deadbolt", "com.anomaly.deadbolt", "com.kitlangton.deadbolt",
+        "protonpass", "proton-pass", "me.proton.pass", "enpass", "dashlane", "lastpass",
+        "nordpass", "keeper", "keepersecurity", "roboform", "stickypassword", "sticky_password",
+        "passwords", "buttercup", "pass", "org.gnome.world.secrets", "seahorse", "kwalletmanager",
+    ] {
+        assert lin.contains(id)
+    }
+    assert !lin.contains("com.apple.Passwords") && !lin.contains("com.apple.keychainaccess")
+
+    for id in [
+        "com.1password.1password", "com.agilebits.onepassword7",
+        "anomaly.deadbolt", "ly.anoma.deadbolt", "com.anomaly.deadbolt", "com.kitlangton.deadbolt",
+        "com.apple.Passwords", "com.apple.keychainaccess",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+        "me.proton.pass.electron", "in.sinew.Enpass-Desktop.App",
+        "com.dashlane.Dashlane", "com.lastpass.lastpassmacdesktop",
+        "com.keepersecurity.passwordmanager", "com.nordsec.nordpass",
+        "com.SiberSystems.RoboForm", "pw.buttercup.desktop",
+    ] {
+        assert mac.contains(id)
+    }
+
+    let o = OverrideStore.new()
     if std.os.windows() {
-        assert default_clip_ignored_apps().contains("1password")
-        assert default_clip_ignored_apps().contains("keepassxc")
-        assert default_clip_ignored_apps().contains("bitwarden")
-        assert default_clip_ignored_apps().contains("deadbolt")
-        assert default_clip_ignored_apps().contains("stickypassword")
-        assert default_clip_ignored_apps().contains("sticky_password")
-        assert !default_clip_ignored_apps().contains("com.1password.1password")
-        let o = OverrideStore.new()
         assert clip_should_skip_source(o, "C:\\Program Files\\1Password\\1Password.exe", "1password")
         assert clip_should_skip_source(o, "", "Bitwarden")
         assert clip_should_skip_source(o, "deadbolt.exe", "deadbolt")
         assert clip_should_skip_source(o, "sticky_password.exe", "sticky_password")
+    } else if std.os.linux() {
+        assert clip_should_skip_source(o, "org.keepassxc.KeePassXC", "KeePassXC")
+        assert clip_should_skip_source(o, "anomaly.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "ly.anoma.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "pass", "pass")
+        assert !clip_should_skip_source(o, "compass", "Compass")
+        assert !clip_should_skip_source(o, "passport", "Passport")
     } else {
-        assert default_clip_ignored_apps().contains("com.1password.1password")
-        assert default_clip_ignored_apps().contains("org.keepassxc.keepassxc")
+        assert clip_should_skip_source(o, "anomaly.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "ly.anoma.deadbolt", "Deadbolt")
+        assert clip_should_skip_source(o, "com.1password.1password", "1Password")
+    }
+}
+
+test "native password-manager deny lists stay aligned across macOS, Linux, and Windows" {
+    provide { std.sys.Host } {
+        let mac_ax: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_mac.m")?
+        assert mac_ax.contains("return g2_is_password_manager_app_id(bid);")
+        let mac_util: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_mac_util.h")?
+        for needle in [
+            "\"anomaly.deadbolt\"", "\"ly.anoma.deadbolt\"",
+            "\"com.anomaly.deadbolt\"", "\"com.kitlangton.deadbolt\"",
+            "\"com.1password.\"", "\"com.agilebits.\"", "\"com.bitwarden.\"", "\"org.keepassxc.\"",
+            "\"com.apple.Passwords\"", "\"com.apple.keychainaccess\"",
+            "\"me.proton.pass\"", "\"in.sinew.Enpass\"", "\"com.dashlane.\"", "\"com.lastpass.\"",
+            "\"com.keepersecurity.\"", "\"com.nordpass.\"", "\"com.nordsec.nordpass\"",
+            "\"com.SiberSystems.RoboForm\"", "\"pw.buttercup.desktop\"",
+        ] {
+            assert mac_util.contains(needle)
+        }
+
+        let lin_sel: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_selection.h")?
+        for needle in [
+            "\"anomaly.deadbolt\"", "\"anomaly.deadbolt.\"",
+            "\"ly.anoma.deadbolt\"", "\"ly.anoma.deadbolt.\"",
+            "\"com.anomaly.deadbolt\"", "\"com.kitlangton.deadbolt\"",
+            "\"deadbolt\"", "\"1password\"", "\"bitwarden\"", "\"keepassxc\"",
+            "\"protonpass\"", "\"enpass\"", "\"dashlane\"", "\"lastpass\"",
+            "\"nordpass\"", "\"com.nordsec.nordpass\"", "\"keeper\"", "\"keepersecurity\"",
+            "\"roboform\"", "\"stickypassword\"", "\"sticky_password\"",
+            "\"passwords\"", "\"buttercup\"", "\"pass\"",
+        ] {
+            assert lin_sel.contains(needle)
+        }
+
+        let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
+        let win_snip: str = std.sys.Fs.read_text("libs/switchblade_host/win/snippets_win_core.h")?
+        for stem in default_clip_ignored_apps_for(Platform.Windows) {
+            let exe = "\"$stem.exe\""
+            assert win_clip.contains(exe)
+            assert win_snip.contains(exe)
+        }
     }
 }
 
@@ -364,7 +465,7 @@ test "clip policy defaults leave the history and snapshot on paste, 3 months, 2,
     assert h.max_bytes == ClipMaxBytes.Mb512 && h.enter_action == ClipEnterAction.Paste
     assert ClipMaxItems.TwoThousand.cap() == 2000
     assert ClipMaxBytes.Mb512.cap() == CLIP_MAX_TOTAL_BYTES
-    assert CLIP_MAX_BYTES == 262144 && CLIP_POLL_CAP == CLIP_MAX_BYTES + 1
+    assert CLIP_MAX_BYTES == 262144 && CLIP_POLL_CAP == CLIP_MAX_BYTES + 5 && CLIP_POLL_CAP == CLIP_CONTEXT_READ_CAP
     assert CLIP_MAX_TOTAL_BYTES == 512 * 1024 * 1024 && CLIP_DECODE_MAX_ROWS == 20000
 }
 
@@ -491,4 +592,166 @@ test "paste_deck_close and reset_gesture clear transient drag and fly-off fields
     ClipboardHistory.clear_unpinned(mut h)
     assert h.items.len() == 1 && h.items[0].id == c
     assert h.paste_stack.len() == 1 && h.paste_stack[0] == c
+}
+
+/// Models a pasteboard carrying only `TransientType`/`AutoGeneratedType`: explicit paste reads
+/// return text while history polling, context/placeholder/plugin reads, and script stdin return empty.
+priv layer TransientPasteClip: Clipboard {
+    fn write_text(host: HostHandle, text: str, kind: ClipboardWriteKind) -> bool { let _ = host; let _ = text; let _ = kind; true }
+    fn write_rich(host: HostHandle, text: str, rtf: str, html: str) -> bool { let _ = host; let _ = text; let _ = rtf; let _ = html; true }
+    fn write_image(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
+    fn write_file(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; true }
+    fn sync(host: HostHandle) { let _ = host }
+    fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
+    fn read_paste_line(host: HostHandle) -> str { let _ = host; "dictated line" }
+    fn read_paste_text(host: HostHandle) -> str { let _ = host; "dictated one\ndictated two" }
+    fn read_context(host: HostHandle) -> str { let _ = host; "" }
+    fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }
+    fn read_script(host: HostHandle) -> str { let _ = host; "" }
+    fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
+    fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }
+    fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
+    fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
+    fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
+    fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
+    fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
+    fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
+    fn start_paste_file(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
+}
+
+test "explicit Cmd+V uses the paste read path while history polling and context reads stay blocked" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, AppTest } { provide { TransientPasteClip } {
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        assert st.is_live()
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+        let raw = std.bytes.Bytes.zeroed(256)
+        let buf: [u8] = raw.slice_mut(0, 256)
+
+        // History polling, context/placeholder/plugin reads, and script stdin ignore transient items.
+        app_poll_clipboard(mut st, host, mut buf)
+        assert st.clipboard.items.len() == 0
+        assert app_read_clipboard_context(st, host) == ""
+        assert host_read_clipboard_script(host) == ""
+        app_snippets_refresh_clip(mut st, host)
+        assert st.catalog.snippet_clip == ""
+
+        // Root search Cmd+V pastes transient text.
+        app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 100)
+        assert st.query == "dictated line"
+
+        // Cmd+K actions filter Cmd+V pastes transient text.
+        st.overlay.actions.open = true
+        st.overlay.actions.query = ""
+        app_handle_key(mut st, mut vs, host, 'v', MOD_CMD, 110)
+        assert st.overlay.actions.query == "dictated line"
+        ActionsMenuState.close(mut st.overlay.actions)
+
+        // Chat / OpenCode Cmd+V pastes transient text.
+        let chat_st = test_launcher(ViewMode.Chat, false)
+        app_handle_key(mut chat_st, mut vs, host, 'v', MOD_CMD, 120)
+        assert chat_st.query == "dictated line"
+
+        // Translate Cmd+V pastes multi-line transient text (while opening Translate does not auto-stage it).
+        let tr_st = test_launcher(ViewMode.Root, false)
+        app_enter_mode(mut tr_st, mut vs, host, ViewMode.Translate)
+        assert tr_st.query == ""
+        app_handle_key(mut tr_st, mut vs, host, 'v', MOD_CMD, 130)
+        assert tr_st.query == "dictated one\ndictated two"
+
+        // Snippet editor Cmd+V pastes multi-line transient text into Content.
+        let sn_st = test_launcher(ViewMode.Snippets, false)
+        app_open_snippet_editor(mut sn_st, .None)
+        sn_st.overlay.snip_ed.field = SnippetField.Content
+        assert app_snip_editor_key(mut sn_st, host, 'v', KeyMods.from_bits(MOD_CMD), 140)
+        assert sn_st.overlay.snip_ed.content.text == "dictated one\ndictated two"
+
+        // Clipboard.Live routes only explicit paste reads to ReadClipboardForPaste.
+        let svc = std.sys.Fs.read_text("src/host/clipboard_service.blood")?
+        assert svc.contains("host_read_str(HostReadOp.ReadClipboardForPaste, host.raw, 4096, true)")
+        assert svc.contains("host_read_str(HostReadOp.ReadClipboardForPaste, host.raw, CLIP_CONTEXT_READ_CAP, false)")
+        assert svc.contains("host_read_str(HostReadOp.ReadClipboard, host.raw, CLIP_CONTEXT_READ_CAP, false)")
+        assert svc.contains("HostReadOp.ReadClipboard.read(host.raw)")
+    } }
+}
+
+test "load_clipboard_history distinguishes missing from unreadable clipboard.tsv and guards sweep and saves" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-clip-read-err-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+
+            let home = resolve_store_home("/fixture", tmp)
+            let tsv_path = host_data_path(home, "clipboard.tsv")
+            let img_dir = host_data_path(home, "clip-images")
+            let lp_dir = app_link_preview_cache_dir(home)
+            let img_path = "$img_dir/kept.png"
+            let lp_path = "$lp_dir/kept-thumb.png"
+            std.sys.Fs.make_dir_all(img_dir)?
+            std.sys.Fs.make_dir_all(lp_dir)?
+            let host = HostHandle { raw: 0 }
+
+            // Missing clipboard.tsv is a normal fresh install: orphan PNGs sweep and saves succeed.
+            std.sys.Fs.write(img_path, std.bytes.of_str("synthetic-img"))?
+            std.sys.Fs.write(lp_path, std.bytes.of_str("synthetic-thumb"))?
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.clipboard = load_clipboard_history(home)
+            assert !st.clipboard.read_failed && st.clipboard.skipped_rows == 0 && st.clipboard.items.len() == 0
+            assert clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 100)
+            assert !std.sys.Fs.exists(img_path)?
+            assert !std.sys.Fs.exists(lp_path)?
+            assert app_save_clipboard(st)
+            assert std.sys.Fs.exists(tsv_path)?
+
+            // Invalid UTF-8 sets read_failed, preserves cached PNGs, and refuses to overwrite on boot or pruning.
+            let bad_utf8: Vec<u8> = [0xff, 0xfe, 0x01]
+            std.sys.Fs.write(tsv_path, bad_utf8)?
+            std.sys.Fs.write(img_path, std.bytes.of_str("synthetic-img"))?
+            std.sys.Fs.write(lp_path, std.bytes.of_str("synthetic-thumb"))?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && st.clipboard.items.len() == 0 && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 100)
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+            assert std.sys.Fs.read(tsv_path)? == bad_utf8
+            ClipboardHistory.set_recording(mut st.clipboard, true)
+            assert ClipboardHistory.record(mut st.clipboard, "ephemeral", 10)
+            st.overrides.clip_retention = ClipRetention.Week
+            app_clip_apply_limits(mut st, host, 10 + ClipRetention.Week.secs() + 1)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.read(tsv_path)? == bad_utf8
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+
+            // Non-regular file (directory) at clipboard.tsv also sets read_failed on POSIX and Windows.
+            std.sys.Fs.remove_tree(tsv_path)?
+            std.sys.Fs.make_dir_all(tsv_path)?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 200)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.stat(tsv_path)?.kind is std.sys.FileKind.Dir
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+
+            // File over STORE_PRIVATE_MAX_BYTES also sets read_failed and stays untouched.
+            std.sys.Fs.remove_tree(tsv_path)?
+            let oversized_len = STORE_PRIVATE_MAX_BYTES + 1
+            let oversized: Vec<u8> = Vec.filled(oversized_len, 'a')
+            std.sys.Fs.write(tsv_path, oversized)?
+            st.clipboard = load_clipboard_history(home)
+            assert st.clipboard.read_failed && !clip_sweep_allowed(st.clipboard)
+            app_clip_apply_limits(mut st, host, 300)
+            assert !app_save_clipboard(st)
+            assert std.sys.Fs.stat(tsv_path)?.len == oversized_len
+            assert std.sys.Fs.exists(img_path)?
+            assert std.sys.Fs.exists(lp_path)?
+        }
+    }
 }

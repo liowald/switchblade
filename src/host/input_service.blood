@@ -8,6 +8,8 @@ pub service Input {
     fn unregister_hotkey(host: HostHandle, hotkey_id: u64)
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool
     fn unregister_summon_hotkey(host: HostHandle)
+    fn read_summon_hotkey(host: HostHandle) -> str
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str
     fn hotkey_recorder(host: HostHandle, enabled: bool)
     fn hyperkey_read_mapping(host: HostHandle) -> str
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus
@@ -24,6 +26,8 @@ pub service Input {
     fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64
     fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool
     fn ai_capture_selection(host: HostHandle) -> u64
+    fn ai_edit_capture(host: HostHandle) -> u64
+    fn ai_edit_context(host: HostHandle) -> str
     fn ai_selection_handoff(host: HostHandle, anchor: u64) -> u64
     fn ai_replace_selection(host: HostHandle, seq: u64, source: str, text: str) -> u64
     fn ai_replace_status(host: HostHandle, seq: u64) -> u64
@@ -38,14 +42,38 @@ pub service Input {
 /// `Input` on the native `ui.WindowHost` and `switchblade_host.DesktopHost` bridges.
 pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost } {
     fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool {
+        if keycode == SUMMON_KEY_DOUBLE_TAP {
+            if host.raw == 0 || !summon_double_tap_supported(Platform.detect(), mods) { return false }
+            if switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, mods.to_u64()) == 0 { return false }
+            let _ = ui.WindowHost.unregister_hotkey(host.raw, hotkey_id)
+            return true
+        }
+        if host.raw != 0 {
+            let _ = switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, 0)
+        }
         ui.WindowHost.register_hotkey(host.raw, hotkey_id, keycode, mods.to_u64()) != 0
     }
 
     fn unregister_hotkey(host: HostHandle, hotkey_id: u64) {
+        if host.raw != 0 {
+            let _ = switchblade_host.DesktopHost.set_double_tap_hotkey(host.raw, hotkey_id, 0)
+        }
         let _ = ui.WindowHost.unregister_hotkey(host.raw, hotkey_id)
     }
 
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool {
+        if keycode == SUMMON_KEY_COPILOT {
+            if host.raw == 0 || !Platform.detect().is_windows() { return false }
+            if switchblade_host.DesktopHost.set_summon_keys(host.raw, keycode, mods.to_u64()) == 0 { return false }
+            let _ = ui.WindowHost.unregister_hotkey(host.raw, HOTKEY_TOGGLE_ID)
+            return true
+        }
+        if keycode == SUMMON_KEY_DOUBLE_TAP {
+            if host.raw == 0 || !summon_double_tap_supported(Platform.detect(), mods) { return false }
+            if switchblade_host.DesktopHost.set_summon_keys(host.raw, keycode, mods.to_u64()) == 0 { return false }
+            let _ = ui.WindowHost.unregister_hotkey(host.raw, HOTKEY_TOGGLE_ID)
+            return true
+        }
         if ui.WindowHost.register_hotkey(host.raw, HOTKEY_TOGGLE_ID, keycode, mods.to_u64()) == 0 { return false }
         let _ = switchblade_host.DesktopHost.set_summon_keys(host.raw, keycode, mods.to_u64())
         true
@@ -54,6 +82,16 @@ pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost 
     fn unregister_summon_hotkey(host: HostHandle) {
         let _ = switchblade_host.DesktopHost.set_summon_keys(host.raw, SUMMON_KEYS_OFF, 0)
         let _ = ui.WindowHost.unregister_hotkey(host.raw, HOTKEY_TOGGLE_ID)
+    }
+
+    fn read_summon_hotkey(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.SummonHotkeyTrigger.read(host.raw)
+    }
+
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str {
+        if host.raw == 0 || hotkey_id == 0 { return "" }
+        HostReadOp.HotkeyTrigger { id: hotkey_id }.read(host.raw)
     }
 
     fn hotkey_recorder(host: HostHandle, enabled: bool) {
@@ -139,6 +177,16 @@ pub layer Input.Live: Input needs { ui.WindowHost, switchblade_host.DesktopHost 
         switchblade_host.DesktopHost.ai_capture_selection(host.raw)
     }
 
+    fn ai_edit_capture(host: HostHandle) -> u64 {
+        if host.raw == 0 { return 0 }
+        switchblade_host.DesktopHost.ai_edit_capture(host.raw)
+    }
+
+    fn ai_edit_context(host: HostHandle) -> str {
+        if host.raw == 0 { return "" }
+        HostReadOp.AiEditContext.read(host.raw)
+    }
+
     fn ai_selection_handoff(host: HostHandle, anchor: u64) -> u64 {
         if host.raw == 0 { return 0 }
         switchblade_host.DesktopHost.ai_selection_handoff(host.raw, anchor)
@@ -191,6 +239,8 @@ pub layer Input.Demo: Input {
     fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
     fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; true }
     fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
+    fn read_summon_hotkey(host: HostHandle) -> str { let _ = host; "" }
+    fn read_hotkey_trigger(host: HostHandle, hotkey_id: u64) -> str { let _ = host; let _ = hotkey_id; "" }
     fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
     fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
@@ -207,6 +257,8 @@ pub layer Input.Demo: Input {
     fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
     fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
     fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; 0 }
+    fn ai_edit_capture(_host: HostHandle) -> u64 { 0 }
+    fn ai_edit_context(_host: HostHandle) -> str { "" }
     fn ai_selection_handoff(_host: HostHandle, _anchor: u64) -> u64 { 0 }
     fn ai_replace_selection(_host: HostHandle, _seq: u64, _source: str, _text: str) -> u64 { 0 }
     fn ai_replace_status(_host: HostHandle, _seq: u64) -> u64 { 0 }

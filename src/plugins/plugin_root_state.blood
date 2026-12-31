@@ -7,6 +7,14 @@ priv const PLUGIN_INLINE_MAX_PROVIDERS: u64 = 8
 priv const PLUGIN_INLINE_MAX_PER_PROVIDER: u64 = 5
 priv const PLUGIN_INLINE_MAX_TOTAL: u64 = 10
 
+/// Pending two-step confirmation for an inline Root plugin action with `confirm` text or `destructive = true`.
+@derive(Eq)
+pub struct PendingInlinePluginConfirm {
+    pub uri_key: str
+    pub action_id: str
+    pub item_id: str
+}
+
 /// One active or lazily spawned `mode = "inline"` WASM search provider.
 pub struct InlineProvider {
     pub uri_key: str = ""
@@ -26,6 +34,9 @@ pub struct InlineProvider {
     pub last_query: str = ""
     /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this provider.
     pub req_map: Vec<(u64, u64)> = []
+    pub yield_pending: bool = false
+    /// Cached earliest monotonic timer deadline (ms) for zero-alloc `app_wait_ms_for`.
+    pub next_timer_ms: Option<u64> = .None
     pub trapped: bool = false
 }
 
@@ -51,8 +62,27 @@ pub struct PluginWidgetEntry {
     pub trapped: bool = false
 }
 
+/// One live `[hooks]` WASM plugin instance kept open across a single panel show/hide session.
+pub struct PluginHookEntry {
+    pub slug: str = ""
+    pub pack_title: str = ""
+    pub wasm_path: str = ""
+    pub version: str = ""
+    pub hooks: ExtHooks = ExtHooks {}
+    pub grants: plugin.Grants = plugin.Grants {}
+    pub inst: Option<plugin.host.PluginInstance> = .None
+    pub instance_id: u64 = 0
+    /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this hook session.
+    pub req_map: Vec<(u64, u64)> = []
+    pub yield_pending: bool = false
+    /// Cached earliest monotonic timer deadline (ms) for zero-alloc `app_wait_ms_for`.
+    pub next_timer_ms: Option<u64> = .None
+    pub trapped: bool = false
+}
+
 /// Root-level WASM plugin state: debounced inline search providers, cached widget cards,
-/// and the monotonic instance ID counter shared with `ViewMode.Plugin` for HTTP routing.
+/// opt-in panel lifecycle hook sessions, and the monotonic instance ID counter shared with
+/// `ViewMode.Plugin` for HTTP routing.
 pub struct PluginRootState {
     pub inline_due_ns: u64 = 0
     pub inline_pending_query: str = ""
@@ -60,6 +90,9 @@ pub struct PluginRootState {
     /// `(uri_key, action_id, item_id)` entries indexed by `RowActionKind.PluginAction { index }`.
     pub inline_menu_actions: Vec<(str, str, str)> = []
     pub plugin_widgets: Vec<PluginWidgetEntry> = []
+    pub hook_plugins: Vec<PluginHookEntry> = []
+    /// True after `on_show` has run for the current visible panel session.
+    pub hooks_shown: bool = false
     pub next_instance_id: u64 = 1
 }
 
@@ -83,9 +116,9 @@ priv fn plugin_has_enabled_inline(exts: ExtRegistry, overrides: OverrideStore) -
     false
 }
 
-/// True when `row` is a trailing Root fallback row (Ask AI, web search quicklink, or dictionary fallback).
+/// True when `row` is a trailing Root fallback row (Search Files, Ask AI, web search quicklink, or dictionary fallback).
 priv fn plugin_row_is_fallback(row: DisplayRow) -> bool {
-    if row.kind is DisplayRowKind.Command && row.ask_prompt.len() > 0 {
+    if row_is_cmd_fallback(row) {
         return true
     }
     if row.kind is DisplayRowKind.Quicklink && row.uri_key.len() == 0 {
@@ -201,10 +234,27 @@ priv fn plugin_inline_find_item(pr: PluginRootState, uri_key: str, item_id: str)
     .None
 }
 
+priv fn plugin_inline_find_action(pr: PluginRootState, uri_key: str, item_id: str, action_id: str) -> Option<plugin.Action> {
+    if action_id.len() == 0 { return .None }
+    let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
+    for a in it.actions {
+        if a.id == action_id { return .Some(a.clone()) }
+    }
+    .None
+}
+
 /// First non-destructive action `(action_id, item_id, title)` for a `PluginInline` Root row.
 priv fn plugin_inline_primary_action(pr: PluginRootState, uri_key: str, item_id: str) -> Option<(str, str, str)> {
     let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
     plugin_first_safe_action(it.actions, it.id)
+}
+
+/// First action `(action_id, item_id, title)` matching `(key, mods)` for a `PluginInline` Root row.
+priv fn plugin_inline_shortcut_action(pr: PluginRootState, uri_key: str, item_id: str, key: u32, mods: KeyMods) -> Option<(str, str, str)> {
+    let want = plugin_format_chord(key, mods)
+    if want.len() == 0 { return .None }
+    let it = plugin_inline_find_item(pr, uri_key, item_id) ?? return .None
+    plugin_find_shortcut_in(it.actions, it.id, want)
 }
 
 /// Build the `⌘K` actions list for a `PluginInline` Root row and record dispatch targets.
@@ -224,7 +274,7 @@ priv fn build_plugin_inline_actions(mut pr: PluginRootState, uri_key: str, item_
             "arrow.right"
         }
         let title = if a.title.len() > 0 { a.title.clone() } else { a.id.clone() }
-        out.push(act_make(RowActionKind.PluginAction { index: idx }, title, sym, a.shortcut))
+        out.push(act_make(RowActionKind.PluginAction { index: idx }, title, sym, plugin_format_shortcut(a.shortcut)))
     }
     out
 }
@@ -263,20 +313,44 @@ priv fn plugin_widget_to_active(e: PluginWidgetEntry) -> Option<ActiveWidget> {
         detail,
         trail,
         icon_ink: ink,
+        plugin_key: e.key.clone(),
         plugin_slug: e.slug.clone(),
         plugin_command: card.command.clone(),
         plugin_arg: card.arg.clone(),
     })
 }
 
-/// Append cached plugin widget cards from enabled packs until `active` reaches `WIDGET_STRIP_MAX`.
+/// Display title for a plugin widget row in Root Widgets and its toggle/reorder toasts.
+priv fn plugin_widget_row_title(e: PluginWidgetEntry) -> str {
+    if e.title.len() > 0 { e.title.clone() }
+    else if e.pack_title.len() > 0 { e.pack_title.clone() }
+    else if e.name.len() > 0 { e.name.clone() }
+    else { widget_kind_title(WidgetKind.Plugin) }
+}
+
+/// Index of an installed, pack-enabled `PluginWidgetEntry` matching `key`, or `.None`.
+priv fn plugin_widget_find_enabled(entries: Vec<PluginWidgetEntry>, overrides: OverrideStore, key: str) -> Option<u64> {
+    if key.len() == 0 { return .None }
+    for i: u64 in 0..entries.len() {
+        let e = entries[i]
+        if e.key == key && OverrideStore.ext_allows(overrides, ext_pack_key(e.slug)) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Append cached plugin widget cards from enabled packs that have no explicit slot in `config`
+/// yet, until `active` reaches `WIDGET_STRIP_MAX`.
 priv fn plugin_append_active_widgets(
     mut active: Vec<ActiveWidget>,
     entries: Vec<PluginWidgetEntry>,
     overrides: OverrideStore,
+    config: WidgetConfig,
 ) {
     for e in entries {
         if active.len() >= WIDGET_STRIP_MAX { break () }
+        if widget_slots_contains_plugin(config.slots, e.key) { continue }
         if !OverrideStore.ext_allows(overrides, ext_pack_key(e.slug)) { continue }
         if plugin_widget_to_active(e) is .Some(aw) {
             active.push(aw)
@@ -284,13 +358,63 @@ priv fn plugin_append_active_widgets(
     }
 }
 
-/// Earliest wakeup delay in milliseconds for the debounced inline Root query, or `.None`.
+/// Store a rendered `plugin.View` on an `InlineProvider`, capping items to `PLUGIN_INLINE_MAX_PER_PROVIDER`.
+priv fn plugin_inline_store_view(mut p: InlineProvider, view: plugin.View) {
+    match view {
+        .Inline(iv) => {
+            let capped: Vec<plugin.ListItem> = []
+            let n = std.num.min(iv.items.len(), PLUGIN_INLINE_MAX_PER_PROVIDER)
+            for i: u64 in 0..n {
+                capped.push(iv.items[i].clone())
+            }
+            p.items = move capped
+            p.loading = iv.loading
+            p.fallback_only = iv.fallback_only
+        }
+        _ => {
+            p.items.clear()
+            p.loading = false
+            p.fallback_only = false
+        }
+    }
+}
+
+/// Pop one due timer from `slot` (if present) and return `(popped, next_timer_ms)`.
+priv fn plugin_pop_due_timer(
+    mut slot: Option<plugin.host.PluginInstance>,
+    mono_ms: u64,
+) -> (Option<(plugin.TimerId, u32)>, Option<u64>) {
+    let taken = std.mem.replace(mut slot, Option<plugin.host.PluginInstance>.None)
+    let .Some(inst) = taken else { return (.None, .None) }
+    let popped = inst.pop_due_timer(mono_ms)
+    let next = inst.next_timer_ms()
+    slot = .Some(move inst)
+    (popped, next)
+}
+
+/// Earliest wakeup delay in milliseconds for inline Root queries, yields, or timers, or `.None`.
 @budget(max_heap_allocs: 0)
 priv fn plugin_inline_next_wait_ms(st: LauncherState, now_ns: u64) -> Option<u64> {
     if !st.visible || !(st.mode is ViewMode.Root) { return .None }
+    let best: Option<u64> = .None
     let due = st.live.plugin_root.inline_due_ns
-    if due == 0 { return .None }
-    if now_ns >= due { return .Some(1) }
-    let rem_ms = (due - now_ns + 999_999) / 1_000_000
-    .Some(if rem_ms == 0 { 1 } else { rem_ms })
+    if due > 0 {
+        if now_ns >= due { return .Some(1) }
+        let rem_ms = (due - now_ns + 999_999) / 1_000_000
+        best = .Some(if rem_ms == 0 { 1 } else { rem_ms })
+    }
+    let mono_ms = now_ns / 1_000_000
+    for i: u64 in 0..st.live.plugin_root.inline_providers.len() {
+        let p = st.live.plugin_root.inline_providers[i]
+        if p.trapped || p.inst is .None { continue }
+        if p.yield_pending { return .Some(1) }
+        if p.next_timer_ms is .Some(deadline_ms) {
+            let w = if mono_ms >= deadline_ms { 1 } else { deadline_ms - mono_ms }
+            best = match best {
+                .Some(cur) => .Some(std.num.min(cur, w))
+                .None => .Some(w)
+            }
+        }
+    }
+    best
 }

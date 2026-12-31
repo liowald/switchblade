@@ -44,7 +44,9 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "ctl_framing.h"
 #include "switchblade_abi.h"
+#include "scripts_win_core.h"
 
 // libs/ui/win/shell_win.c exports the event queue; kept as a plain extern so this slice stays
 // linkable in a standalone harness. A weak host->HWND hook lets us refuse work in headless mode
@@ -55,7 +57,10 @@ extern void *ui_win_hwnd_for_host(uint64_t host) __attribute__((weak));
 #define WB_SCRIPT_OUT_MAX      (32u * 1024u)
 #define WB_SCRIPT_TIMEOUT_MS   15000u
 #define WB_EXT_NET_TIMEOUT_MS  120000u
-#define WB_SCRIPT_DETACHED_BIT 512u
+#define WB_SCRIPT_DETACHED_BIT  512u
+#define WB_SCRIPT_ARGV_NUL_BIT  2048u
+#define WB_SCRIPT_TRUNCATED_BIT 4096u
+#define WB_SCRIPT_MAX_ARGS     3
 #define WB_SCRIPT_RING_CAP     16
 #define WB_SCRIPT_PATH_MAX     1024u
 #define WB_EXT_PATH_MAX        4096u
@@ -63,7 +68,6 @@ extern void *ui_win_hwnd_for_host(uint64_t host) __attribute__((weak));
 #define WB_STDIN_MAX           (256u * 1024u)
 #define WB_EXT_MANIFEST_MAX    (256u * 1024u)
 #define WB_EXT_MAX_ARGS        64
-#define WB_CTL_MAX_REQ         (64u * 1024u)
 #define WB_CTL_SLOTS           16
 
 // switchblade_mac_system_command ops 1..7 mirror SWITCHBLADE_SYS_OP_*; the Windows build also
@@ -155,18 +159,6 @@ static bool wb_file_plain(const wchar_t *path) {
     return a != INVALID_FILE_ATTRIBUTES &&
            (a & FILE_ATTRIBUTE_DIRECTORY) == 0u &&
            (a & FILE_ATTRIBUTE_REPARSE_POINT) == 0u;
-}
-
-static wchar_t *wb_join(const wchar_t *a, const wchar_t *b) {
-    if (!a || !b) return NULL;
-    size_t al = wcslen(a), bl = wcslen(b);
-    bool sep = al > 0u && (a[al - 1u] == L'\\' || a[al - 1u] == L'/');
-    wchar_t *out = (wchar_t *)malloc((al + bl + 2u) * sizeof(wchar_t));
-    if (!out) return NULL;
-    memcpy(out, a, al * sizeof(wchar_t));
-    if (!sep) out[al++] = L'\\';
-    memcpy(out + al, b, (bl + 1u) * sizeof(wchar_t));
-    return out;
 }
 
 static wchar_t *wb_parent(const wchar_t *path) {
@@ -864,7 +856,9 @@ static char *wb_last_error_utf8(DWORD err) {
 }
 
 // Decode captured bytes: UTF-16LE BOM, valid UTF-8, else the OEM console code page (cmd.exe).
-static char *wb_decode_output(const uint8_t *raw, size_t n) {
+// When `truncated` is true, a single incomplete trailing UTF-8 scalar (or lone UTF-16LE high
+// surrogate) split by the capture cap is dropped so the whole buffer is not misread as OEM text.
+static char *wb_decode_output(const uint8_t *raw, size_t n, bool truncated) {
     if (!raw || n == 0u) {
         char *empty = (char *)malloc(1u);
         if (empty) empty[0] = 0;
@@ -877,34 +871,22 @@ static char *wb_decode_output(const uint8_t *raw, size_t n) {
             for (size_t i = 0; i < units; i++) {
                 w[i] = (wchar_t)((uint16_t)raw[2u + i * 2u] | ((uint16_t)raw[3u + i * 2u] << 8));
             }
+            if (truncated && units > 0u &&
+                (uint16_t)w[units - 1u] >= 0xD800u && (uint16_t)w[units - 1u] <= 0xDBFFu) {
+                units--;
+            }
             w[units] = 0;
             char *out = wb_utf8_alloc(w);
             free(w);
             if (out) return out;
         }
     }
-    bool valid_utf8 = true;
-    size_t i = 0u;
-    while (i < n) {
-        unsigned char c = raw[i];
-        size_t extra;
-        if (c < 0x80u) extra = 0u;
-        else if ((c & 0xE0u) == 0xC0u) extra = 1u;
-        else if ((c & 0xF0u) == 0xE0u) extra = 2u;
-        else if ((c & 0xF8u) == 0xF0u) extra = 3u;
-        else { valid_utf8 = false; break; }
-        if (i + extra >= n) { valid_utf8 = false; break; }
-        for (size_t k = 1u; k <= extra; k++) {
-            if ((raw[i + k] & 0xC0u) != 0x80u) { valid_utf8 = false; break; }
-        }
-        if (!valid_utf8) break;
-        i += extra + 1u;
-    }
-    if (valid_utf8) {
-        char *out = (char *)malloc(n + 1u);
+    size_t utf8_n = 0u;
+    if (wb_utf8_valid_prefix(raw, n, truncated, &utf8_n)) {
+        char *out = (char *)malloc(utf8_n + 1u);
         if (!out) return NULL;
-        memcpy(out, raw, n);
-        out[n] = 0;
+        if (utf8_n > 0u) memcpy(out, raw, utf8_n);
+        out[utf8_n] = 0;
         return out;
     }
     static const UINT kPages[3] = { CP_OEMCP, CP_ACP, 437u };
@@ -995,9 +977,11 @@ static void wb_kill_captured(HANDLE job, HANDLE proc, UINT code) {
 // Returns false only when the process could not be started; *out_text then holds the error.
 static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                                    const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
-                                   DWORD timeout_ms, char **out_text, int *out_code) {
+                                   DWORD timeout_ms, char **out_text, int *out_code,
+                                   bool *out_truncated) {
     *out_text = NULL;
     *out_code = 127;
+    if (out_truncated) *out_truncated = false;
     // Fail closed so CreateProcessW never inherits the unscrubbed parent environment.
     if (!env) {
         *out_text = wb_last_error_utf8(ERROR_NOT_ENOUGH_MEMORY);
@@ -1037,16 +1021,10 @@ static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const w
         return false;
     }
 
+    // Keep the script tree in a job so timeout and spawn-failure paths can terminate it via
+    // TerminateJobObject. Omit JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so apps launched by a script
+    // that exits normally (e.g. Start-Process or `start ""`) stay alive after CloseHandle(job).
     HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
-        memset(&jeli, 0, sizeof(jeli));
-        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
-            CloseHandle(job);
-            job = NULL;
-        }
-    }
 
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof(si));
@@ -1114,6 +1092,7 @@ static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const w
 
     uint8_t *raw = (uint8_t *)malloc(WB_SCRIPT_OUT_MAX);
     size_t got = 0u;
+    bool truncated = false;
     bool timed_out = false;
     uint64_t deadline = GetTickCount64() + (uint64_t)timeout_ms;
     for (;;) {
@@ -1129,6 +1108,7 @@ static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const w
                 memcpy(raw + got, tmp, copy);
                 got += copy;
             }
+            if ((size_t)read_n > copy) truncated = true;
             continue;
         }
         if (WaitForSingleObject(pi.hProcess, 0u) == WAIT_OBJECT_0) {
@@ -1154,18 +1134,21 @@ static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const w
     (void)GetExitCodeProcess(pi.hProcess, &exit_code);
     if (timed_out) exit_code = 124u;
     CloseHandle(pi.hProcess);
-    // Closing the job before waiting on the stdin writer kills any lingering grandchild holding
-    // the read end of the pipe open so the writer unblocks immediately.
+    // On normal exit, closing the job handle leaves launched child apps running; timeout paths
+    // already called wb_kill_captured above. If a surviving grandchild still holds the stdin pipe
+    // open without reading, cancel the writer thread's synchronous WriteFile so we never hang.
     if (job) CloseHandle(job);
     if (writer) {
-        if (WaitForSingleObject(writer, 2000u) == WAIT_TIMEOUT) {
-            (void)CancelSynchronousIo(writer);
-            (void)WaitForSingleObject(writer, 2000u);
+        if (WaitForSingleObject(writer, 200u) == WAIT_TIMEOUT) {
+            for (int attempt = 0; attempt < 10; attempt++) {
+                (void)CancelSynchronousIo(writer);
+                if (WaitForSingleObject(writer, 200u) != WAIT_TIMEOUT) break;
+            }
         }
         CloseHandle(writer);
     }
 
-    char *text = wb_decode_output(raw, got);
+    char *text = wb_decode_output(raw, got, truncated);
     free(raw);
     if (!text) {
         text = (char *)malloc(1u);
@@ -1185,14 +1168,15 @@ static bool wb_run_capture_timeout(const wchar_t *app, wchar_t *cmdline, const w
     }
     *out_text = text;
     *out_code = (int)exit_code;
+    if (out_truncated) *out_truncated = truncated;
     return true;
 }
 
 static bool wb_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                            const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
-                           char **out_text, int *out_code) {
+                           char **out_text, int *out_code, bool *out_truncated) {
     return wb_run_capture_timeout(app, cmdline, cwd, env, stdin_buf, stdin_len,
-                                  WB_SCRIPT_TIMEOUT_MS, out_text, out_code);
+                                  WB_SCRIPT_TIMEOUT_MS, out_text, out_code, out_truncated);
 }
 
 static bool wb_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
@@ -1290,12 +1274,15 @@ static DWORD WINAPI wb_script_thread(LPVOID ptr) {
     WbScriptJob *j = (WbScriptJob *)ptr;
     char *text = NULL;
     int code = 127;
-    if (!wb_run_capture(j->app, j->cmdline, j->cwd, j->env, j->stdin_buf, j->stdin_len, &text, &code)) {
+    bool truncated = false;
+    if (!wb_run_capture(j->app, j->cmdline, j->cwd, j->env, j->stdin_buf, j->stdin_len,
+                        &text, &code, &truncated)) {
         code = 127;
         if (!text) text = wb_utf8_alloc(L"Could not start command");
     }
     if (!text) text = wb_utf8_alloc(L"Out of memory");
-    char *rec = wb_record(code, j->mode, j->tag, text ? text : "");
+    uint64_t mode = j->mode | (truncated ? WB_SCRIPT_TRUNCATED_BIT : 0u);
+    char *rec = wb_record(code, mode, j->tag, text ? text : "");
     wb_ring_push(&g_script_ring, rec);
     wb_post_menu(j->host, SWITCHBLADE_MENU_SCRIPT_DONE, 0);
     free(text);
@@ -1332,34 +1319,67 @@ uint64_t switchblade_mac_run_script(
         free(wpath);
         return 0u;
     }
-    wchar_t *warg = (arg && arg_len > 0u) ? wb_wide_n(arg, wb_utf8_floor(arg, (size_t)arg_len, WB_ENV_MAX)) : NULL;
+    bool argv_nul = (m & WB_SCRIPT_ARGV_NUL_BIT) != 0u;
+    wchar_t *wargs[WB_SCRIPT_MAX_ARGS] = { NULL, NULL, NULL };
+    int wargc = 0;
+    wchar_t *warg = NULL;
+    if (argv_nul) {
+        if (arg_len > WB_ENV_MAX || (arg_len > 0u && !arg)) {
+            free(wpath);
+            return 0u;
+        }
+        uint64_t start = 0u;
+        for (uint64_t i = 0u; i <= arg_len && wargc < WB_SCRIPT_MAX_ARGS; i++) {
+            if (i == arg_len || arg[i] == 0u) {
+                if (i == arg_len && start == arg_len) break;
+                uint64_t seg = i - start;
+                wchar_t *item = seg > 0u ? wb_wide_n(arg + start, seg) : wb_wcsdup(L"");
+                if (!item) {
+                    for (int k = 0; k < wargc; k++) free(wargs[k]);
+                    free(wpath);
+                    return 0u;
+                }
+                wargs[wargc++] = item;
+                start = i + 1u;
+            }
+        }
+    } else if (arg && arg_len > 0u) {
+        warg = wb_wide_n(arg, wb_utf8_floor(arg, (size_t)arg_len, WB_ENV_MAX));
+    }
+    const wchar_t *env_arg = argv_nul ? ((wargc > 0 && wargs[0][0]) ? wargs[0] : NULL) : warg;
     wchar_t *wcwd = (cwd && cwd_len > 0u) ? wb_wide_n(cwd, cwd_len) : NULL;
     wchar_t *wsel = (sel && sel_len > 0u) ? wb_wide_n(sel, wb_utf8_floor(sel, (size_t)sel_len, WB_ENV_MAX)) : NULL;
     bool detached = (m & WB_SCRIPT_DETACHED_BIT) != 0u;
     wchar_t *app = NULL, *cmdline = NULL;
-    if (!wb_build_script_cmd(wpath, warg, &app, &cmdline)) {
+    bool built = argv_nul
+        ? wb_build_argv_command(wpath, wargs, wargc, &app, &cmdline)
+        : wb_build_script_cmd(wpath, warg, &app, &cmdline);
+    if (!built) {
+        for (int k = 0; k < wargc; k++) free(wargs[k]);
         free(wpath); free(warg); free(wcwd); free(wsel);
         return 0u;
     }
     wchar_t *job_cwd = wb_choose_cwd(wcwd, wpath, detached);
-    wchar_t *env = wb_build_env(warg, wsel);
+    wchar_t *env = wb_build_env(env_arg, wsel);
+    for (int k = 0; k < wargc; k++) free(wargs[k]);
+    free(warg);
     if (!env) {
         free(app); free(cmdline); free(job_cwd);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return 0u;
     }
 
     if (detached) {
         bool ok = wb_spawn_detached(app, cmdline, job_cwd, env);
         free(app); free(cmdline); free(job_cwd); free(env);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return ok ? 1u : 0u;
     }
 
     WbScriptJob *j = (WbScriptJob *)calloc(1u, sizeof(WbScriptJob));
     if (!j) {
         free(app); free(cmdline); free(job_cwd); free(env);
-        free(wpath); free(warg); free(wcwd); free(wsel);
+        free(wpath); free(wcwd); free(wsel);
         return 0u;
     }
     j->host = host;
@@ -1377,7 +1397,6 @@ uint64_t switchblade_mac_run_script(
     j->env = env;
     j->stdin_buf = wb_dup_stdin(stdin_text, stdin_len, &j->stdin_len);
     free(wpath);
-    free(warg);
     free(wcwd);
     free(wsel);
     return wb_start_job_thread(j) ? 1u : 0u;
@@ -1446,33 +1465,13 @@ uint64_t switchblade_mac_ext_verify_app_bundle(const uint8_t *app_path, uint64_t
     return 1u;
 }
 
-// Try dir\name, then dir\name<ext> for each PATHEXT entry when name has no extension.
+static bool wb_file_regular_cb(const wchar_t *path, void *ctx) {
+    (void)ctx;
+    return wb_file_regular(path);
+}
+
 static wchar_t *wb_try_candidate(const wchar_t *dir, const wchar_t *name, const wchar_t *pathext) {
-    wchar_t *cand = wb_join(dir, name);
-    if (cand && wb_file_regular(cand)) return cand;
-    free(cand);
-    if (!pathext) return NULL;
-    const wchar_t *p = pathext;
-    while (*p) {
-        const wchar_t *semi = wcschr(p, L';');
-        size_t el = semi ? (size_t)(semi - p) : wcslen(p);
-        if (el > 0u) {
-            size_t nl = wcslen(name);
-            wchar_t *joined = (wchar_t *)malloc((nl + el + 1u) * sizeof(wchar_t));
-            if (joined) {
-                memcpy(joined, name, nl * sizeof(wchar_t));
-                memcpy(joined + nl, p, el * sizeof(wchar_t));
-                joined[nl + el] = 0;
-                cand = wb_join(dir, joined);
-                free(joined);
-                if (cand && wb_file_regular(cand)) return cand;
-                free(cand);
-            }
-        }
-        if (!semi) break;
-        p = semi + 1;
-    }
-    return NULL;
+    return wb_try_candidate_with(dir, name, pathext, wb_file_regular_cb, NULL);
 }
 
 // Regular-file PATH + PATHEXT resolution (used by ext_check_exec and ext_run_argv).
@@ -1602,9 +1601,10 @@ static void wb_push_not_found(const char *tag, uint64_t mode, const wchar_t *nam
 // ---------------------------------------------------------------------------
 #define WB_SPEED_HOST          L"speed.cloudflare.com"
 #define WB_SPEED_ENDPOINT      "speed.cloudflare.com"
-#define WB_SPEED_CHUNK_BYTES   65536u
-#define WB_SPEED_UP_BYTES      5000000u
-#define WB_SPEED_MIN_BYTES     262144u
+#define WB_SPEED_CHUNK_BYTES    65536u
+#define WB_SPEED_UP_SMALL_BYTES 500000u
+#define WB_SPEED_UP_BYTES       5000000u
+#define WB_SPEED_MIN_BYTES      262144u
 #define WB_SPEED_PING_COUNT    5
 #define WB_SPEED_PHASE_S       15.0
 #define WB_SPEED_TOTAL_S       45.0
@@ -1723,8 +1723,12 @@ static bool wb_speed_download(HINTERNET hconn, const wchar_t *path, uint8_t *buf
     return *out_mbps > 0.0;
 }
 
-static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, double inv_freq,
-                            double deadline_s, double *out_mbps, bool *out_timeout) {
+static bool wb_speed_upload_once(HINTERNET hconn, const uint8_t *chunk, DWORD total_bytes,
+                                 bool allow_partial, LONG gen, double inv_freq, double deadline_s,
+                                 double *out_mbps, double *out_elapsed_s, bool *out_completed_ok,
+                                 bool *out_timeout) {
+    if (out_elapsed_s) *out_elapsed_s = 0.0;
+    if (out_completed_ok) *out_completed_ok = false;
     HINTERNET hreq = wb_speed_open_req(hconn, L"POST", L"/__up");
     if (!hreq) return false;
     static const wchar_t hdr[] = L"Content-Type: application/octet-stream\r\n";
@@ -1732,18 +1736,23 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
     double phase_end = t_start + WB_SPEED_PHASE_S;
     if (deadline_s < phase_end) phase_end = deadline_s;
     if (!WinHttpSendRequest(hreq, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0u,
-                            WB_SPEED_UP_BYTES, 0u)) {
+                            total_bytes, 0u)) {
         if (GetLastError() == ERROR_WINHTTP_TIMEOUT) *out_timeout = true;
         WinHttpCloseHandle(hreq);
         return false;
     }
     DWORD sent_total = 0u;
-    while (sent_total < WB_SPEED_UP_BYTES) {
-        if (wb_speed_cancelled(gen) || wb_speed_now_s(inv_freq) >= phase_end) {
+    bool hit_deadline = false;
+    while (sent_total < total_bytes) {
+        if (wb_speed_cancelled(gen)) {
             WinHttpCloseHandle(hreq);
             return false;
         }
-        DWORD rem = WB_SPEED_UP_BYTES - sent_total;
+        if (wb_speed_now_s(inv_freq) >= phase_end) {
+            hit_deadline = true;
+            break;
+        }
+        DWORD rem = total_bytes - sent_total;
         DWORD want = rem > WB_SPEED_CHUNK_BYTES ? WB_SPEED_CHUNK_BYTES : rem;
         DWORD wrote = 0u;
         if (!WinHttpWriteData(hreq, chunk, want, &wrote) || wrote == 0u) {
@@ -1753,6 +1762,13 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
         }
         sent_total += wrote;
     }
+    if (hit_deadline) {
+        double elapsed = wb_speed_now_s(inv_freq) - t_start;
+        WinHttpCloseHandle(hreq);
+        if (out_elapsed_s) *out_elapsed_s = elapsed;
+        return wb_speed_upload_mbps((uint64_t)sent_total, elapsed, WB_SPEED_MIN_BYTES,
+                                    false, false, allow_partial, wb_speed_cancelled(gen), out_mbps);
+    }
     BOOL recvd = WinHttpReceiveResponse(hreq, NULL);
     double t_end = wb_speed_now_s(inv_freq);
     if (!recvd) {
@@ -1761,11 +1777,37 @@ static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, dou
         return false;
     }
     bool good = wb_speed_status_ok(hreq);
+    uint8_t drain[256];
+    DWORD got = 0u;
+    while (good && WinHttpReadData(hreq, drain, sizeof(drain), &got) && got > 0u) {}
     WinHttpCloseHandle(hreq);
     double elapsed = t_end - t_start;
-    if (!good || wb_speed_cancelled(gen) || !(elapsed > 0.005)) return false;
-    *out_mbps = ((double)sent_total * 8.0) / (elapsed * 1000000.0);
-    return *out_mbps > 0.0;
+    if (out_elapsed_s) *out_elapsed_s = elapsed;
+    if (out_completed_ok) *out_completed_ok = good && !wb_speed_cancelled(gen);
+    return wb_speed_upload_mbps((uint64_t)sent_total, elapsed, WB_SPEED_MIN_BYTES,
+                                true, good, false, wb_speed_cancelled(gen), out_mbps);
+}
+
+// Start with a 500 KB upload so slow uplinks (e.g. 1 Mbps) finish and get an HTTP 2xx
+// inside the 15 s phase window, then step up to 5 MB on faster lines (#1341).
+static bool wb_speed_upload(HINTERNET hconn, const uint8_t *chunk, LONG gen, double inv_freq,
+                            double deadline_s, double *out_mbps, bool *out_timeout) {
+    double u1 = 0.0, e1 = 0.0;
+    bool ok1_done = false;
+    bool have = wb_speed_upload_once(hconn, chunk, WB_SPEED_UP_SMALL_BYTES, true, gen, inv_freq,
+                                     deadline_s, &u1, &e1, &ok1_done, out_timeout);
+    double best = have ? u1 : 0.0;
+    double rem_s = deadline_s - wb_speed_now_s(inv_freq);
+    if (!wb_speed_cancelled(gen) && wb_speed_should_step_up_upload(ok1_done, e1, rem_s)) {
+        double u2 = 0.0;
+        if (wb_speed_upload_once(hconn, chunk, WB_SPEED_UP_BYTES, false, gen, inv_freq,
+                                 deadline_s, &u2, NULL, NULL, out_timeout) && u2 > best) {
+            best = u2;
+            have = true;
+        }
+    }
+    if (have) *out_mbps = best;
+    return have;
 }
 
 static char *wb_speed_format_json(const char *event_type, double latency_ms, double down_mbps, double up_mbps) {
@@ -1917,6 +1959,7 @@ static DWORD WINAPI wb_ext_thread(LPVOID ptr) {
         return 0u;
     }
     wchar_t *app = NULL, *cmd = NULL;
+    bool truncated = false;
     if (!wb_build_argv_command(exe, j->argv + 1, j->argc - 1, &app, &cmd)) {
         text = wb_utf8_alloc(L"Could not build command line");
         code = 127;
@@ -1924,7 +1967,8 @@ static DWORD WINAPI wb_ext_thread(LPVOID ptr) {
         wchar_t *cwd = wb_choose_cwd(j->cwd, exe, false);
         wchar_t *env = wb_build_env(NULL, j->sel);
         uint32_t timeout_ms = is_speedtest ? WB_EXT_NET_TIMEOUT_MS : WB_SCRIPT_TIMEOUT_MS;
-        if (!wb_run_capture_timeout(app, cmd, cwd, env, j->stdin_buf, j->stdin_len, timeout_ms, &text, &code)) {
+        if (!wb_run_capture_timeout(app, cmd, cwd, env, j->stdin_buf, j->stdin_len,
+                                    timeout_ms, &text, &code, &truncated)) {
             code = 127;
         }
         free(cwd);
@@ -1934,7 +1978,8 @@ static DWORD WINAPI wb_ext_thread(LPVOID ptr) {
     free(cmd);
     free(exe);
     if (!text) text = wb_utf8_alloc(L"Out of memory");
-    char *rec = wb_record(code, j->mode, j->tag, text ? text : "");
+    uint64_t mode = j->mode | (truncated ? WB_SCRIPT_TRUNCATED_BIT : 0u);
+    char *rec = wb_record(code, mode, j->tag, text ? text : "");
     wb_ring_push(&g_script_ring, rec);
     wb_post_menu(j->host, SWITCHBLADE_MENU_SCRIPT_DONE, 0);
     free(text);
@@ -2854,13 +2899,23 @@ static bool wb_eject_volume(wchar_t letter, UINT drive_type, bool is_usb) {
     return ejected;
 }
 
+#ifdef SCRIPTS_WIN_TEST_HOOKS
+static uint64_t wb_active_host(void) { return 0u; }
+#else
+// Defined by panel_win.c; plain strong extern so COFF/lld-link never resolves a weak-extern NULL.
+extern uint64_t switchblade_win_active_host(void);
+static uint64_t wb_active_host(void) { return switchblade_win_active_host(); }
+#endif
+
 // Count and eject every removable volume plus external USB fixed disks, never the system drive.
+// Reports refused (e.g. in-use) drives via SWITCHBLADE_MENU_EJECT_FAILED, matching macOS (#1342).
 static uint64_t wb_eject_all_disks(void) {
     DWORD mask = GetLogicalDrives();
     wchar_t windir[MAX_PATH];
     wchar_t system_letter = 0;
     if (GetWindowsDirectoryW(windir, MAX_PATH) > 0u) system_letter = (wchar_t)towupper(windir[0]);
-    uint64_t count = 0u;
+    uint64_t ejected = 0u;
+    uint64_t failed = 0u;
     for (wchar_t letter = L'A'; letter <= L'Z'; letter++) {
         if ((mask & (1u << (unsigned)(letter - L'A'))) == 0u) continue;
         if (letter == system_letter) continue;
@@ -2869,9 +2924,16 @@ static uint64_t wb_eject_all_disks(void) {
         bool is_usb = (type == DRIVE_REMOVABLE || type == DRIVE_FIXED) ? wb_volume_is_usb(letter) : false;
         bool candidate = type == DRIVE_REMOVABLE || type == DRIVE_CDROM || (type == DRIVE_FIXED && is_usb);
         if (!candidate) continue;
-        if (wb_eject_volume(letter, type, is_usb)) count++;
+        if (wb_eject_volume(letter, type, is_usb)) ejected++;
+        else failed++;
     }
-    return count == 0u ? 0u : count + 1u;
+    int32_t failed_ev = 0;
+    uint64_t rc = wb_eject_summary(ejected, failed, &failed_ev);
+    if (failed_ev > 0) {
+        uint64_t live = wb_active_host();
+        if (live != 0u) (void)wb_post_menu(live, SWITCHBLADE_MENU_EJECT_FAILED, failed_ev);
+    }
+    return rc;
 }
 
 static uint64_t wb_empty_recycle_bin(void) {
@@ -3104,20 +3166,12 @@ static bool wb_ctl_write_all(SOCKET s, const char *buf, size_t len) {
     return true;
 }
 
-static size_t wb_ctl_read_line(SOCKET s, char *buf, size_t cap) {
-    size_t len = 0u;
-    while (len + 1u < cap) {
-        char ch = 0;
-        int r = recv(s, &ch, 1, 0);
-        if (r == SOCKET_ERROR) {
-            if (WSAGetLastError() == WSAEINTR) continue;
-            break;
-        }
-        if (r == 0 || ch == '\n') break;
-        if (ch != '\r') buf[len++] = ch;
-    }
-    buf[len] = '\0';
-    return len;
+static ptrdiff_t wb_ctl_recv_cb(void *ctx, char *buf, size_t len) {
+    SOCKET s = *(const SOCKET *)ctx;
+    int want = len > 0x40000000u ? 0x40000000 : (int)len;
+    int r = recv(s, buf, want, 0);
+    if (r == SOCKET_ERROR) return WSAGetLastError() == WSAEINTR ? -2 : -1;
+    return (ptrdiff_t)r;
 }
 
 static void wb_ctl_socket_timeouts(SOCKET s, DWORD ms) {
@@ -3301,14 +3355,14 @@ static DWORD WINAPI wb_ctl_accept_thread(LPVOID ptr) {
             continue;
         }
         wb_ctl_socket_timeouts(cfd, 5000u);
-        char *buf = (char *)malloc(WB_CTL_MAX_REQ);
+        size_t n = 0u;
+        SbCtlReadStatus rstat = SB_CTL_READ_EOF_OR_ERR;
+        char *buf = sb_ctl_read_line_alloc(wb_ctl_recv_cb, &cfd, SB_CTL_MAX_REQ, &n, &rstat);
         if (!buf) {
-            closesocket(cfd);
-            continue;
-        }
-        size_t n = wb_ctl_read_line(cfd, buf, WB_CTL_MAX_REQ);
-        if (n == 0u) {
-            free(buf);
+            if (rstat == SB_CTL_READ_TOO_LARGE) {
+                (void)wb_ctl_write_all(cfd, SB_CTL_ERR_REQ_TOO_LARGE_NL, sizeof(SB_CTL_ERR_REQ_TOO_LARGE_NL) - 1u);
+                (void)shutdown(cfd, SD_SEND);
+            }
             closesocket(cfd);
             continue;
         }
@@ -3484,20 +3538,26 @@ uint64_t switchblade_mac_ctl_take(uint64_t h, uint8_t *b, uint64_t c) {
     int slot = g_ctl_head;
     uint64_t id = g_ctl_id[slot];
     char *body = g_ctl_body[slot];
+    size_t blen = body ? strlen(body) : 0u;
+    char hbuf[32];
+    int hdr = snprintf(hbuf, sizeof(hbuf), "%llu\t", (unsigned long long)id);
+    if (hdr <= 0) {
+        ReleaseSRWLockExclusive(&g_ctl_lock);
+        return 0u;
+    }
+    uint64_t out_len = (uint64_t)hdr + (uint64_t)blen;
+    if (out_len + 1u > c) {
+        ReleaseSRWLockExclusive(&g_ctl_lock);
+        return out_len + 1u;
+    }
     g_ctl_body[slot] = NULL;
     g_ctl_head = (slot + 1) % WB_CTL_SLOTS;
-    int w = snprintf((char *)b, (size_t)c, "%llu\t%s", (unsigned long long)id, body ? body : "");
-    bool ok = (w > 0 && (uint64_t)w < c);
-    SOCKET orphan = INVALID_SOCKET;
-    if (!ok && g_ctl_fd_valid[slot]) {
-        orphan = g_ctl_fd[slot];
-        g_ctl_fd_valid[slot] = false;
-        g_ctl_id[slot] = 0u;
-    }
+    memcpy(b, hbuf, (size_t)hdr);
+    if (blen > 0u) memcpy(b + hdr, body, blen);
+    b[out_len] = '\0';
     ReleaseSRWLockExclusive(&g_ctl_lock);
-    if (orphan != INVALID_SOCKET) closesocket(orphan);
     free(body);
-    return ok ? (uint64_t)w : 0u;
+    return out_len;
 }
 
 uint64_t switchblade_mac_ctl_reply(uint64_t h, uint64_t id, const uint8_t *r, uint64_t rl) {
@@ -3514,6 +3574,10 @@ uint64_t switchblade_mac_ctl_reply(uint64_t h, uint64_t id, const uint8_t *r, ui
     }
     ReleaseSRWLockExclusive(&g_ctl_lock);
     if (fd == INVALID_SOCKET) return 0u;
+    if (rl > SB_CTL_MAX_RESP) {
+        r = (const uint8_t *)SB_CTL_ERR_RESP_TOO_LARGE;
+        rl = sizeof(SB_CTL_ERR_RESP_TOO_LARGE) - 1u;
+    }
     if (r && rl > 0u) (void)wb_ctl_write_all(fd, (const char *)r, (size_t)rl);
     (void)wb_ctl_write_all(fd, "\n", 1u);
     (void)shutdown(fd, SD_SEND);
@@ -3575,13 +3639,21 @@ uint64_t switchblade_mac_ctl_call(const uint8_t *p, uint64_t pl, const uint8_t *
     if (wb_ctl_get_peer_pid(fd, &peer_pid)) {
         (void)AllowSetForegroundWindow(peer_pid);
     }
+    if (rl > SB_CTL_MAX_REQ) {
+        closesocket(fd);
+        return sb_ctl_copy_err(o, oc, SB_CTL_ERR_REQ_TOO_LARGE, sizeof(SB_CTL_ERR_REQ_TOO_LARGE) - 1u);
+    }
     if (!wb_ctl_write_all(fd, (const char *)r, (size_t)rl) ||
         !wb_ctl_write_all(fd, "\n", 1u)) {
         closesocket(fd);
         return 0u;
     }
-    size_t total = wb_ctl_read_line(fd, (char *)o, (size_t)oc);
+    SbCtlReadStatus rstat = SB_CTL_READ_EOF_OR_ERR;
+    size_t total = sb_ctl_read_line_into(wb_ctl_recv_cb, &fd, (char *)o, (size_t)oc, &rstat);
     closesocket(fd);
+    if (rstat == SB_CTL_READ_TOO_LARGE) {
+        return sb_ctl_copy_err(o, oc, SB_CTL_ERR_RESP_TOO_LARGE, sizeof(SB_CTL_ERR_RESP_TOO_LARGE) - 1u);
+    }
     return (uint64_t)total;
 }
 
@@ -3612,7 +3684,20 @@ wchar_t *sb_scripts_win_test_build_env(const wchar_t *arg, const wchar_t *sel) {
 bool sb_scripts_win_test_run_capture(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                                      const wchar_t *env, DWORD timeout_ms,
                                      char **out_text, int *out_code) {
-    return wb_run_capture_timeout(app, cmdline, cwd, env, NULL, 0u, timeout_ms, out_text, out_code);
+    return wb_run_capture_timeout(app, cmdline, cwd, env, NULL, 0u, timeout_ms, out_text, out_code, NULL);
+}
+bool sb_scripts_win_test_run_capture_ex(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
+                                        const wchar_t *env, const uint8_t *stdin_buf, size_t stdin_len,
+                                        DWORD timeout_ms, char **out_text, int *out_code,
+                                        bool *out_truncated) {
+    return wb_run_capture_timeout(app, cmdline, cwd, env, stdin_buf, stdin_len,
+                                  timeout_ms, out_text, out_code, out_truncated);
+}
+wchar_t *sb_scripts_win_test_resolve_exec(const wchar_t *bin, const wchar_t *app_path) {
+    return wb_resolve_exec(bin, app_path);
+}
+char *sb_scripts_win_test_decode_output(const uint8_t *raw, size_t n, bool truncated) {
+    return wb_decode_output(raw, n, truncated);
 }
 bool sb_scripts_win_test_spawn_detached(const wchar_t *app, wchar_t *cmdline, const wchar_t *cwd,
                                         const wchar_t *env) {

@@ -1,7 +1,7 @@
 // Hermetic Windows Camera Mirror test harness (no webcam, screen or personal data).
 //   clang -std=c23 -Wall -Wextra -Werror -Ilibs/switchblade_host/win -Ilibs/switchblade_host/mac \
 //         tests/camera_win.c libs/switchblade_host/win/camera_win.c -o .build/camera_win_tests.exe \
-//         -lmf -lmfplat -lmfreadwrite -lmfuuid -lwindowscodecs -lole32 -ladvapi32 -lshell32 \
+//         -lmfuuid -lwindowscodecs -lole32 -ladvapi32 -lshell32 \
 //         -luser32 -fuse-ld=lld
 // Host 0 is the isolated synthetic path: camera_win.c never initializes Media Foundation there.
 #include <assert.h>
@@ -144,6 +144,22 @@ static void test_pure_helpers(void) {
     assert(!sbcam_privacy_value_denied(L"Allow"));
     assert(!sbcam_privacy_value_denied(L""));
     assert(!sbcam_privacy_value_denied(NULL));
+
+    // Open-time HRESULTs: preserve E_ACCESSDENIED from ActivateObject / MFCreateSourceReaderFromMediaSource
+    // instead of collapsing it to E_FAIL, and map only access-denied errors to SBCAM_STATUS_DENIED.
+    static_assert((int32_t)E_ACCESSDENIED == SBCAM_HR_E_ACCESSDENIED, "E_ACCESSDENIED value");
+    static_assert((int32_t)E_FAIL == SBCAM_HR_E_FAIL, "E_FAIL value");
+    assert((int32_t)HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) == SBCAM_HR_E_ACCESSDENIED);
+    assert(sbcam_open_hresult((int32_t)E_ACCESSDENIED, false) == (int32_t)E_ACCESSDENIED);
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)E_ACCESSDENIED, false)) == SBCAM_STATUS_DENIED);
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED), false)) == SBCAM_STATUS_DENIED);
+    assert(sbcam_open_hresult((int32_t)S_OK, false) == (int32_t)E_FAIL);
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)S_OK, false)) == SBCAM_STATUS_NO_CAMERA);
+    assert(sbcam_open_hresult((int32_t)S_OK, true) == (int32_t)S_OK);
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)E_FAIL, false)) == SBCAM_STATUS_NO_CAMERA);
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)E_OUTOFMEMORY, false)) == SBCAM_STATUS_NO_CAMERA);
+    // MF_E_HW_MFT_FAILED_START_STREAMING (0xC00D3704) is a busy/hardware failure, not a privacy denial.
+    assert(sbcam_failure_status(sbcam_open_hresult((int32_t)0xC00D3704u, false)) == SBCAM_STATUS_NO_CAMERA);
 }
 
 static bool file_is_png(const wchar_t *path, DWORD *size_out) {
@@ -248,8 +264,15 @@ static void test_synthetic_pipeline(void) {
 }
 
 int main(void) {
+    // Media Foundation DLLs must stay unloaded until a real camera is opened or enumerated.
+    assert(GetModuleHandleW(L"mfreadwrite.dll") == NULL);
+    assert(GetModuleHandleW(L"mf.dll") == NULL);
+    assert(GetModuleHandleW(L"mfplat.dll") == NULL);
     test_pure_helpers();
     test_synthetic_pipeline();
+    assert(GetModuleHandleW(L"mfreadwrite.dll") == NULL);
+    assert(GetModuleHandleW(L"mf.dll") == NULL);
+    assert(GetModuleHandleW(L"mfplat.dll") == NULL);
     printf("camera_win: synthetic preview, switching, status and PNG snapshot PASSED\n");
     return 0;
 }

@@ -3,7 +3,7 @@
 namespace switchblade
 
 /// Default test wiring for `AppServices`: offline demo/no-op host services + deterministic `TextMeasure.Fixed`.
-pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, plugin.host.Entropy.Deterministic, plugin.host.KvWriter.Memory }
+pub layer AppTest = { Http.None, Clipboard.Demo, Windows.Demo, Apps.Demo, Store.None, Notify.None, TextMeasure.Fixed, Shell.Demo, Input.Demo, Calendar.Demo, Contacts.Demo, Tabs.Demo, Devices.Demo, System.Demo, Lookup.Demo, Extensions.Demo, Updater.Demo, Panel.None, ControlSocket.None, plugin.host.Entropy.Deterministic, plugin.host.KvWriter.Memory, KeyStore.None, CryptoDisabled }
 
 /// No-op `Clipboard` layer that refuses every write/paste and returns empty reads/polls.
 pub layer Clipboard.None: Clipboard {
@@ -14,17 +14,21 @@ pub layer Clipboard.None: Clipboard {
     fn sync(host: HostHandle) { let _ = host }
     fn set_watch(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn read_paste_line(host: HostHandle) -> str { let _ = host; "" }
+    fn read_paste_text(host: HostHandle) -> str { let _ = host; "" }
     fn read_context(host: HostHandle) -> str { let _ = host; "" }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; ("", false) }
     fn read_script(host: HostHandle) -> str { let _ = host; "" }
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; let _ = fmt; "" }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); .None }
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ("", "") }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = text; let _ = cursor_back; 0 }
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; let _ = text; 0 }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = text; let _ = rtf; let _ = html; 0 }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
+    fn start_paste_file(host: HostHandle, path: str) -> u64 { let _ = host; let _ = path; 0 }
 }
 
 /// No-op `Windows` layer that refuses every action and returns empty snapshots.
@@ -36,6 +40,7 @@ pub layer Windows.None: Windows {
     fn close(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; let _ = wid; let _ = pid; false }
     fn minimize(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; let _ = wid; let _ = pid; false }
     fn quit_app(host: HostHandle, pid: u64) -> bool { let _ = host; let _ = pid; false }
+    fn hide_frontmost_app(path: str) -> bool { let _ = path; false }
     fn metrics_read(host: HostHandle) -> str { let _ = host; "" }
     fn metrics_read_pairs(host: HostHandle) -> str { let _ = host; "" }
     fn metrics_read_layouts(host: HostHandle) -> str { let _ = host; "" }
@@ -187,17 +192,21 @@ pub layer Clipboard.Sim: Clipboard needs { ClipboardSimControl } {
         let bytes = std.bytes.of_str(ClipboardSimControl.read_text())
         host_bytes_to_str(bytes.view_of(), 4096, true)
     }
+    fn read_paste_text(host: HostHandle) -> str { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES).0 }
     fn read_context(host: HostHandle) -> str { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES).0 }
     fn read_context_checked(host: HostHandle) -> (str, bool) { let _ = host; clip_read_bounded(ClipboardSimControl.read_text(), CLIP_MAX_BYTES) }
     fn read_script(host: HostHandle) -> str { let _ = host; ClipboardSimControl.read_text() }
     fn read_rich(host: HostHandle, fmt: ClipRichFormat) -> str { let _ = host; ClipboardSimControl.read_rich(fmt) }
     fn poll_text(host: HostHandle, mut buf: [u8]) -> Option<str> { let _ = host; let _ = buf.len(); ClipboardSimControl.pop_poll_text() }
     fn poll_image_raw(host: HostHandle, home: str) -> Option<str> { let _ = host; if home.len() == 0 { .None } else { ClipboardSimControl.pop_poll_image() } }
+    fn read_paste_image(host: HostHandle, home: str) -> Option<str> { let _ = host; let _ = home; .None }
+    fn read_dropped_files(host: HostHandle) -> str { let _ = host; "" }
     fn source(host: HostHandle) -> (str, str) { let _ = host; ClipboardSimControl.get_source() }
     fn start_paste(host: HostHandle, text: str, cursor_back: u64) -> u64 { let _ = host; let _ = cursor_back; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste", text) } }
     fn start_paste_secret(host: HostHandle, text: str) -> u64 { let _ = host; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_secret", text) } }
     fn start_paste_rich(host: HostHandle, text: str, rtf: str, html: str) -> u64 { let _ = host; let _ = rtf; let _ = html; if text.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_rich", text) } }
     fn start_paste_image(host: HostHandle, path: str) -> u64 { let _ = host; if path.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_image", path) } }
+    fn start_paste_file(host: HostHandle, path: str) -> u64 { let _ = host; if path.len() == 0 { 0 } else { ClipboardSimControl.record_paste("paste_file", path) } }
 }
 
 priv struct WindowsSimState {
@@ -254,6 +263,7 @@ pub layer Windows.Sim: Windows needs { WindowsSimControl } {
     fn close(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("close:$wid:$pid") } }
     fn minimize(host: HostHandle, wid: u64, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("min:$wid:$pid") } }
     fn quit_app(host: HostHandle, pid: u64) -> bool { let _ = host; if pid == 0 { false } else { WindowsSimControl.record_op("quit:$pid") } }
+    fn hide_frontmost_app(path: str) -> bool { if path.len() == 0 { false } else { WindowsSimControl.record_op("hide_front:$path") } }
     fn metrics_read(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(0) }
     fn metrics_read_pairs(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(1) }
     fn metrics_read_layouts(host: HostHandle) -> str { let _ = host; WindowsSimControl.get_metrics(2) }
@@ -369,10 +379,10 @@ test "clipboard sim drives writes, rich paste fallback, poll bursts, and write f
         host_clipboard_sync(host)
         assert ClipboardSimControl.sync_count() == 1
         assert host_start_paste(host, "alpha", 2) == 1 && host_start_paste_rich(host, "beta", "{\\rtf1 beta}", "<i>beta</i>") == 2
-        assert host_start_paste_image(host, "/tmp/sim/pic.png") == 3
+        assert host_start_paste_image(host, "/tmp/sim/pic.png") == 3 && Clipboard.start_paste_file(host, "/tmp/sim/doc.txt") == 4
 
         let ws = ClipboardSimControl.writes()
-        assert ws.len() == 8 && ws[0].tag == "text" && !ws[0].secret && ws[1].secret
+        assert ws.len() == 9 && ws[0].tag == "text" && !ws[0].secret && ws[1].secret && ws[8].tag == "paste_file"
         assert ws[2].tag == "rich" && ws[3].tag == "image" && ws[4].tag == "file"
 
         ClipboardSimControl.set_source("com.apple.Terminal", "Terminal")
@@ -426,14 +436,14 @@ test "clipboard sim drives writes, rich paste fallback, poll bursts, and write f
         assert !host_write_clipboard_image(host, "/tmp/x.png") && !host_write_clipboard_file(host, "/tmp/x.txt")
         assert host_read_paste_line(host) == "" && host_clipboard_read_rich(host, ClipRichFormat.Rtf) == ""
         assert host_poll_clipboard_into(host, mut buf) is .None
-        assert host_start_paste(host, "x", 0) == 0 && host_start_paste_rich(host, "x", "", "") == 0 && host_start_paste_image(host, "/tmp/x.png") == 0
+        assert host_start_paste(host, "x", 0) == 0 && host_start_paste_rich(host, "x", "", "") == 0 && host_start_paste_image(host, "/tmp/x.png") == 0 && !host_ax_paste_back_file(host, "/tmp/x.txt")
     }
 
     provide { switchblade_host.DesktopHost, Clipboard.Live } {
         assert !host_write_clipboard_as(host, "", ClipboardWriteKind.Standard) && !host_clipboard_set_secret(host, "s3cr3t")
         assert !host_write_clipboard_rich(host, "x", "r", "h") && !host_write_clipboard_image(host, "") && !host_write_clipboard_file(host, "/tmp/nonexistent")
         assert host_clipboard_read_rich(host, ClipRichFormat.Html) == "" && host_poll_clipboard_image_raw(host, "") is .None
-        assert host_start_paste(host, "x", 0) == 0 && host_start_paste_rich(host, "x", "r", "h") == 0 && host_start_paste_image(host, "/tmp/nonexistent.png") == 0
+        assert host_start_paste(host, "x", 0) == 0 && host_start_paste_rich(host, "x", "r", "h") == 0 && host_start_paste_image(host, "/tmp/nonexistent.png") == 0 && !host_ax_paste_back_file(host, "/tmp/nonexistent.txt")
     }
 }
 
@@ -478,6 +488,9 @@ test "windows sim drives enumeration, focus/close/minimize, frame placement, and
         assert !st.visible && st.live.win_layout.history.len() == 1
         st.visible = true
         app_exec_window_action(mut st, host, RowActionKind.WinClose, 230)
+        assert st.live.windows.items.len() == 2 && st.overlay.toast == "Closing window…"
+        WindowsSimControl.set_windows_tsv("WINS_V1\nWIN\t43\t1002\tcom.apple.Safari\tSafari\t/Applications/Safari.app\tDocs\t1\t0\n")
+        app_windows_on_ready(mut st, host, 1002)
         assert st.live.windows.items.len() == 1 && st.overlay.toast == "Closed window"
 
         let moves: Vec<WinMove> = [WinMove { id: WinId { pid: 1001, wid: 42 }, before: rect, after: ui.Rect.new(0.0, 25.0, 720.0, 805.0) }]
@@ -650,6 +663,9 @@ test "top-level app_handle_key drives simulated Clipboard, Windows, and Clock on
             app_handle_key(mut st, mut vs, host, 'w', MOD_CMD, 1_000)
             let ops = WindowsSimControl.ops()
             assert ops.len() == 1 && ops[0] == "close:42:1001"
+            assert st.live.windows.items.len() == 2 && st.overlay.toast == "Closing window…"
+            WindowsSimControl.set_windows_tsv("WINS_V1\nWIN\t43\t1002\tcom.apple.Safari\tSafari\t/Applications/Safari.app\tDocs\t1\t0\n")
+            app_windows_on_ready(mut st, host, 1002)
             assert st.live.windows.items.len() == 1 && st.overlay.toast == "Closed window"
 
             WindowsSimControl.set_fail_ops(true)
@@ -709,5 +725,61 @@ test "source filters use only the latest app after a repeated copy" {
         app_poll_clipboard(mut st, host, mut buf)
         assert ClipboardHistory.filter_by(st.clipboard, "from:charlie", ClipFilter.All).len() == 1
         assert ClipboardHistory.filter_by(st.clipboard, "from:bravo", ClipFilter.All).len() == 0
+    } }
+}
+
+test "copy actions report failure and keep panel open when clipboard writes fail" {
+    let host = HostHandle { raw: 0 }
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim, Windows.None, Apps.None } {
+        let vs = LauncherViewState.new()
+        assert host_write_clipboard(host, "before")
+        ClipboardSimControl.set_reject_writes(true)
+        ClipboardSimControl.set_reject_pastes(true)
+
+        // Calculator Return keeps the panel open and reports the failure instead of hiding.
+        let calc = test_launcher(ViewMode.Root, false)
+        calc.visible = true
+        app_set_query_plain(mut calc, "20+3")
+        app_refresh_results(mut calc, mut vs, host)
+        assert calc.rows.len() > 0 && (calc.rows[0].kind is DisplayRowKind.Calc)
+        app_exec_root_action(mut calc, mut vs, host, 0, RowActionKind.CopyResult, 100)
+        assert calc.visible && !calc.panel.reset_to_root_on_show
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        assert ClipboardSimControl.read_text() == "before"
+
+        // Snippets, paste-back fallback, Clipboard History, chat, and OpenCode fallback report failure.
+        let sid = SnippetStore.add(mut calc.catalog.snippets, SnippetInput { keyword: "zqs", name: "Test snippet", symbol: "", content: "snippet text" })
+        app_copy_snippet(mut calc, host, sid, 200)
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        app_paste_back_text(mut calc, host, "hello", "hello", false, 300)
+        assert calc.overlay.toast == "Couldn’t copy to clipboard"
+        app_oc_report_open_failed(mut calc, host, "ses_123", 350)
+        assert calc.overlay.toast == "No opencode:// handler found; run 'opencode --session ses_123'"
+
+        let clip = test_launcher(ViewMode.Clipboard, false)
+        clip.clipboard.recording = true
+        assert ClipboardHistory.record(mut clip.clipboard, "saved clip", 10)
+        app_refresh_clip_keep_at(mut clip, .None, 10)
+        app_exec_clip_action(mut clip, host, RowActionKind.CopyResult, 400)
+        assert clip.overlay.toast == "Couldn’t copy to clipboard"
+
+        let chat = test_launcher(ViewMode.Chat, false)
+        let _ = ChatState.begin_turn(mut chat.chat, "hi", 450)
+        assert ChatState.apply_event(mut chat.chat, OcEvent.TextDelta { msg_id: "", ordinal: 0, text: "answer" }, 460)
+        assert ChatState.apply_event(mut chat.chat, OcEvent.Idle, 470)
+        app_chat_copy_or_attach(mut chat, host, 500)
+        assert chat.overlay.toast == "Couldn’t copy to clipboard"
+        assert ClipboardSimControl.read_text() == "before"
+
+        // Once writes succeed again, normal copy toasts and calculator dismiss return.
+        ClipboardSimControl.set_reject_writes(false)
+        app_copy_snippet(mut calc, host, sid, 600)
+        assert calc.overlay.toast == "Copied Test snippet" && ClipboardSimControl.read_text() == "snippet text"
+        app_exec_clip_action(mut clip, host, RowActionKind.CopyResult, 700)
+        assert clip.overlay.toast == "Copied clip" && ClipboardSimControl.read_text() == "saved clip"
+        app_chat_copy_or_attach(mut chat, host, 800)
+        assert chat.overlay.toast == "Copied answer" && ClipboardSimControl.read_text() == "answer"
+        app_exec_root_action(mut calc, mut vs, host, 0, RowActionKind.CopyResult, 900)
+        assert !calc.visible && calc.panel.reset_to_root_on_show && ClipboardSimControl.read_text() == "23"
     } }
 }

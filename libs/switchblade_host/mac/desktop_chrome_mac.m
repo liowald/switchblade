@@ -1,6 +1,7 @@
 // Panel chrome: window drag, Liquid Glass knobs bridge, NSStatusItem menu bar, live Dock icon & TCC/Spotlight prefs
 // (libs/switchblade_host/mac/desktop_chrome_mac.m).
 #include "desktop_internal.h"
+#include "panel_placement.h"
 #include <crt_externs.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -91,6 +92,33 @@ uint64_t switchblade_mac_start_drag(uint64_t host) {
         }
     }
     return 0uLL;
+}
+
+uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
+    if (host == 0) return 0uLL;
+    if (!desktop_for(host)) return 0uLL;
+    void (^apply)(void) = ^{
+        SwitchbladeDesktop *cur = desktop_for(host);
+        if (!cur) return;
+        panel_placement_reset(&cur->automatic_frame);
+        if (cur->headless) return;
+        @autoreleasepool {
+            NSWindow *win = desktop_window(cur);
+            if (!win) return;
+            desktop_cancel_summon_motion(win, true);
+            desktop_position_panel_on_active_screen(cur);
+            [win invalidateShadow];
+            if (cur->knobs_want_open && cur->knobs_ctrl && atomic_load(&cur->visible)) {
+                gui2_knobs_set_visible(cur->knobs_ctrl, true, launcher_card_screen_rect(cur));
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+    return 1uLL;
 }
 
 uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKnobs *knobs, uint64_t count) {
@@ -351,7 +379,9 @@ uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line
 }
 
 static bool is_known_app_icon_base(NSString *s) {
-    return [s isEqualToString:@"vamp"] || [s isEqualToString:@"velvet"];
+    return [s isEqualToString:@"vamp"] || [s isEqualToString:@"velvet"] ||
+           [s isEqualToString:@"comb"] || [s isEqualToString:@"spork"] ||
+           [s isEqualToString:@"bubble-wand"] || [s isEqualToString:@"tulip"];
 }
 
 static NSString *find_bundled_icon_stem(NSString *stem) {
@@ -548,27 +578,46 @@ uint64_t switchblade_mac_spotlight_cmd_space_active(void) {
 uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) {
     if (desktop_is_headless()) return 0uLL;
     @autoreleasepool {
-        (void)CFPreferencesAppSynchronize(CFSTR("com.apple.symbolichotkeys"));
+        if (!CFPreferencesAppSynchronize(CFSTR("com.apple.symbolichotkeys"))) return 0uLL;
         CFPropertyListRef rawRoot = CFPreferencesCopyAppValue(
             CFSTR("AppleSymbolicHotKeys"), CFSTR("com.apple.symbolichotkeys")
         );
         NSMutableDictionary *root = nil;
         if (rawRoot) {
-            if (CFGetTypeID(rawRoot) == CFDictionaryGetTypeID()) {
-                id deep = CFBridgingRelease(CFPropertyListCreateDeepCopy(
-                    kCFAllocatorDefault, rawRoot, kCFPropertyListMutableContainers
-                ));
-                if ([deep isKindOfClass:[NSMutableDictionary class]]) {
-                    root = (NSMutableDictionary *)deep;
+            if (CFGetTypeID(rawRoot) != CFDictionaryGetTypeID()) {
+                CFRelease(rawRoot);
+                return 0uLL;
+            }
+            id deep = CFBridgingRelease(CFPropertyListCreateDeepCopy(
+                kCFAllocatorDefault, rawRoot, kCFPropertyListMutableContainers
+            ));
+            CFRelease(rawRoot);
+            if (![deep isKindOfClass:[NSMutableDictionary class]]) return 0uLL;
+            root = (NSMutableDictionary *)deep;
+        } else {
+            // Only seed a fresh dictionary when the key is genuinely absent, not when an existing
+            // plist on disk is unreadable, malformed, or still contains AppleSymbolicHotKeys.
+            NSString *plistPath = [NSHomeDirectory()
+                stringByAppendingPathComponent:@"Library/Preferences/com.apple.symbolichotkeys.plist"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:plistPath]) {
+                NSData *data = [NSData dataWithContentsOfFile:plistPath];
+                if (!data) return 0uLL;
+                id parsed = [NSPropertyListSerialization propertyListWithData:data
+                                                                      options:NSPropertyListImmutable
+                                                                       format:NULL
+                                                                        error:nil];
+                if (![parsed isKindOfClass:[NSDictionary class]] ||
+                    ((NSDictionary *)parsed)[@"AppleSymbolicHotKeys"] != nil) {
+                    return 0uLL;
                 }
             }
-            CFRelease(rawRoot);
+            root = [NSMutableDictionary dictionary];
         }
-        if (!root) root = [NSMutableDictionary dictionary];
 
         NSMutableDictionary *entry = nil;
         id existingEntry = root[@"64"] ?: root[@(64)];
-        if ([existingEntry isKindOfClass:[NSDictionary class]]) {
+        if (existingEntry) {
+            if (![existingEntry isKindOfClass:[NSDictionary class]]) return 0uLL;
             entry = [(NSDictionary *)existingEntry mutableCopy];
         } else {
             entry = [NSMutableDictionary dictionary];
@@ -594,7 +643,7 @@ uint64_t switchblade_mac_set_spotlight_cmd_space(uint64_t enabled) {
             (__bridge CFPropertyListRef)root,
             CFSTR("com.apple.symbolichotkeys")
         );
-        (void)CFPreferencesAppSynchronize(CFSTR("com.apple.symbolichotkeys"));
+        if (!CFPreferencesAppSynchronize(CFSTR("com.apple.symbolichotkeys"))) return 0uLL;
 
         static const char *const kActivateSettingsPath =
             "/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings";

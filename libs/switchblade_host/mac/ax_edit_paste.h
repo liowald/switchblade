@@ -51,15 +51,22 @@ static inline CGEventFlags ax_edit_flags(AxEditMethod method) {
 // A best-effort copy is not good enough for unattended edits. Prebuild every
 // item, including all its representations, or leave the pasteboard alone.
 static inline NSArray<NSPasteboardItem *> *ax_paste_copy(NSArray<NSPasteboardItem *> *items, NSUInteger remaining) {
+    if (!items) return nil;
+    // A second types read can fail, yielding a partial copy. Use exactly the
+    // lists we checked and validate every item before materializing any data.
+    NSMutableArray<NSArray<NSPasteboardType> *> *typesByItem = [NSMutableArray arrayWithCapacity:items.count];
     for (NSPasteboardItem *item in items) {
-        if (!item.types.count || g2_types_have_concealed_marker(item.types)) return nil;
-        for (NSString *type in item.types)
+        NSArray<NSPasteboardType> *types = [item.types copy];
+        if (!types.count || g2_types_have_concealed_marker(types)) return nil;
+        for (NSString *type in types)
             if (pasteboard_type_is_lazy_promise(type)) return nil;
+        [typesByItem addObject:types];
     }
     NSMutableArray *snapshot = [NSMutableArray arrayWithCapacity:items.count];
-    for (NSPasteboardItem *item in items) {
+    for (NSUInteger i = 0; i < items.count; ++i) {
+        NSPasteboardItem *item = items[i];
         NSPasteboardItem *copy = [NSPasteboardItem new];
-        for (NSString *type in item.types) {
+        for (NSString *type in typesByItem[i]) {
             NSData *data = [item dataForType:type];
             if (!data || data.length > remaining || ![copy setData:data forType:type]) return nil;
             remaining -= data.length;
@@ -70,9 +77,10 @@ static inline NSArray<NSPasteboardItem *> *ax_paste_copy(NSArray<NSPasteboardIte
 }
 
 static inline NSArray<NSPasteboardItem *> *ax_paste_snapshot(NSPasteboard *board, NSUInteger remaining) {
-    if (g2_pasteboard_has_concealed_marker(board)) return nil;
+    NSArray<NSPasteboardType> *types = board.types;
+    if (g2_types_have_concealed_marker(types)) return nil;
     NSArray<NSPasteboardItem *> *items = board.pasteboardItems;
-    if (!items || (!items.count && board.types.count)) return nil;
+    if ((items.count == 0) != (types.count == 0)) return nil;
     return ax_paste_copy(items, remaining);
 }
 

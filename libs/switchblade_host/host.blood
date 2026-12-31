@@ -23,6 +23,8 @@ pub const APP_OP_UNHIDE: u64 = 5
 pub const APP_OP_TRACK_QUIT: u64 = 6
 pub const APP_OP_TRACK_FORCE_QUIT: u64 = 7
 pub const APP_OP_QUIT_STATUS: u64 = 8
+/// Hide the target app only when it is frontmost with an on-screen window (macOS; 0 elsewhere).
+pub const APP_OP_HIDE_IF_FRONTMOST: u64 = 9
 
 /// `DesktopHost.system_command` operation codes, mirroring the `SWITCHBLADE_SYS_OP_*` C defines.
 pub const SYS_OP_KEEP_AWAKE_STATUS: u64 = 1
@@ -46,6 +48,17 @@ pub const WIN_OP_QUIT: u64 = 4u64
 pub const BT_OP_CONNECT: u64 = 1
 pub const BT_OP_DISCONNECT: u64 = 2
 
+/// OS secret store operations for `DesktopHost.secret_op` (mirrors `SWITCHBLADE_SECRET_OP_*`).
+pub const SECRET_OP_GET: u64 = 1
+pub const SECRET_OP_SET: u64 = 2
+
+/// In-memory clipboard image cache operations for `DesktopHost.clip_blob_op` (mirrors `SWITCHBLADE_BLOB_OP_*`).
+pub const BLOB_OP_SET_CAPTURE: u64 = 1
+pub const BLOB_OP_PUT: u64 = 2
+pub const BLOB_OP_GET: u64 = 3
+pub const BLOB_OP_REMOVE: u64 = 4
+pub const BLOB_OP_CLEAR: u64 = 5
+
 /// `HostEvent.a` Menu event code fired once `emoji_semantic_init` has warmed the offline emoji matcher (`SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY`).
 pub const MENU_EMOJI_SEMANTIC_READY: i32 = 411
 /// Signed ticket: positive after dispatch, negative on cancellation. No clipboard payload.
@@ -53,6 +66,10 @@ pub const MENU_PASTE_DISPATCHED: i32 = 412
 pub const MENU_PASTE_PARTIAL: i32 = 413
 /// Shared async HTTP queue ready wakeup (`SWITCHBLADE_MENU_HTTP_READY`).
 pub const MENU_HTTP_READY: i32 = 414
+/// File URLs dropped onto the panel (`SWITCHBLADE_MENU_FILES_DROPPED`).
+pub const MENU_FILES_DROPPED: i32 = 415
+/// Async Ask AI screen capture finished (`SWITCHBLADE_MENU_SCREEN_CAPTURE_READY`).
+pub const MENU_SCREEN_CAPTURE_READY: i32 = 416
 
 /// Flags bitmask for `DesktopHost.http_send` (`SWITCHBLADE_HTTP_*` in `mac/switchblade_abi.h`).
 pub const HTTP_NO_REDIRECT: u64 = 1
@@ -131,6 +148,8 @@ pub extern service DesktopHost {
     fn on_set_visible(host: u64, visible: u64) -> u64 = "switchblade_mac_on_set_visible"
     /// Resizes the panel window height to `h_pt` (clamped 56..460), keeping the top edge pinned.
     fn set_panel_height(host: u64, h_pt: u64, sync_tx: u64) -> u64 = "switchblade_mac_set_panel_height"
+    /// Enables or disables edge/corner drag resizing on the floating panel (macOS; no-op elsewhere).
+    fn set_panel_resizable(host: u64, enabled: u64) -> u64 = "switchblade_mac_set_panel_resizable"
     /// Tears down camera, watchers, sockets, OpenCode, thumbs and Knobs HUD before `ui.WindowHost.close`.
     fn detach_panel(host: u64) -> u64 = "switchblade_mac_detach_panel"
     /// 1 while a TCC prompt (camera/calendar/notify/AX), Quick Look, NSColorPanel or 180 ms summon grace is active.
@@ -139,10 +158,16 @@ pub extern service DesktopHost {
     fn reassert_panel_key(host: u64) -> u64 = "switchblade_mac_reassert_panel_key"
     /// Starts a native window drag from the current mouse-down event when clicking a drag band.
     fn start_drag(host: u64) -> u64 = "switchblade_mac_start_drag"
+    /// Starts a native file-URL drag session for an existing file, folder, or app path.
+    fn start_file_drag(host: u64, path: [u8]) -> u64 = "switchblade_mac_start_file_drag"
+    /// Clears any dragged panel offset and re-centers the panel at its default position on the active display.
+    fn reset_panel_position(host: u64) -> u64 = "switchblade_mac_reset_panel_position"
     /// Enqueues the next headless CLI script event via `blood_mac_post_event`; 0 in live mode.
     fn headless_step(host: u64) -> u64 = "switchblade_mac_headless_step"
     /// Main-thread pre-present sync: binds latest camera frame to external slot 1 and uploads ready thumbs.
     fn sync_frame(host: u64) -> u64 = "switchblade_mac_sync_frame"
+    /// Optional ASCII summary of the most recent present's host-side stage timings (Windows D3D12; 0 elsewhere).
+    fn present_diag(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_present_diag"
     fn set_glass_knobs(host: u64, knobs: [SwitchbladeGlassKnobs]) -> u64 = "switchblade_mac_set_glass_knobs"
     fn read_glass_knobs(host: u64, mut knobs: [SwitchbladeGlassKnobs]) -> u64 = "switchblade_mac_read_glass_knobs"
     fn toggle_knobs(host: u64, mode: u64) -> u64 = "switchblade_mac_toggle_knobs"
@@ -164,12 +189,19 @@ pub extern service DesktopHost {
     fn evict_thumb(host: u64, path: [u8]) -> u64 = "switchblade_mac_evict_thumb"
 
     fn read_clipboard(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_clipboard"
+    /// Read plain-text clipboard content for an explicit user paste into a Switchblade field.
+    /// Allows macOS transient/auto-generated markers while still blocking concealed and password-manager items.
+    fn read_clipboard_for_paste(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_clipboard_for_paste"
     fn write_clipboard(host: u64, text: [u8]) -> u64 = "switchblade_mac_write_clipboard"
     fn clipboard_set_secret(text: [u8]) -> u64 = "switchblade_mac_clipboard_set_secret"
     fn clipboard_sync(host: u64) -> u64 = "switchblade_mac_clipboard_sync"
     fn clipboard_watch(host: u64, enabled: u64) -> u64 = "switchblade_mac_clipboard_watch"
     fn clipboard_poll(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll"
     fn clipboard_poll_image(host: u64, dir: [u8], mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_poll_image"
+    /// Read an image for an explicit user paste into a 0600 temp file under `dir` (returns path, `!too_large`, or 0).
+    fn read_clipboard_image(host: u64, dir: [u8], mut out_buf: [u8]) -> u64 = "switchblade_mac_read_clipboard_image"
+    /// Consume newline-separated file paths dropped onto the panel; 0 when none are queued.
+    fn drop_read(host: u64, mut out_buf: [u8]) -> u64 = "switchblade_mac_drop_read"
     fn clipboard_source(host: u64, mut out_buf: [u8]) -> u64 = "switchblade_mac_clipboard_source"
     fn write_clipboard_image(host: u64, path: [u8]) -> u64 = "switchblade_mac_write_clipboard_image"
     fn write_clipboard_file(host: u64, path: [u8]) -> u64 = "switchblade_mac_write_clipboard_file"
@@ -184,6 +216,8 @@ pub extern service DesktopHost {
     fn ocr_drain(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_ocr_drain"
     fn screen_ocr(host: u64) -> u64 = "switchblade_mac_screen_ocr"
     fn screen_ocr_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_screen_ocr_read"
+    fn screen_capture(host: u64, mode: u64, dir: [u8]) -> u64 = "switchblade_mac_screen_capture"
+    fn screen_capture_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_screen_capture_read"
     /// Start or cancel (seq == 0) an async macOS Spotlight query for on-disk screenshots.
     fn screenshots_search(host: u64, seq: u64, query: [u8]) -> u64 = "switchblade_mac_screenshots_search"
     /// Consume the latest screenshot search TSV payload into buf; 0 when none is ready.
@@ -201,6 +235,8 @@ pub extern service DesktopHost {
     fn tabs_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_tabs_read"
     fn tab_focus(host: u64, bundle: [u8], win_idx: u64, tab_idx: u64) -> u64 = "switchblade_mac_tab_focus"
     fn tab_close(host: u64, bundle: [u8], win_idx: u64, tab_idx: u64) -> u64 = "switchblade_mac_tab_close"
+    /// Reads a Firefox `places.sqlite` snapshot into `buf` as row-aligned `BM_V1` TSV; 0 on failure.
+    fn firefox_bookmarks_read(db_path: [u8], mut buf: [u8]) -> u64 = "switchblade_mac_firefox_bookmarks_read"
 
     fn media_request(host: u64, art_dir: [u8]) -> u64 = "switchblade_mac_media_request"
     fn media_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_media_read"
@@ -208,6 +244,10 @@ pub extern service DesktopHost {
 
     fn write_private_file(path: [u8], data: [u8]) -> u64 = "switchblade_mac_write_private_file"
     fn unlink_file(path: [u8]) -> u64 = "switchblade_mac_unlink_file"
+    /// OS secret store (Keychain / Credential Manager / Secret Service): GET returns bytes (>0), 0 missing, -1 unavailable/error, -2 small buffer; SET returns 1 or -1.
+    fn secret_op(op: u64, service: [u8], account: [u8], val: [u8], mut out: [u8]) -> i64 = "switchblade_mac_secret_op"
+    /// Bounded in-memory PNG cache for encrypted clipboard images (SET_CAPTURE, PUT, GET, REMOVE, CLEAR).
+    fn clip_blob_op(op: u64, path: [u8], data: [u8], mut out: [u8]) -> i64 = "switchblade_mac_clip_blob_op"
     fn tz_offset_s() -> i64 = "switchblade_mac_tz_offset_s"
     fn quicklook(host: u64, path: [u8]) -> u64 = "switchblade_mac_quicklook"
     fn pick_color(host: u64) -> u64 = "switchblade_mac_pick_color"
@@ -312,6 +352,8 @@ pub extern service DesktopHost {
     /// Paste `text` into the previous frontmost app with concealed and transient clipboard markers.
     fn ax_paste_back_secret(host: u64, text: [u8]) -> u64 = "switchblade_mac_ax_paste_back_secret"
     fn ax_paste_back_image(host: u64, path: [u8]) -> u64 = "switchblade_mac_ax_paste_back_image"
+    /// Paste the file or folder at `path` into the previous frontmost app as a native file item.
+    fn ax_paste_back_file(host: u64, path: [u8]) -> u64 = "switchblade_mac_ax_paste_back_file"
     /// Paste `text` with its RTF and HTML flavors into the previous frontmost app via the pasteboard + ⌘V.
     fn ax_paste_back_rich(host: u64, text: [u8], rtf: [u8], html: [u8]) -> u64 = "switchblade_mac_ax_paste_back_rich"
     fn open_dialog_status(host: u64) -> u64 = "switchblade_mac_open_dialog_status"
@@ -326,8 +368,14 @@ pub extern service DesktopHost {
     fn snippets_apply(host: u64, text: [u8], cursor_back: u64) -> u64 = "switchblade_mac_snippets_apply"
     /// Holds keys typed right after the summon hotkey (`key_code` + exactly `mods`) until the panel takes them; `key_code` >= 128 disarms. 1 while the event tap is live.
     fn set_summon_keys(host: u64, key_code: u64, mods: u64) -> u64 = "switchblade_mac_set_summon_keys"
+    /// Bind `hotkey_id` to a single double-tap modifier bit (`mods`), or unbind when `mods == 0`; 1 on success.
+    fn set_double_tap_hotkey(host: u64, hotkey_id: u64, mods: u64) -> u64 = "switchblade_mac_set_double_tap_hotkey"
     /// Deliver shortcut input directly to the panel while the recorder owns it.
     fn set_hotkey_recorder(host: u64, enabled: u64) -> u64 = "switchblade_mac_set_hotkey_recorder"
+    /// Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.
+    fn read_summon_hotkey(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_summon_hotkey"
+    /// Desktop-assigned hotkey label for `id` (1 = summon, >= 100 = custom); bytes written, 0 when none.
+    fn read_hotkey_trigger(host: u64, id: u64, mut buf: [u8]) -> u64 = "switchblade_mac_read_hotkey_trigger"
     /// Opt-in app-switcher interception (Cmd+Tab / Cmd+` on macOS, plain Alt+Tab / Alt+Shift+Tab on
     /// Windows); 1 while the native hook is live.
     fn set_cmd_tab_switcher(host: u64, enabled: u64) -> u64 = "switchblade_mac_set_cmd_tab_switcher"
@@ -370,7 +418,8 @@ pub extern service DesktopHost {
     fn bluetooth_action(host: u64, addr48: u64, op: u64) -> u64 = "switchblade_mac_bluetooth_action"
     /// Start a physical disk scan, or cancel the current walk with an empty path.
     fn import_review(host: u64, text: [u8], ready: u64, skipped: u64, expanding: u64) -> u64 = "switchblade_mac_import_review"
-    fn storage_scan(host: u64, path: [u8]) -> u64 = "switchblade_mac_storage_scan"
+    fn import_password(host: u64, retry: u64, mut buf: [u8]) -> i64 = "switchblade_mac_import_password"
+    fn storage_scan(host: u64, path: [u8], refresh: u64) -> u64 = "switchblade_mac_storage_scan"
     /// Consume the latest generation-tagged progress or directory summary.
     fn storage_read(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_storage_read"
     /// Move reviewed items to Trash; the storage slot returns one result per item.
@@ -379,6 +428,9 @@ pub extern service DesktopHost {
     /// Capture the frontmost app's Accessibility selection while the panel is hidden (posts MENU_CONTEXT_READY).
     fn ai_capture_selection(host: u64) -> u64 = "switchblade_mac_ai_capture_selection"
     fn ai_selection_handoff(host: u64, anchor: u64) -> u64 = "switchblade_mac_ai_selection_handoff"
+    // Editor-bound requests must not consume a generic primary-selection snapshot.
+    fn ai_edit_capture(host: u64) -> u64 = "switchblade_mac_ai_edit_capture"
+    fn ai_edit_context(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_ai_edit_context"
     /// One targeted edit. 0 refused, 1 pending, 2 verified, 3 uncertain,
     /// 5 clipboard recovery pending on macOS. No retry.
     fn ai_replace_selection(host: u64, seq: u64, source: [u8], text: [u8]) -> u64 = "switchblade_mac_ai_replace_selection"

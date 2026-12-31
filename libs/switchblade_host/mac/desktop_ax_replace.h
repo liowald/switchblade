@@ -12,6 +12,15 @@ uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor) {
     return 0;
 }
 
+// Native AX captures already pin the editor, window and selected range.
+uint64_t switchblade_mac_ai_edit_capture(uint64_t host) {
+    return switchblade_mac_ai_capture_selection(host);
+}
+
+uint64_t switchblade_mac_ai_edit_context(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_ax_read_context(host, buf, cap);
+}
+
 // A late ContextReady wake must not expose bytes from an already consumed
 // command. An unrelated newer summon owns its own snapshot.
 static void ax_replace_release_locked(SwitchbladeDesktop *d, uint64_t seq) {

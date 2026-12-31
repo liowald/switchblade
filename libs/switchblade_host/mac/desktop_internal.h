@@ -43,12 +43,14 @@ typedef struct SwitchbladeDesktop {
     bool               headless;
     bool               headless_daemon;
     _Atomic bool       visible;
+    _Atomic bool       file_drag_active;
     float              corner_radius;
     uint32_t           w_pt;
     uint32_t           h_pt;
     float              scale;
     NSRect             automatic_frame;
     _Atomic uint64_t   last_show_ns;
+    DesktopPermGuard   perm_guard;
     uint64_t           summon_gen;
     // Bumped by every show and hide, so a focus check queued for an earlier show never posts.
     uint64_t           focus_check_gen;
@@ -190,6 +192,7 @@ DESKTOP_INTERNAL void ax_access_on_key(void);
 DESKTOP_INTERNAL void ax_request_access(void);
 
 // desktop_mac.m
+DESKTOP_INTERNAL void     desktop_position_panel_on_active_screen(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void     desktop_yield_window_for_system_ui(void);
 DESKTOP_INTERNAL void     desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level);
 DESKTOP_INTERNAL void     on_async_data_ready(void *ctx, int32_t menu_a);
@@ -214,6 +217,7 @@ DESKTOP_INTERNAL bool             desktop_target_still_focused(pid_t target_pid)
 DESKTOP_INTERNAL bool             desktop_post_left_arrows(CGEventSourceRef src, pid_t target_pid, uint64_t cursor_back);
 
 // desktop_clip_mac.m
+DESKTOP_INTERNAL bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items);
 DESKTOP_INTERNAL bool pasteboard_has_lazy_promises(NSPasteboard *pb);
 DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 
@@ -221,6 +225,10 @@ DESKTOP_INTERNAL void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d);
 DESKTOP_INTERNAL void     desktop_cancel_summon_motion(NSWindow *win, bool reset_alpha);
 DESKTOP_INTERNAL void     desktop_begin_summon_lift(SwitchbladeDesktop *d, NSWindow *win);
 DESKTOP_INTERNAL uint64_t desktop_open_pref_pane(NSString *spec);
+
+// desktop_drag_mac.m
+DESKTOP_INTERNAL void     desktop_drag_attach(uint64_t host);
+DESKTOP_INTERNAL void     desktop_drag_detach(uint64_t host);
 
 // desktop_dispatch_mac.m
 DESKTOP_INTERNAL void     parse_headless_argv(SwitchbladeDesktop *d);

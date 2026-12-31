@@ -34,6 +34,9 @@ static int             g_dict_ready = 0;
 
 // Stubs for unrelated shell/http symbols.
 bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return true; }
+uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
+    (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
+}
 void gui2_linux_shell_post_menu(uint64_t host, int32_t menu_id, int32_t val) {
     (void)host; (void)val;
     if (menu_id == GUI2_MENU_DICT_READY) {
@@ -140,39 +143,68 @@ static void rm_rf(const char *path) {
 static void test_dictionary(void) {
     char tmp[] = "/tmp/sb-dict-test-XXXXXX";
     CHECK(mkdtemp(tmp) != NULL);
-    char bin[512], home[512], curl_p[512], log_p[512], mode_p[512];
+    char bin[512], home[512], curl_p[512], log_p[512], mode_p[512], offline_p[512];
     snprintf(bin, sizeof(bin), "%s/bin", tmp);
     snprintf(home, sizeof(home), "%s/home", tmp);
     snprintf(curl_p, sizeof(curl_p), "%s/curl", bin);
     snprintf(log_p, sizeof(log_p), "%s/urls.log", tmp);
     snprintf(mode_p, sizeof(mode_p), "%s/fail_def", tmp);
+    snprintf(offline_p, sizeof(offline_p), "%s/offline", tmp);
     CHECK(mkdir(bin, 0700) == 0);
     CHECK(mkdir(home, 0700) == 0);
 
-    char script[4096];
+    char script[12288];
     snprintf(script, sizeof(script),
         "#!/bin/sh\n"
         "for last; do :; done\n"
         "printf '%%s\\n' \"$last\" >> '%s'\n"
+        "[ -f '%s' ] && exit 6\n"
         "case \"$last\" in\n"
         "  *dictionaryapi.dev*/ephemeral)\n"
         "    [ -f '%s' ] && exit 22\n"
-        "    printf '[{\"word\":\"ephemeral\",\"phonetic\":\"/x/\",\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Lasting for a very short time.\"}]}]}]'\n"
+        "    printf '%%s' '[{\"word\":\"ephemeral\",\"phonetic\":\"/əˈfɛ.mə.ɹəl/\",\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Lasting for a very short time.\"}]}]}]'\n"
         "    ;;\n"
         "  *dictionaryapi.dev*/run)\n"
-        "    printf '[{\"word\":\"run\",\"meanings\":[{\"partOfSpeech\":\"verb\",\"definitions\":[{\"definition\":\"To move swiftly.\"}]}]}]'\n"
+        "    printf '%%s' '[{\"word\":\"run\",\"phonetic\":\"[ɹʌn]\",\"meanings\":[{\"partOfSpeech\":\"verb\",\"definitions\":[{\"definition\":\"To move swiftly.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/hello)\n"
+        "    printf '%%s' '[{\"word\":\"hello\",\"phonetics\":[{\"audio\":\"https://example.invalid/hello-au.mp3\"},{\"text\":\"/həˈləʊ/\",\"audio\":\"https://example.invalid/hello-uk.mp3\"},{\"text\":\"/həˈloʊ/\",\"audio\":\"\"}],\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"A greeting.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/happy)\n"
+        "    printf '%%s' '[{\"word\":\"happy\",\"phonetic\":\"\",\"phonetics\":[{\"text\":\"\"},{\"text\":\"//\"},{\"text\":\"[ˈhæpi]\"}],\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Joyful.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/nophon)\n"
+        "    printf '%%s' '[{\"word\":\"nophon\",\"phonetics\":[{\"audio\":\"https://example.invalid/x.mp3\"}],\"meanings\":[{\"partOfSpeech\":\"noun\",\"text\":\"/wrong/\",\"definitions\":[{\"definition\":\"No IPA.\"}]}]}]'\n"
         "    ;;\n"
         "  *dictionaryapi.dev*/na%%C3%%AFve)\n"
         "    printf '[{\"word\":\"na\\u00efve\",\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"A naive person; a greenhorn.\"}]}]}]'\n"
         "    ;;\n"
-        "  *dictionaryapi.dev*/caf%%C3%%A9)\n"
+        "  *dictionaryapi.dev*/caf%%C3%%A9|*dictionaryapi.dev*/CAF%%C3%%89)\n"
         "    printf '[{\"word\":\"caf\\u00e9\",\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"A coffee shop.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/German|*dictionaryapi.dev*/german)\n"
+        "    printf '[{\"word\":\"german\",\"meanings\":[{\"partOfSpeech\":\"adjective\",\"definitions\":[{\"definition\":\"Of or relating to Germany.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/e.g.)\n"
+        "    printf '[{\"word\":\"e.g.\",\"meanings\":[{\"partOfSpeech\":\"adverb\",\"definitions\":[{\"definition\":\"For example.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/i.e.)\n"
+        "    printf '[{\"word\":\"i.e.\",\"meanings\":[{\"partOfSpeech\":\"adverb\",\"definitions\":[{\"definition\":\"That is.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/a.m.)\n"
+        "    printf '[{\"word\":\"a.m.\",\"meanings\":[{\"partOfSpeech\":\"adverb\",\"definitions\":[{\"definition\":\"Before noon.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/pupil)\n"
+        "    printf '[{\"word\":\"pupil\",\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"A learner.\"},{\"definition\":\"An orphan ward.\"}]}]},{\"word\":\"pupil\",\"meanings\":[{\"partOfSpeech\":\"noun\",\"definitions\":[{\"definition\":\"Opening in the iris.\"},{\"definition\":\"Dark spot center.\"}]},{\"partOfSpeech\":\"verb\",\"definitions\":[{\"definition\":\"To tutor.\"}]}]}]'\n"
+        "    ;;\n"
+        "  *dictionaryapi.dev*/deftimeout)\n"
+        "    exit 28\n"
         "    ;;\n"
         "  *dictionaryapi.dev*/slowna)\n"
         "    sleep 0.25\n"
         "    printf '[{\"word\":\"slowna\",\"meanings\":[{\"partOfSpeech\":\"adverb\",\"definitions\":[{\"definition\":\"Not.\"}]}]}]'\n"
         "    ;;\n"
-        "  *dictionaryapi.dev*/zxqvbnm|*dictionaryapi.dev*/fronly)\n"
+        "  *dictionaryapi.dev*/zxqvbnm|*dictionaryapi.dev*/fronly|*dictionaryapi.dev*/January)\n"
         "    exit 22\n"
         "    ;;\n"
         "  *datamuse.com*ml=ephemeral*)\n"
@@ -187,6 +219,15 @@ static void test_dictionary(void) {
         "  *wiktionary.org*titles=run*)\n"
         "    printf '%%s' '{\"query\":{\"pages\":{\"2\":{\"extract\":\"== Translingual ==\\n=== Etymology ===\\nISO 639 code for Kirundi.\\n== English ==\\n=== Etymology 1 ===\\nFrom Middle English ronnen.\\n==== Verb ====\\nTo go fast.\\n== French ==\\n=== Etymology ===\\nBorrowed from English.\"}}}}'\n"
         "    ;;\n"
+        "  *wiktionary.org*titles=January*)\n"
+        "    printf '%%s' '{\"query\":{\"pages\":{\"4\":{\"extract\":\"== English ==\\n=== Etymology ===\\nFrom Middle English Januarie.\"}}}}'\n"
+        "    ;;\n"
+        "  *wiktionary.org*titles=German*)\n"
+        "    printf '%%s' '{\"query\":{\"pages\":{\"5\":{\"extract\":\"== English ==\\n=== Etymology ===\\nFrom Latin Germānus.\"}}}}'\n"
+        "    ;;\n"
+        "  *wiktionary.org*titles=german*)\n"
+        "    printf '%%s' '{\"query\":{\"pages\":{\"6\":{\"extract\":\"== English ==\\n=== Etymology ===\\nFrom Old French germain.\"}}}}'\n"
+        "    ;;\n"
         "  *wiktionary.org*titles=fronly*)\n"
         "    printf '%%s' '{\"query\":{\"pages\":{\"3\":{\"extract\":\"== French ==\\n=== Etymology ===\\nFrom Latin.\"}}}}'\n"
         "    ;;\n"
@@ -194,7 +235,7 @@ static void test_dictionary(void) {
         "    printf '{\"query\":{\"pages\":{\"-1\":{\"missing\":\"\"}}}}'\n"
         "    ;;\n"
         "esac\n",
-        log_p, mode_p);
+        log_p, offline_p, mode_p);
     write_file_mode(curl_p, script, 0755);
 
     const char *orig_path = getenv("PATH");
@@ -230,37 +271,121 @@ static void test_dictionary(void) {
     CHECK(unlink(mode_p) == 0);
     dict_req_and_read("ephemeral", out, sizeof(out));
     CHECK(strncmp(out, "DICT_V1\tOK\t", 11) == 0);
+    // #778: outer phonetic slashes are stripped so the UI never renders //…//.
+    CHECK(strstr(out, "HEAD\tephemeral\t\təˈfɛ.mə.ɹəl\t\n") != NULL);
     CHECK(strstr(out, "Lasting for a very short time.") != NULL);
     CHECK(strstr(out, "ETYM\t\tFrom New Latin ephemerus, from Ancient Greek.\n") != NULL);
     CHECK(strstr(out, "ETYM\t\tEtymology\n") == NULL);
     CHECK(strstr(out, "IPA here") == NULL);
     CHECK(switchblade_mac_dict_lookup((const uint8_t *)"ephemeral", 9, (uint8_t *)cached, sizeof(cached)) > 0);
+    CHECK(strstr(cached, "HEAD\tephemeral\t\təˈfɛ.mə.ɹəl\t\n") != NULL);
 
-    // #155: poisoned legacy cache file without DEF is ignored on read.
+    // #155: poisoned cache files without DEF (legacy and v2) are ignored on read.
     char bad_cache[768];
     snprintf(bad_cache, sizeof(bad_cache), "%s/.cache/switchblade/dict/poisoned.tsv", home);
     write_file_mode(bad_cache, "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tpoisoned\t\t\t\n", 0600);
     CHECK(switchblade_mac_dict_lookup((const uint8_t *)"poisoned", 8, (uint8_t *)cached, sizeof(cached)) == 0);
+    write_file_mode(bad_cache, "#sb-dict-cache-v2\nDICT_V1\tOK\tWiktionary · Datamuse\nHEAD\tpoisoned\t\t\t\n", 0600);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"poisoned", 8, (uint8_t *)cached, sizeof(cached)) == 0);
 
     // #154: "run" skips Translingual etymology and returns the English Etymology 1 body.
     dict_req_and_read("run", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\trun\t\tɹʌn\t\n") != NULL);
     CHECK(strstr(out, "ETYM\t\tFrom Middle English ronnen.\n") != NULL);
     CHECK(strstr(out, "Kirundi") == NULL);
     CHECK(strstr(out, "Borrowed from English") == NULL);
 
-    // #157: accented UTF-8 words are sanitized, lowercased, percent-encoded, and cached.
-    const char *naive = "Na\xC3\xAFve";
+    // #785: legacy cached "hello" without the v2 marker misses so phonetics[].text is fetched.
+    char hello_cache[768];
+    snprintf(hello_cache, sizeof(hello_cache), "%s/.cache/switchblade/dict/hello.tsv", home);
+    write_file_mode(hello_cache,
+        "DICT_V1\tOK\tWiktionary · Datamuse\nHEAD\thello\t\t\t\nPOS\tnoun\t\nDEF\t1\t0\t\tA greeting.\t\t\n",
+        0600);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"hello", 5, (uint8_t *)cached, sizeof(cached)) == 0);
+    dict_req_and_read("hello", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\thello\t\thəˈləʊ\t\n") != NULL);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"hello", 5, (uint8_t *)cached, sizeof(cached)) > 0);
+    CHECK(strncmp(cached, "DICT_V1\tOK\t", 11) == 0);
+    CHECK(strstr(cached, "HEAD\thello\t\thəˈləʊ\t\n") != NULL);
+
+    // #785: empty top-level phonetic and empty/delimiter-only phonetics[].text entries are skipped.
+    dict_req_and_read("happy", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\thappy\t\tˈhæpi\t\n") != NULL);
+
+    // #785: unrelated "text" keys outside phonetics[] are never treated as a pronunciation.
+    dict_req_and_read("nophon", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\tnophon\t\t\t\n") != NULL);
+    CHECK(strstr(out, "wrong") == NULL);
+
+    // #157: accented UTF-8 words are sanitized, percent-encoded, and cached (preserving case per #1372).
+    const char *naive = "na\xC3\xAFve";
     dict_req_and_read(naive, out, sizeof(out));
     CHECK(strncmp(out, "DICT_V1\tOK\t", 11) == 0);
     CHECK(strstr(out, "HEAD\tna\xC3\xAFve\t") != NULL);
     CHECK(strstr(out, "A naive person; a greenhorn.") != NULL);
-    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"na\xC3\xAFve", strlen("na\xC3\xAFve"),
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)naive, strlen(naive),
                                       (uint8_t *)cached, sizeof(cached)) > 0);
 
-    const char *cafe_up = "CAF\xC3\x89"; // CAFÉ -> café
+    const char *cafe_up = "CAF\xC3\x89";
     dict_req_and_read(cafe_up, out, sizeof(out));
-    CHECK(strstr(out, "HEAD\tcaf\xC3\xA9\t") != NULL);
+    CHECK(strstr(out, "HEAD\tCAF\xC3\x89\t") != NULL);
     CHECK(strstr(out, "A coffee shop.") != NULL);
+
+    // #1372: preserve caller case for case-sensitive Wiktionary pages and separate cache entries.
+    dict_req_and_read("January", out, sizeof(out));
+    CHECK(strncmp(out, "DICT_V1\tOK\t", 11) == 0);
+    CHECK(strstr(out, "HEAD\tJanuary\t") != NULL);
+    CHECK(strstr(out, "ETYM\t\tFrom Middle English Januarie.\n") != NULL);
+
+    dict_req_and_read("German", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\tGerman\t") != NULL);
+    CHECK(strstr(out, "ETYM\t\tFrom Latin Germānus.\n") != NULL);
+    dict_req_and_read("german", out, sizeof(out));
+    CHECK(strstr(out, "HEAD\tgerman\t") != NULL);
+    CHECK(strstr(out, "ETYM\t\tFrom Old French germain.\n") != NULL);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"German", 6, (uint8_t *)cached, sizeof(cached)) > 0);
+    CHECK(strstr(cached, "From Latin Germānus.") != NULL);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"german", 6, (uint8_t *)cached, sizeof(cached)) > 0);
+    CHECK(strstr(cached, "From Old French germain.") != NULL);
+
+    // #1373: abbreviations containing periods are looked up and cached safely; dot-only inputs are refused.
+    dict_req_and_read("e.g.", out, sizeof(out));
+    CHECK(strncmp(out, "DICT_V1\tOK\t", 11) == 0);
+    CHECK(strstr(out, "HEAD\te.g.\t") != NULL);
+    CHECK(strstr(out, "For example.") != NULL);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"e.g.", 4, (uint8_t *)cached, sizeof(cached)) > 0);
+    char eg_cache[768];
+    snprintf(eg_cache, sizeof(eg_cache), "%s/.cache/switchblade/dict/e%%2eg%%2e.tsv", home);
+    struct stat eg_st;
+    CHECK(stat(eg_cache, &eg_st) == 0);
+    dict_req_and_read("i.e.", out, sizeof(out));
+    CHECK(strstr(out, "That is.") != NULL);
+    dict_req_and_read("a.m.", out, sizeof(out));
+    CHECK(strstr(out, "Before noon.") != NULL);
+    CHECK(switchblade_mac_dict_request(1u, (const uint8_t *)".", 1) == 0u);
+    CHECK(switchblade_mac_dict_request(1u, (const uint8_t *)"..", 2) == 0u);
+    CHECK(switchblade_mac_dict_request(1u, (const uint8_t *)"...", 3) == 0u);
+
+    // #1374: consecutive blocks with the same part of speech keep counting; a new heading resets to 1.
+    dict_req_and_read("pupil", out, sizeof(out));
+    CHECK(strstr(out, "POS\tnoun\t\n"
+                      "DEF\t1\t0\t\tA learner.\t\t\n"
+                      "DEF\t2\t0\t\tAn orphan ward.\t\t\n"
+                      "DEF\t3\t0\t\tOpening in the iris.\t\t\n"
+                      "DEF\t4\t0\t\tDark spot center.\t\t\n"
+                      "POS\tverb\t\n"
+                      "DEF\t1\t0\t\tTo tutor.\t\t\n") != NULL);
+
+    // #1402: unreachable dictionary service reports ERR (not MISS) and is never cached.
+    write_file_mode(offline_p, "1", 0600);
+    dict_req_and_read("dog", out, sizeof(out));
+    CHECK(strncmp(out, "DICT_V1\tERR\t", 12) == 0);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"dog", 3, (uint8_t *)cached, sizeof(cached)) == 0);
+    CHECK(unlink(offline_p) == 0);
+
+    dict_req_and_read("deftimeout", out, sizeof(out));
+    CHECK(strncmp(out, "DICT_V1\tERR\t", 12) == 0);
+    CHECK(switchblade_mac_dict_lookup((const uint8_t *)"deftimeout", 10, (uint8_t *)cached, sizeof(cached)) == 0);
 
     // #157: invalid UTF-8 and path separators are refused AND invalidate an in-flight request.
     int prev = dict_ready_count();
@@ -399,9 +524,62 @@ static void test_http_error_statuses(void) {
     printf("PASS test_http_error_statuses\n");
 }
 
+// #1378: sb_http_run_hop passes --suppress-connect-headers so proxy CONNECT responses with any
+// 2xx reason phrase (such as Envoy's "HTTP/1.1 200 OK") are stripped by curl instead of being
+// parsed as the origin response.
+static void test_http_suppress_connect_headers(void) {
+    char dir[] = "/tmp/sb-http-proxy-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char curl_path[256], log_path[256], script[1024];
+    snprintf(curl_path, sizeof(curl_path), "%s/curl", dir);
+    snprintf(log_path, sizeof(log_path), "%s/args.log", dir);
+    snprintf(script, sizeof(script),
+        "#!/bin/sh\n"
+        "printf '%%s\\n' \"$@\" > '%s'\n"
+        "sup=0\n"
+        "for a in \"$@\"; do [ \"$a\" = \"--suppress-connect-headers\" ] && sup=1; done\n"
+        "if [ \"$sup\" -eq 0 ]; then printf 'HTTP/1.1 200 OK\\r\\n\\r\\n'; fi\n"
+        "printf 'HTTP/2 200\\r\\ncontent-type: application/json\\r\\n\\r\\n{\"ok\":true}'\n",
+        log_path);
+    int fd = open(curl_path, O_WRONLY | O_CREAT | O_TRUNC, 0700);
+    CHECK(fd >= 0);
+    CHECK(write(fd, script, strlen(script)) == (ssize_t)strlen(script));
+    close(fd);
+
+    const char *orig_path = getenv("PATH");
+    char saved_path[4096];
+    snprintf(saved_path, sizeof(saved_path), "%s", orig_path ? orig_path : "");
+    CHECK(setenv("PATH", dir, 1) == 0);
+
+    const char *methods[2] = { "GET", "HEAD" };
+    for (int m = 0; m < 2; m++) {
+        SbHttpJob *j = (SbHttpJob *)calloc(1, sizeof(SbHttpJob));
+        CHECK(j != NULL);
+        j->host = 1u; j->req_id = (uint64_t)(m + 1); j->max_bytes = 65536u;
+        snprintf(j->method, sizeof(j->method), "%s", methods[m]);
+        snprintf(j->url, sizeof(j->url), "https://example.invalid/rates");
+        atomic_store(&g_http_slots[0].cancelled, false);
+        g_last_kind = 0; g_last_status = 0; g_last_body[0] = 0; g_last_body_len = 0;
+        uint16_t rstatus = 0;
+        SbHttpHopResult hr = sb_http_run_hop(j, NULL, os_lin_mono_ns() + 5000000000uLL, &rstatus);
+        CHECK(hr == SB_HOP_DONE && g_last_kind == (uint8_t)'R' && g_last_status == 200u);
+        CHECK(strcmp(j->resp_ctype, "application/json") == 0);
+        if (m == 0) CHECK(strcmp(g_last_body, "{\"ok\":true}") == 0);
+        free(j);
+    }
+
+    if (saved_path[0]) CHECK(setenv("PATH", saved_path, 1) == 0);
+    else unsetenv("PATH");
+    unlink(curl_path);
+    unlink(log_path);
+    rmdir(dir);
+    printf("PASS test_http_suppress_connect_headers\n");
+}
+
 int main(void) {
     test_dictionary();
     test_sysmon_disk();
     test_http_error_statuses();
+    test_http_suppress_connect_headers();
     return 0;
 }

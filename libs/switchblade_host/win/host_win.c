@@ -72,26 +72,53 @@ static bool win_region_is_fahrenheit(const char *r) {
     return false;
 }
 
+static char win_weather_unit_pref(wchar_t imeasure, const char *region) {
+    if (imeasure == L'1') return 'F';
+    if (imeasure == L'0') return 'C';
+    if (region && region[0] && win_region_is_fahrenheit(region)) return 'F';
+    return '-';
+}
+
+#ifdef HOST_WIN_TEST_HOOKS
+char sb_test_win_weather_unit_pref(wchar_t imeasure, const char *region);
+char sb_test_win_weather_unit_pref(wchar_t imeasure, const char *region) {
+    return win_weather_unit_pref(imeasure, region);
+}
+#endif
+
 uint64_t switchblade_mac_weather_locale(uint8_t *buf, uint64_t cap) {
     if (!buf || cap == 0u) return 0u;
     char pref = '-';
     char region[8] = {0};
+    char loc_ascii[LOCALE_NAME_MAX_LENGTH] = {0};
+    const char *clk = "-";
     wchar_t loc[LOCALE_NAME_MAX_LENGTH];
     if (GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH) > 0) {
+        size_t li = 0u;
+        for (; loc[li] && li + 1u < sizeof(loc_ascii); li++) {
+            if (loc[li] < 0x20 || loc[li] > 0x7e) { li = 0u; break; }
+            loc_ascii[li] = (char)loc[li];
+        }
+        loc_ascii[li] = '\0';
         const wchar_t *dash = wcsrchr(loc, L'-');
         if (dash && dash[1] && dash[2] && !dash[3] && iswalpha(dash[1]) && iswalpha(dash[2])) {
             region[0] = (char)towupper(dash[1]);
             region[1] = (char)towupper(dash[2]);
             region[2] = '\0';
         }
-        wchar_t meas[8];
-        if (GetLocaleInfoEx(loc, LOCALE_IMEASURE, meas, (int)(sizeof(meas) / sizeof(meas[0]))) > 0) {
-            if (meas[0] == L'1') pref = 'F';
-            else if (meas[0] == L'0') pref = 'C';
+        wchar_t meas[8] = {0};
+        wchar_t imeas = L'\0';
+        if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IMEASURE, meas, (int)(sizeof(meas) / sizeof(meas[0]))) > 0) {
+            imeas = meas[0];
         }
-        if (pref != 'F' && region[0] && win_region_is_fahrenheit(region)) pref = 'F';
+        pref = win_weather_unit_pref(imeas, region);
+        wchar_t itime[8];
+        if (GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_ITIME, itime, (int)(sizeof(itime) / sizeof(itime[0]))) > 0) {
+            if (itime[0] == L'1') clk = "24";
+            else if (itime[0] == L'0') clk = "12";
+        }
     }
-    int n = snprintf((char *)buf, (size_t)cap, "%c\t%s", pref, region);
+    int n = snprintf((char *)buf, (size_t)cap, "%c\t%s\t%s\t%s", pref, region, loc_ascii, clk);
     if (n <= 0) return 0u;
     return (uint64_t)n < cap ? (uint64_t)n : cap - 1u;
 }

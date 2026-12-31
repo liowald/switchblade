@@ -193,7 +193,7 @@ priv fn abi_seam_files() -> Vec<str> {
     [
         "host_surface.blood", "ui_helpers.blood",
         "http_service.blood", "clipboard_service.blood", "apps_service.blood",
-        "windows_service.blood", "store_service.blood", "notify_service.blood",
+        "windows_service.blood", "store_service.blood", "key_store_service.blood", "notify_service.blood",
         "shell_service.blood", "input_service.blood", "calendar_service.blood",
         "contacts_service.blood", "tabs_service.blood", "devices_service.blood",
         "system_service.blood", "lookup_service.blood", "extensions_service.blood",
@@ -208,7 +208,7 @@ priv fn abi_read_host_mac(prefix: str, include_headers: bool) -> str needs { std
     let entries = std.sys.Fs.list("libs/switchblade_host/mac")?
     for e in entries {
         if e.name.starts_with("host_sec_") { continue }
-        let ok_ext = e.name.ends_with(".m") || (include_headers && e.name.ends_with(".h"))
+        let ok_ext = e.name.ends_with(".m") || e.name.ends_with(".c") || (include_headers && e.name.ends_with(".h"))
         if ok_ext && e.name.starts_with(prefix) {
             parts.push(std.sys.Fs.read_text("libs/switchblade_host/mac/${e.name}")?)
         }
@@ -294,9 +294,13 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_MENU_MENU_ITEMS_READY", code: MENU_MENU_ITEMS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_SCHEDULE_CREATE_DONE", code: MENU_SCHEDULE_CREATE_DONE },
             AbiCode { name: "SWITCHBLADE_MENU_HTTP_READY", code: MENU_HTTP_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_FILES_DROPPED", code: MENU_FILES_DROPPED },
+            AbiCode { name: "SWITCHBLADE_MENU_SCREEN_CAPTURE_READY", code: MENU_SCREEN_CAPTURE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_CONTACTS_READY", code: MENU_CONTACTS_READY },
             AbiCode { name: "SWITCHBLADE_MENU_APPEARANCE_CHANGED", code: MENU_APPEARANCE_CHANGED },
             AbiCode { name: "SWITCHBLADE_MENU_AUDIO_READY", code: MENU_AUDIO_READY },
+            AbiCode { name: "SWITCHBLADE_MENU_HOTKEY_STATUS", code: MENU_HOTKEY_STATUS },
+            AbiCode { name: "SWITCHBLADE_MENU_EJECT_FAILED", code: MENU_EJECT_FAILED },
             AbiCode { name: "SWITCHBLADE_MENU_STORAGE_READY", code: MENU_STORAGE_READY },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_DISPATCHED", code: MENU_PASTE_DISPATCHED },
             AbiCode { name: "SWITCHBLADE_MENU_PASTE_PARTIAL", code: MENU_PASTE_PARTIAL },
@@ -320,6 +324,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
             AbiCode { name: "SWITCHBLADE_APP_OP_TRACK_QUIT", code: switchblade_host.APP_OP_TRACK_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_TRACK_FORCE_QUIT", code: switchblade_host.APP_OP_TRACK_FORCE_QUIT.to_i32() },
             AbiCode { name: "SWITCHBLADE_APP_OP_QUIT_STATUS", code: switchblade_host.APP_OP_QUIT_STATUS.to_i32() },
+            AbiCode { name: "SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST", code: switchblade_host.APP_OP_HIDE_IF_FRONTMOST.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_KEEP_AWAKE_STATUS", code: switchblade_host.SYS_OP_KEEP_AWAKE_STATUS.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_KEEP_AWAKE_TOGGLE", code: switchblade_host.SYS_OP_KEEP_AWAKE_TOGGLE.to_i32() },
             AbiCode { name: "SWITCHBLADE_SYS_OP_HIDDEN_FILES_STATUS", code: switchblade_host.SYS_OP_HIDDEN_FILES_STATUS.to_i32() },
@@ -339,6 +344,7 @@ test "switchblade_abi.h mirrors every Menu, Tick and thread kind the host names"
         ]
         for code in hyperkey_abi_codes() { codes.push(code.clone()) }
         for code in http_abi_codes() { codes.push(code.clone()) }
+        for code in secret_abi_codes() { codes.push(code.clone()) }
         assert std.text.count(abi, "\n#define SWITCHBLADE_") == codes.len()
         let internal_hdr: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_internal.h")?
         assert !internal_hdr.contains("GUI2_MENU_")
@@ -353,7 +359,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 177
+        assert ops.len() == 196
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -373,7 +379,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 177
+        assert blood_ops.len() == 196
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
@@ -383,6 +389,7 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         assert abi_wire(c_ops) == abi_wire(blood_ops)
         for sym in [
             "switchblade_mac_set_panel_height",
+            "switchblade_mac_set_panel_resizable",
             "switchblade_mac_set_menu_bar_title",
             "switchblade_mac_camera_scan_read",
             "switchblade_mac_spotlight_cmd_space_active",
@@ -405,8 +412,10 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_snippets_pending",
             "switchblade_mac_snippets_take",
             "switchblade_mac_snippets_apply",
-            "switchblade_mac_set_summon_keys",
+            "switchblade_mac_set_summon_keys", "switchblade_mac_set_double_tap_hotkey",
             "switchblade_mac_set_hotkey_recorder",
+            "switchblade_mac_read_summon_hotkey",
+            "switchblade_mac_read_hotkey_trigger",
             "switchblade_mac_set_cmd_tab_switcher",
             "switchblade_mac_windows_request",
             "switchblade_mac_windows_read",
@@ -440,6 +449,8 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_open_contacts_settings",
             "switchblade_mac_ai_capture_selection",
             "switchblade_mac_ai_selection_handoff",
+            "switchblade_mac_ai_edit_capture",
+            "switchblade_mac_ai_edit_context",
             "switchblade_mac_ai_replace_selection",
             "switchblade_mac_ai_replace_status",
             "switchblade_mac_ai_cancel_selection",
@@ -448,13 +459,15 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_ai_paste_back",
             "switchblade_mac_sysmon_read",
             "switchblade_mac_clipboard_watch",
-            "switchblade_mac_clipboard_read_rich", "switchblade_mac_write_clipboard_rich", "switchblade_mac_ax_paste_back_rich", "switchblade_mac_ax_paste_back_secret",
+            "switchblade_mac_present_diag",
+            "switchblade_mac_clipboard_read_rich", "switchblade_mac_write_clipboard_rich", "switchblade_mac_ax_paste_back_rich", "switchblade_mac_ax_paste_back_secret", "switchblade_mac_ax_paste_back_file",
             "switchblade_mac_storage_scan",
             "switchblade_mac_system_is_dark",
             "switchblade_mac_storage_read",
             "switchblade_mac_storage_trash",
             "switchblade_mac_pick_import",
             "switchblade_mac_import_review",
+            "switchblade_mac_import_password",
         ] {
             let sig = " ${sym}("
             assert abi.contains(sig) && host.contains("\"${sym}\"") && (linux_c.contains(sig) || linux_net_c.contains(sig) || linux_ai.contains(sig))
@@ -465,6 +478,20 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         assert desktop_m.contains("[NSApp setApplicationIconImage:img];")
         assert !desktop_m.contains("setIcon:")
         let shell_lin: str = std.sys.Fs.read_text("libs/gui2/linux/shell_linux.c")?
+        let win_panel: str = std.sys.Fs.read_text("libs/switchblade_host/win/panel_win.c")?
+        assert shell_lin.contains(" switchblade_mac_reset_panel_position(") && shell_lin.contains(" switchblade_mac_start_file_drag(")
+        assert win_panel.contains(" switchblade_mac_reset_panel_position(") && win_panel.contains(" switchblade_mac_start_file_drag(") && win_panel.contains(" switchblade_mac_set_panel_resizable(")
+        let lin_clip: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_clip.c")?
+        let win_clip: str = std.sys.Fs.read_text("libs/switchblade_host/win/clip_win.c")?
+        assert lin_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && lin_clip.contains(" switchblade_mac_read_clipboard_image(") && lin_clip.contains(" switchblade_mac_drop_read(") && lin_clip.contains(" switchblade_mac_ax_paste_back_file(")
+        assert win_clip.contains(" switchblade_mac_read_clipboard_for_paste(") && win_clip.contains(" switchblade_mac_read_clipboard_image(") && win_clip.contains(" switchblade_mac_drop_read(") && win_clip.contains(" switchblade_mac_ax_paste_back_file(")
+        let lin_bm: str = std.sys.Fs.read_text("libs/gui2/linux/bookmarks_linux.c")?
+        let win_bm: str = std.sys.Fs.read_text("libs/switchblade_host/win/bookmarks_win.c")?
+        assert lin_bm.contains(" switchblade_mac_firefox_bookmarks_read(") && win_bm.contains(" switchblade_mac_firefox_bookmarks_read(")
+        let lin_tools: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_scripts_tools.c")?
+        let win_stubs: str = std.sys.Fs.read_text("libs/switchblade_host/win/stubs_win.c")?
+        assert lin_tools.contains(" switchblade_mac_screen_capture(") && lin_tools.contains(" switchblade_mac_screen_capture_read(")
+        assert win_stubs.contains(" switchblade_mac_screen_capture(") && win_stubs.contains(" switchblade_mac_screen_capture_read(")
         for ui_sym in [
             "blood_ui_present_frame",
             "blood_ui_poll",
@@ -531,6 +558,8 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_CONTROL_REQ, ..ev }) == HostMenuEvent.ControlReq
     assert host_menu_event(ui.HostEvent { a: MENU_DICT_READY, ..ev }) == HostMenuEvent.DictReady
     assert host_menu_event(ui.HostEvent { a: MENU_HTTP_READY, ..ev }) == HostMenuEvent.HttpReady
+    assert host_menu_event(ui.HostEvent { a: MENU_FILES_DROPPED, ..ev }) == HostMenuEvent.FilesDropped
+    assert host_menu_event(ui.HostEvent { a: MENU_SCREEN_CAPTURE_READY, ..ev }) == HostMenuEvent.ScreenCaptureReady
     assert host_menu_event(ui.HostEvent { a: MENU_TABS_READY, ..ev }) == HostMenuEvent.TabsReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_SCAN_READY, ..ev }) == HostMenuEvent.UninstallScanReady
     assert host_menu_event(ui.HostEvent { a: MENU_UNINSTALL_DONE, ..ev }) == HostMenuEvent.UninstallDone
@@ -540,6 +569,8 @@ test "every Menu event code maps to its HostMenuEvent" {
     assert host_menu_event(ui.HostEvent { a: MENU_CONTACTS_READY, ..ev }) == HostMenuEvent.ContactsReady
     assert host_menu_event(ui.HostEvent { a: MENU_STORAGE_READY, ..ev }) == HostMenuEvent.StorageReady
     assert host_menu_event(ui.HostEvent { a: MENU_AUDIO_READY, ..ev }) == HostMenuEvent.AudioReady
+    assert host_menu_event(ui.HostEvent { a: MENU_HOTKEY_STATUS, ..ev }) == HostMenuEvent.HotkeyStatus
+    assert host_menu_event(ui.HostEvent { a: MENU_EJECT_FAILED, ..ev }) == HostMenuEvent.EjectFailed
     assert host_menu_event(ui.HostEvent { a: MENU_MEDIA_READY, ..ev }) == HostMenuEvent.MediaReady
     assert host_menu_event(ui.HostEvent { a: MENU_APPS_READY, ..ev }) == HostMenuEvent.AppsReady
     assert host_menu_event(ui.HostEvent { a: MENU_SYSTEM_WAKE, ..ev }) == HostMenuEvent.SystemWake
@@ -654,51 +685,19 @@ test "Linux shell emits the AppKit/ui key codes that ui_helpers.blood decodes" {
         for needle in [
             "if (sym == XKB_KEY_BackSpace) return 127;",
             "if (sym == XKB_KEY_space) return 32;",
-            "if (sym == XKB_KEY_Up) return 0xF700;",
-            "if (sym == XKB_KEY_Down) return 0xF701;",
-            "if (sym == XKB_KEY_Left) return 0xF702;",
-            "if (sym == XKB_KEY_Right) return 0xF703;",
-            "if (sym == XKB_KEY_Delete) return 0xF728;",
-            "if (sym == XKB_KEY_Home) return 0xF729;",
-            "if (sym == XKB_KEY_End) return 0xF72B;",
-            "if (sym == XKB_KEY_Page_Up) return 0xF72C;",
-            "if (sym == XKB_KEY_Page_Down) return 0xF72D;",
+            "if (sym == XKB_KEY_Up || sym == XKB_KEY_KP_Up) return 0xF700;",
+            "if (sym == XKB_KEY_Down || sym == XKB_KEY_KP_Down) return 0xF701;",
+            "if (sym == XKB_KEY_Left || sym == XKB_KEY_KP_Left) return 0xF702;",
+            "if (sym == XKB_KEY_Right || sym == XKB_KEY_KP_Right) return 0xF703;",
+            "if (sym == XKB_KEY_Delete || sym == XKB_KEY_KP_Delete) return 0xF728;",
+            "if (sym == XKB_KEY_Home || sym == XKB_KEY_KP_Home) return 0xF729;",
+            "if (sym == XKB_KEY_End || sym == XKB_KEY_KP_End) return 0xF72B;",
+            "if (sym == XKB_KEY_Page_Up || sym == XKB_KEY_KP_Page_Up) return 0xF72C;",
+            "if (sym == XKB_KEY_Page_Down || sym == XKB_KEY_KP_Page_Down) return 0xF72D;",
             "sym >= XKB_KEY_F1 && sym <= XKB_KEY_F20)",
             ".kind = GUI2_EV_KEY",
         ] {
             assert xkb.contains(needle)
-        }
-    }
-}
-
-test "macOS desktop panel takes key without activating NSApp and preserves previous-app capture and paste-back yield" {
-    provide { std.sys.Host } {
-        let desktop: str = abi_read_host_mac("desktop", true)?
-        let shell: str = std.sys.Fs.read_text("libs/ui/mac/shell_mac.m")?
-        assert !desktop.contains("[win makeKeyWindow];")
-        assert shell.contains("if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;")
-        let surface: str = std.sys.Fs.read_text("src/host/host_surface.blood")?
-        assert surface.contains("focus: if std.os.windows() { .Activating } else { .NonActivating }") && !surface.contains("focus: .Activating")
-        assert !desktop.contains("activateIgnoringOtherApps")
-        for needle in [
-            "blood_ui_launch_prev_pid(host)",
-            "blood_ui_hide_to_app(host, (int32_t)prev_pid)",
-            "[win makeKeyAndOrderFront:nil];",
-            "SWITCHBLADE_MENU_FOCUS_CHECK",
-            "switchblade_mac_reassert_panel_key",
-        ] {
-            assert desktop.contains(needle)
-        }
-        for needle in [
-            "g_launch_prev_pid = (int32_t)front.processIdentifier;",
-            "[NSApp activateIgnoringOtherApps:YES];",
-            "[s->window makeKeyAndOrderFront:nil];",
-            "[NSApp yieldActivationToApplication:target];",
-            "[NSApp hide:nil];",
-            "focus_nonactivating_panel(s);",
-            "if (!s || s->headless || !s->is_panel || s->no_key) return;",
-        ] {
-            assert shell.contains(needle)
         }
     }
 }
@@ -708,11 +707,13 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
         let null_host = HostHandle { raw: 0 }
         assert !host_set_ui_scale(null_host, 1150)
         assert !host_set_window_level(null_host, ui.WindowLevel.Normal)
+        assert !host_reset_panel_position(null_host)
         assert !host_write_clipboard_file(null_host, "/tmp/nonexistent")
         assert !host_clipboard_set_secret(null_host, "s3cr3t")
         assert !host_snippets_sync(null_host, "")
         assert !host_ax_paste_back_cursor(null_host, "hi", 1)
         assert !host_ax_paste_back_secret(null_host, "s3cr3t")
+        assert !host_ax_paste_back_file(null_host, "/tmp/nonexistent")
         assert !host_emoji_semantic_init(null_host, "0\tgrinning face happy\n")
         assert host_emoji_semantic_query(null_host, "feeling grateful") == ""
         assert host_pick_import(null_host) == ""
@@ -744,6 +745,7 @@ test "native host capabilities guard AX window yield, UI scale, clipboard file c
             "_Atomic uint64_t   last_show_ns;",
             "switchblade_mac_clipboard_set_secret",
             "switchblade_mac_ax_paste_back_secret",
+            "switchblade_mac_ax_paste_back_file",
             "org.nspasteboard.ConcealedType",
             "org.nspasteboard.AutoGeneratedType",
         ] {

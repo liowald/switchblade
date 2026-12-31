@@ -121,14 +121,14 @@ test "Camera back button draws at BACK_BTN_RECT matching hit_test_mode_back 1:1"
     let vs = LauncherViewState.new()
     let cam = CameraState { status: CameraStatus.Live, ..CameraState.new() }
     let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
-    render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.MacOS)
+    provide { TextMeasure.Fixed } { render_camera_view(mut vs, cam, ActionsMenuState {}, "", full, Platform.MacOS) }
     assert vs.buffers.quads.len() > 0
     let q = std.simd.f32x4.to_array(vs.buffers.quads[0].rect)
     assert q[0] == BACK_BTN_RECT.x && q[1] == BACK_BTN_RECT.y && q[2] == BACK_BTN_RECT.w && q[3] == BACK_BTN_RECT.h
     assert hit_test_mode_back(BACK_BTN_RECT.x + 12.0, BACK_BTN_RECT.y + 12.0)
 }
 
-test "Focused Search bounds Root shortcuts and ⌘K by visible pinned rows" {
+test "Focused Search blocks Root shortcuts, widgets, and ⌘K until expanded" {
     provide { std.sys.Host } {
         provide { AppTest } {
             let host = HostHandle { raw: 0 }
@@ -178,7 +178,7 @@ test "Focused Search bounds Root shortcuts and ⌘K by visible pinned rows" {
             assert st.visible && st.overlay.toast == "Reindexed apps & 0 files"
             app_clear_toast(mut st)
 
-            // With 1 pin, ⌘K and ⌘1 act on row 0 while ⌘2 and ⌘↓ from the widget strip never reach hidden row 1.
+            // Even with a pinned row and live widget, compact rest stays input-only until expanded.
             st.rows = [
                 row_from_app(st.catalog.cat.apps[1], 1, true, RankReceipt {}),
                 row_from_app(st.catalog.cat.apps[3], 3, false, RankReceipt {}),
@@ -186,20 +186,19 @@ test "Focused Search bounds Root shortcuts and ⌘K by visible pinned rows" {
             st.selected = 0
             st.live.widgets_cfg = WidgetConfig.from_slug_list("clipboard")
             app_sync_live_widgets(mut st, 1000)
-            assert root_visible_count(st) == 1 && root_viewport(st).count == 1
+            assert root_visible_count(st) == 0 && root_viewport(st).count == 0
             app_handle_key(mut st, mut vs, host, KEY_UP, 0, 210)
-            app_handle_key(mut st, mut vs, host, KEY_DOWN, MOD_CMD, 220)
-            assert (st.live.strip_sel is .None) && st.selected == 0
-            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 230)
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 220)
+            app_handle_key(mut st, mut vs, host, '1', MOD_CMD, 230)
+            assert (st.live.strip_sel is .None) && !st.overlay.actions.open && st.visible && focused_compact(st)
+            // Pressing ↓ expands the full list; ⌘K and ⌘1 then act on row 0.
+            app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 240)
+            assert st.panel.labs_root_expanded && root_visible_count(st) == st.rows.len() && st.selected == 0
+            app_handle_key(mut st, mut vs, host, 'k', MOD_CMD, 250)
             assert st.overlay.actions.open
-            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 240)
-            app_handle_key(mut st, mut vs, host, '2', MOD_CMD, 250)
-            assert st.visible
-            app_handle_key(mut st, mut vs, host, '1', MOD_CMD, 260)
+            app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 260)
+            app_handle_key(mut st, mut vs, host, '1', MOD_CMD, 270)
             assert !st.visible
-
-            st.panel.labs_root_expanded = true
-            assert root_visible_count(st) == st.rows.len()
         }
     }
 }
@@ -682,6 +681,112 @@ test "Tab in SearchScope.Files and explicit Root paths autocompletes instead of 
             assert app_root_tab_target(st) == RootTabTarget.AskSubmit
             app_handle_key(mut st, mut vs, host, KEY_TAB, 0, 600)
             assert st.mode is ViewMode.Chat
+        }
+    }
+}
+
+test "macOS Cmd+W hides the panel without quitting or editing the query" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let modes = [
+                ViewMode.Root, ViewMode.Settings, ViewMode.Clipboard, ViewMode.Chat,
+                ViewMode.Translate, ViewMode.Scratchpad, ViewMode.Plugin, ViewMode.Onboarding,
+            ]
+            for mode in modes {
+                let st = ik_test_state(mode)
+                st.platform = Platform.MacOS
+                st.visible = true
+                app_set_query_plain(mut st, "hello world")
+                app_handle_key(mut st, mut vs, host, 'w', MOD_CMD, 100)
+                assert !st.visible && !st.should_quit && st.query == "hello world"
+            }
+
+            // Cmd+Shift+W still toggles Weather; extra modifiers do not hide.
+            let st = ik_test_state(ViewMode.Root)
+            st.platform = Platform.MacOS
+            st.visible = true
+            app_handle_key(mut st, mut vs, host, 'w', MOD_CMD | MOD_ALT, 200)
+            app_handle_key(mut st, mut vs, host, 'w', MOD_CMD | MOD_CTRL, 210)
+            assert st.visible && !st.should_quit && st.mode is ViewMode.Root
+            app_handle_key(mut st, mut vs, host, 'w', MOD_CMD | MOD_SHIFT, 220)
+            assert st.visible && !st.should_quit && st.mode is ViewMode.Weather
+        }
+    }
+}
+
+test "macOS Cmd+W stays routed to Tabs, Windows, and the hotkey recorder" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+
+            let ts = ik_test_state(ViewMode.Tabs)
+            ts.platform = Platform.MacOS
+            ts.visible = true
+            ts.live.tabs = TabsState.demo()
+            let before = ts.live.tabs.filtered.len()
+            assert before >= 1
+            app_handle_key(mut ts, mut vs, host, 'w', MOD_CMD, 100)
+            assert ts.visible && !ts.should_quit && ts.live.tabs.filtered.len() + 1 == before
+
+            let ws = ik_test_state(ViewMode.Windows)
+            ws.platform = Platform.MacOS
+            ws.visible = true
+            ws.live.windows = WindowsState {
+                status: WindowsStatus.Ready,
+                items: [OpenWindow { wid: 101, pid: 0, app: "Terminal", title: "zsh" }],
+                filtered: [0],
+                selected: 0,
+            }
+            app_handle_key(mut ws, mut vs, host, 'w', MOD_CMD, 200)
+            assert ws.visible && !ws.should_quit && ws.overlay.toast == "Couldn't close window"
+
+            let rs = ik_test_state(ViewMode.Root)
+            rs.platform = Platform.MacOS
+            rs.visible = true
+            app_open_hotkey_recorder(mut rs, host, "cmd:windows", "Switch Window")
+            let ch_w: i32 = 'w'
+            app_dispatch_event(mut rs, mut vs, host, ui.HostEvent { kind: 7, mods: MOD_CMD, a: ch_w, b: 13, t_ns: 300 }, 300)
+            assert rs.visible && !rs.should_quit && rs.overlay.actions.recording()
+            assert rs.overlay.actions.rec.note == "⌘W is reserved — try adding ⇧ or ⌥"
+        }
+    }
+}
+
+test "Ctrl+W never hides the panel and preserves word-delete on macOS and Linux" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+
+            for p in [Platform.MacOS, Platform.Linux] {
+                let st = ik_test_state(ViewMode.Root)
+                st.platform = p
+                st.visible = true
+                app_set_query_plain(mut st, "hello world")
+                app_handle_key(mut st, mut vs, host, 'w', MOD_CTRL, 100)
+                assert st.visible && !st.should_quit && st.query == "hello "
+            }
+
+            // On Linux and Windows, physical Ctrl is normalized to MOD_CMD; leave it untouched.
+            for p in [Platform.Linux, Platform.Windows] {
+                let st = ik_test_state(ViewMode.Root)
+                st.platform = p
+                st.visible = true
+                app_set_query_plain(mut st, "hello world")
+                app_handle_key(mut st, mut vs, host, 'w', MOD_CMD, 200)
+                assert st.visible && !st.should_quit && st.query == "hello world"
+            }
+
+            // On Windows, MOD_CTRL is the physical Win key and stays ignored.
+            let ws = ik_test_state(ViewMode.Root)
+            ws.platform = Platform.Windows
+            ws.visible = true
+            app_set_query_plain(mut ws, "hello world")
+            app_handle_key(mut ws, mut vs, host, 'w', MOD_CTRL, 300)
+            assert ws.visible && !ws.should_quit && ws.query == "hello world"
         }
     }
 }

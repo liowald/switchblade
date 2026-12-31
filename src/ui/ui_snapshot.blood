@@ -23,15 +23,50 @@ priv fn ui_sensitive_plugin(st: LauncherState) -> bool {
     st.mode is ViewMode.Plugin && st.live.plugin.grants.sensitive
 }
 
+/// True when a Root row carries private user content hidden by inspect and screenshot without --allow-private.
+priv fn ui_root_row_redacts(r: DisplayRow) -> bool {
+    r.kind is DisplayRowKind.Clipboard || r.kind is DisplayRowKind.Contact
+        || r.kind is DisplayRowKind.Bookmark || r.kind is DisplayRowKind.SshHost
+        || r.kind is DisplayRowKind.RecentProject || r.kind is DisplayRowKind.Snippet
+        || r.kind is DisplayRowKind.OpenCodeSession
+        || (r.sensitive && !(r.kind is DisplayRowKind.Extension))
+        || row_transform_pastes(r)
+}
+
+priv fn root_has_private_row(st: LauncherState) -> bool {
+    (st.mode is ViewMode.Root) && st.rows.any(|r: DisplayRow| -> bool { ui_root_row_redacts(r) })
+}
+
+/// True when the active view mode renders private user content.
+priv fn ui_mode_redacts(st: LauncherState) -> bool {
+    st.mode is ViewMode.Clipboard || st.mode is ViewMode.Contacts || st.mode is ViewMode.Translate
+        || st.mode is ViewMode.Scratchpad || st.mode is ViewMode.Snippets || st.mode is ViewMode.Chat
+        || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage || st.mode is ViewMode.CalcHistory
+        || st.mode is ViewMode.Timers || st.mode is ViewMode.Weather
+        || ui_sensitive_plugin(st)
+}
+
+/// True for Root widget kinds whose card text carries live user content.
+@budget(max_heap_allocs: 0)
+priv fn ui_widget_redacts(kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind.Clipboard | WidgetKind.Schedule | WidgetKind.OpenCode
+        | WidgetKind.NowPlaying | WidgetKind.Timer | WidgetKind.Plugin
+        | WidgetKind.Price | WidgetKind.Weather => true
+    }
+}
+
+priv fn ui_redact_text(redact: bool, text: str) -> str {
+    if redact { REDACTED_CLIP } else { text.clone() }
+}
+
 priv fn ui_redacted_query(st: LauncherState, redact: bool) -> str {
     if !redact || st.query.len() == 0 { return st.query.clone() }
     if st.mode is ViewMode.Contacts || root_has_contact(st) {
         REDACTED_CONTACT
-    } else if st.mode is ViewMode.Clipboard || st.mode is ViewMode.Translate || st.mode is ViewMode.Snippets
-        || st.mode is ViewMode.Chat || st.mode is ViewMode.Schedule || st.mode is ViewMode.Storage
-        || ui_sensitive_plugin(st)
+    } else if ui_mode_redacts(st)
         || root_has_clipboard(st) || root_has_snippet(st) || root_has_secret(st)
-        || root_has_staged_create_event(st) || template_form_open(st) || st.overlay.dev_inspect.open {
+        || root_has_staged_create_event(st) || template_form_open(st) || script_output_open(st) || st.overlay.dev_inspect.open {
         REDACTED_CLIP
     } else {
         st.query.clone()
@@ -204,11 +239,12 @@ priv fn ui_emit_chrome(
         els.push(UiElement { ref_id: "chrome:back", role: UiRole.Button, label: "Back", shortcut: "Escape", rect: BACK_BTN_RECT })
         let is_live = st.live.cam.status is CameraStatus.Live
         if !st.overlay.actions.open {
-            els.push(UiElement { ref_id: "chrome:actions_btn", role: UiRole.Button, label: "Actions", shortcut: if st.platform.is_macos() { "Cmd+K" } else { "Ctrl+K" }, rect: cam_actions_rect(is_live) })
+            let (pw, ph) = app_panel_size(st)
+            els.push(UiElement { ref_id: "chrome:actions_btn", role: UiRole.Button, label: "Actions", shortcut: if st.platform.is_macos() { "Cmd+K" } else { "Ctrl+K" }, rect: cam_action_pill_in(pw, ph, is_live, false, st.platform).actions })
         }
         return ()
     }
-    if template_form_open(st) || emoji_combo_editor_open(st) || snip_editor_open(st) || win_layout_editor_open(st) {
+    if template_form_open(st) || script_output_open(st) || whats_new_open(st) || emoji_combo_editor_open(st) || snip_editor_open(st) || win_layout_editor_open(st) {
         els.push(UiElement { ref_id: "chrome:back", role: UiRole.Button, label: "Back", shortcut: "Escape", rect: BACK_BTN_RECT })
         return ()
     }
@@ -228,7 +264,10 @@ priv fn ui_emit_chrome(
         let tab_t = app_root_tab_target(st)
         let top_is_ans = st.rows.len() > 0 && row_is_answer(st.rows[0])
         let ask_on = !st.overlay.dev_inspect.open && (tab_t == RootTabTarget.AskStage || tab_t == RootTabTarget.AskSubmit) && !top_is_ans && !st.overlay.actions.open && (st.overlay.card is PanelCard.None) && (st.scope is SearchScope.Root) && should_show_ask_hint(st.query, st.rows.len())
-        let right = if ask_on {
+        let right = if screenshots_is_active(st) {
+            ui_emit_screenshots_view_toggle(st, vs, mut els)
+            screenshots_search_right()
+        } else if ask_on {
             let aw = view_ask_hint_w_for(vs.linux_keys)
             let ar = ui.Rect.new(PANEL_W - SPINE_X - aw, 16.0, aw, 24.0)
             els.push(UiElement { ref_id: "chrome:ask_hint", role: UiRole.Pill, label: "Ask", shortcut: "Tab", rect: ar, interactive_override: Option<bool>.Some(false) })
@@ -305,7 +344,7 @@ priv fn ui_emit_hotkey_recorder(rec: HotkeyRecorderState, redact: bool, pop_r: u
     let lbl = if redact && rec.key.starts_with("snip:") { REDACTED_CLIP } else { rec.title.clone() }
     els.push(UiElement { ref_id: "popover:hotkey", role: UiRole.Popover, label: lbl, subtitle: if rec.note.len() == 0 && rec.chord().len() == 0 { "Press a shortcut" } else { rec.note.clone() }, value: rec.chord(), rect: pop_r, layer: 1 })
     for h in vs.footer_hits {
-        if h.label != "Cancel" && !(h.label == "Replace" && rec.pending is .Some) && !(h.label == rec.remove_label() && rec.can_remove()) { continue }
+        if h.label != "Cancel" && !(h.label == rec.confirm_label() && rec.pending is .Some) && !(h.label == rec.remove_label() && rec.can_remove()) { continue }
         els.push(UiElement { ref_id: "hotkey:${std.text.lower(h.label)}", parent_ref: "popover:hotkey", role: UiRole.Button, label: h.label.clone(), shortcut: h.key.clone(), rect: h.rect, hovered: vs.ptr_in && hit_test_rect(h.rect, 0.0, vs.ptr_x, vs.ptr_y), layer: 1 })
     }
 }
@@ -325,11 +364,12 @@ priv fn ui_emit_overlays(st: LauncherState, vs: LauncherViewState, mut els: Vec<
     } else if st.overlay.actions.open && st.overlay.actions.rec.active {
         ui_emit_hotkey_recorder(st.overlay.actions.rec, redact, actions_popover_rect(st.overlay.actions), vs, mut els)
     } else if st.overlay.actions.open {
-        let pop_r = actions_popover_rect(st.overlay.actions)
+        let (pw, ph) = app_panel_size(st)
+        let pop_r = actions_popover_rect_in(st.overlay.actions, pw, ph)
         els.push(UiElement { ref_id: "popover:actions", role: UiRole.Popover, label: "Actions", rect: pop_r, layer: 1 })
         let n = st.overlay.actions.filtered.len()
         let vis = actions_popover_rows(st.overlay.actions)
-        let hovered: Option<u64> = if vs.ptr_in { hit_test_actions_popover(vs.ptr_x, vs.ptr_y, st.overlay.actions) } else { .None }
+        let hovered: Option<u64> = if vs.ptr_in { hit_test_actions_popover_in(vs.ptr_x, vs.ptr_y, st.overlay.actions, pw, ph) } else { .None }
         for vi: u64 in 0..vis {
             let ai = st.overlay.actions.scroll + vi
             if ai >= n { break () }
@@ -350,7 +390,7 @@ priv fn ui_emit_overlays(st: LauncherState, vs: LauncherViewState, mut els: Vec<
                     RowActionKind.StudioBlood => .Some(st.overrides.app_icon_blood),
                     _ => .None,
                 },
-                rect: actions_row_rect(st.overlay.actions, vi),
+                rect: actions_row_rect_in(st.overlay.actions, vi, pw, ph),
                 layer: 1,
                 selected: ai == st.overlay.actions.selected,
                 hovered: hovered == Option<u64>.Some(ai),
@@ -362,7 +402,7 @@ priv fn ui_emit_overlays(st: LauncherState, vs: LauncherViewState, mut els: Vec<
             role: UiRole.SearchBox,
             label: "Filter actions",
             value: st.overlay.actions.query.clone(),
-            rect: actions_search_rect(st.overlay.actions),
+            rect: actions_search_rect_in(st.overlay.actions, pw, ph),
             layer: 1,
         })
     }
@@ -430,7 +470,7 @@ priv fn build_ui_snapshot(st: LauncherState, vs: LauncherViewState) -> UiSnapsho
         els.push(UiElement { ref_id: "plugin:private", role: UiRole.Widget, label: REDACTED_CLIP, rect: crisp_vp, interactive_override: .Some(false) })
     } else {
         ui_emit_chrome(st, vs, max_scroll, mut els)
-        if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
+        if template_form_open(st) { ui_emit_template_form(st, redact_clip, vs, mut els) } else if script_output_open(st) { ui_emit_script_output(st, vs, mut els) } else if whats_new_open(st) { ui_emit_whats_new(vs, mut els) } else { ui_emit_mode_elements(st, vs, redact_clip, crisp_vp, mut els) }
     }
     // The mode can already contain a modal (Paste Deck) and a nested preview.
     // Actions and panel cards draw above them and receive input first.
@@ -463,10 +503,11 @@ priv fn build_ui_snapshot(st: LauncherState, vs: LauncherViewState) -> UiSnapsho
     let advs = ui_measure_runs(vs)
     let warnings: Vec<ui.AuditWarning> = []
     let cfg = ui.AuditConfig {
-        viewport: ui.Rect.new(0.0, 0.0, PANEL_W, if template_form_open(st) { PANEL_H } else { app_target_panel_height(st) }),
+        viewport: { let (pw, ph) = app_panel_size(st); ui.Rect.new(0.0, 0.0, pw, if st.mode is ViewMode.Camera { ph } else if template_form_open(st) || script_output_open(st) || whats_new_open(st) { PANEL_H } else { app_target_panel_height(st) }) },
         list_viewport: list_vp,
         crisp_viewport: crisp_vp,
-        scroll_y,
+        // A plugin's detail pane scrolls apart from its list.
+        scroll_y: std.num.max(scroll_y, vs.plugin_pane.y),
         // Row-local clips are hard masks. The only top feather on Storage
         // is an explicit scroll pass, which is absent at rest.
         top_fade_h: if st.mode is ViewMode.Storage { 0.0 } else { SCROLL_FADE_TOP },

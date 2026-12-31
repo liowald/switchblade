@@ -80,7 +80,7 @@ test "speed, volume, degree symbol, and strict comma validation work cleanly" {
     assert vol is .Some(ConvertAnswer { copy_text: "2000", .. })
     let deg = eval_convert("72°f to °c")
     assert deg is .Some(ConvertAnswer { copy_text: "22.2222", .. })
-    assert eval_convert("1,5 m to cm") is .None
+    assert eval_convert("1,5,2 m to cm") is .None
 }
 
 test "incompatible and malformed queries are rejected" {
@@ -151,11 +151,11 @@ test "degree signs are accepted on either side of a temperature query" {
     assert c.subtitle == "-40 °F"
 }
 
-test "exponent notation and short comma groups are not parsed as numbers" {
+test "exponent notation and malformed comma groups are not parsed as numbers" {
     assert eval_convert("1e308 km to mm") is .None
-    assert eval_convert("1,23 km to m") is .None
+    assert eval_convert("1,000,23 km to m") is .None
     assert conv_rejects("1e308 km to mm")
-    assert conv_rejects("1,23 km to m")
+    assert conv_rejects("1,000,23 km to m")
 }
 
 test "answers read in typographic units: degree signs, cased data prefixes, litres" {
@@ -194,6 +194,67 @@ test "compound height answers in centimetres with metres as a note" {
     assert h.title == "177.8 cm"
     assert h.note == "1.78 m"
     assert h.subtitle == "5 ft 10 in"
+}
+
+test "compound height converts to an explicit target unit and holds partial tails" {
+    let bare = conv_answer("5 ft 11 in")
+    assert bare.title == "180.3 cm" && bare.copy_text == "180.3 cm" && bare.note == "1.8 m"
+
+    let expanded = conv_answer("71 in to cm")
+    let cm = conv_answer("5 ft 11 in to cm")
+    assert cm.title == "180.34 cm" && cm.title == expanded.title
+    assert cm.copy_text == "180.34" && cm.copy_text == expanded.copy_text
+    assert cm.subtitle == "5 ft 11 in" && cm.category == "Convert" && cm.note == ""
+
+    assert conv_answer("5'11\" to cm").title == "180.34 cm"
+    assert conv_answer("5' 11\" to cm").title == "180.34 cm"
+    assert conv_answer("5'11 to cm").title == "180.34 cm"
+    assert conv_answer("5'11 in cm").title == "180.34 cm"
+    assert conv_answer("5'11 in to cm").title == "180.34 cm"
+    assert conv_answer("5'11 in in m").title == "1.8034 m"
+    assert conv_answer("5'11 in inches").title == "71 in"
+    assert conv_answer("5ft 11in to cm").title == "180.34 cm"
+    assert conv_answer("5 feet 11 inches to cm").title == "180.34 cm"
+    assert conv_answer("5 foot 1 inch to cm").title == "154.94 cm"
+    assert conv_answer("5 ft 11\" to cm").title == "180.34 cm"
+    assert conv_answer("5 FT 11 IN TO CM").title == "180.34 cm"
+
+    let m = conv_answer("5 ft 11 in in m")
+    assert m.title == "1.8034 m" && m.copy_text == "1.8034"
+    let mm = conv_answer("5 ft 11 in -> mm")
+    assert mm.title == "1803.4 mm" && mm.copy_text == "1803.4"
+    assert conv_answer("5'11\"->mm").title == "1803.4 mm"
+    assert conv_answer("5 ft 11 in → m").title == "1.8034 m"
+    assert conv_answer("5 ft 11 in = cm").title == "180.34 cm"
+    assert conv_answer("5 ft 11 in as cm").title == "180.34 cm"
+    assert conv_answer("5 ft 11 in into cm").title == "180.34 cm"
+    let inches = conv_answer("5 ft 11 in to inches")
+    assert inches.title == "71 in" && inches.copy_text == "71"
+    assert conv_answer("5 ft 6 in to ft").title == "5.5 ft"
+
+    // Partial connectors keep the bare height card steady; partial target prefixes resolve cleanly.
+    assert conv_answer("5 ft 11 in t").title == "180.3 cm"
+    let part = conv_answer("5 ft 11 in to")
+    assert part.title == "180.3 cm" && part.note == "1.8 m"
+    assert conv_answer("5 ft 11 in to ").title == "180.3 cm"
+    assert conv_answer("5 ft 11 in in").title == "180.3 cm"
+    assert conv_answer("5 ft 11 in ->").title == "180.3 cm"
+    assert conv_answer("5'11\" to").title == "180.3 cm"
+    assert conv_answer("5'11 to").title == "180.3 cm"
+    assert conv_answer("5'11 in").title == "180.3 cm"
+    assert conv_answer("5 ft 11 in to c").title == "180.34 cm"
+    assert conv_answer("5 ft 11 in to cent").title == "180.34 cm"
+
+    assert conv_rejects("5 ft 11 in to kg")
+    assert conv_rejects("5 ft 11 in to apples")
+    assert conv_rejects("5 ft 11 in to cm extra")
+    assert conv_rejects("5 ft 11 in cm")
+    assert conv_rejects("5 ft 11 to cm")
+    assert conv_rejects("5'11in cm")
+    assert conv_rejects("5'11\" to kg")
+    assert conv_rejects("5'11 apples")
+    assert conv_rejects("5'11 in apples")
+    assert conv_rejects("5 ft 11 in to $")
 }
 
 test "partial connector and target unit prefixes hold conversion smoothly without flashing" {
@@ -366,7 +427,7 @@ test "extra fiat currencies convert, format whole-unit codes, and respect offlin
     assert eval_convert_crypto_status("0.5 btc to km", t, false, "USD") is .None
 }
 
-test "physical units beat extra fiat codes and ambiguous English-word codes require caps or explicit target" {
+test "physical units beat extra fiat codes and unit-colliding codes require caps or explicit target" {
     let t = fx_test_table()
     // Physical units (and their plurals) always win.
     assert fx_title("2 cup", t, "USD") == "none"
@@ -382,10 +443,11 @@ test "physical units beat extra fiat codes and ambiguous English-word codes requ
     assert fx_title("100 pens", t, "USD") == "none"
     assert fx_title("100 tops", t, "USD") == "none"
     assert fx_title("100 cops", t, "USD") == "none"
-    // Ambiguous English-word codes need uppercase or an explicit exact currency target.
-    for q in ["100 all", "100 all in", "100 all in a", "100 try", "100 Try", "100 pen", "100 top", "100 mad"] {
-        assert fx_title(q, t, "USD") == "none"
+    // Non-unit lowercase ISO codes convert directly; longer phrases still do not match.
+    for q in ["100 all", "100 try", "100 Try", "100 pen", "100 top", "100 mad"] {
+        assert fx_title(q, t, "USD") != "none"
     }
+    assert fx_title("100 top songs", t, "USD") == "none"
     assert fx_title("100 usd to try", t, "USD") == "3,500.00 TRY"
     assert fx_title("350 TRY", t, "USD") == "$10.00"
     assert fx_title("350 try to usd", t, "USD") == "$10.00"
@@ -422,7 +484,7 @@ test "decimal power-of-10 conversions avoid f64 rounding drift" {
     assert conv_answer("0.0 TB to B").copy_text == "0"
     assert conv_answer("1 B to TB").copy_text == "1e-12"
     assert conv_answer("999999 B to MB").copy_text == "1"
-    assert conv_answer("50 B to MB").copy_text == "0.0001"
+    assert conv_answer("50 B to MB").copy_text == "5e-5"
     assert conv_answer("1.001 km to mm").copy_text == "1001000"
 }
 
@@ -504,4 +566,214 @@ test "currency symbols work as prefix, suffix, and target without breaking casht
     assert conv_answer("50°C").title == "122 °F"
     assert conv_answer("50m").title == "164.042 ft"
     assert conv_answer("100 rem").title == "1600 px"
+}
+
+test "bit units and mixed-case bit symbols convert at 8 bits per byte while lowercase stays bytes" {
+    let mb = conv_answer("1 MB to B")
+    assert mb.title == "1000000 B" && mb.copy_text == "1000000" && mb.subtitle == "1 MB"
+    let mbit = conv_answer("1 Mb to B")
+    assert mbit.title == "125000 B" && mbit.copy_text == "125000" && mbit.subtitle == "1 Mbit"
+    let to_mb = conv_answer("8 Mb to MB")
+    assert to_mb.title == "1 MB" && to_mb.copy_text == "1"
+    let to_mbit = conv_answer("1 MB to Mb")
+    assert to_mbit.title == "8 Mbit" && to_mbit.copy_text == "8"
+
+    // Mixed-case SI and IEC bit symbols on both sides across separators.
+    assert conv_answer("1 Kb to B").title == "125 B"
+    assert conv_answer("1 Gb to MB").title == "125 MB"
+    assert conv_answer("1 Tb to GB").title == "125 GB"
+    assert conv_answer("1 Kib to B").title == "128 B"
+    assert conv_answer("1 Mib to B").title == "131072 B"
+    assert conv_answer("1 Gib to MiB").title == "128 MiB"
+    assert conv_answer("1 Tib to GiB").title == "128 GiB"
+    assert conv_answer("1 MB in Mb").title == "8 Mbit"
+    assert conv_answer("1 MB->Mb").title == "8 Mbit"
+    assert conv_answer("1 MB=Mb").title == "8 Mbit"
+    assert conv_answer("1 MB → Mb").title == "8 Mbit"
+    assert conv_answer("1 MiB to Mib").title == "8 Mibit"
+    assert conv_answer("1Mb to B").title == "125000 B"
+
+    // Case-insensitive explicit bit words and plurals.
+    assert conv_answer("8 bits to B").title == "1 B"
+    assert conv_answer("1 B to bits").title == "8 bit"
+    assert conv_answer("1 kbit to B").title == "125 B"
+    assert conv_answer("1 kilobits to bytes").title == "125 B"
+    assert conv_answer("1 Mbit to B").title == "125000 B"
+    assert conv_answer("1 megabit to bytes").title == "125000 B"
+    assert conv_answer("8 megabits to MB").title == "1 MB"
+    assert conv_answer("1 GBIT to MB").title == "125 MB"
+    assert conv_answer("1 gigabit to MB").title == "125 MB"
+    assert conv_answer("1 tbit to GB").title == "125 GB"
+    assert conv_answer("1 terabits to GB").title == "125 GB"
+    assert conv_answer("1 kibit to B").title == "128 B"
+    assert conv_answer("1 kibibits to B").title == "128 B"
+    assert conv_answer("1 mibit to B").title == "131072 B"
+    assert conv_answer("1 mebibit to KiB").title == "128 KiB"
+    assert conv_answer("1 gibit to MiB").title == "128 MiB"
+    assert conv_answer("1 gibibits to MiB").title == "128 MiB"
+    assert conv_answer("1 tibit to GiB").title == "128 GiB"
+    assert conv_answer("1 tebibit to GiB").title == "128 GiB"
+
+    // Exact decimal shifting stays inside the bit ladder and never mixes with bytes.
+    assert conv_answer("1.001 Tbit to bit").title == "1001000000000 bit"
+    assert conv_answer("1.001 Tbit to Gbit").title == "1001 Gbit"
+
+    // Bare bit units default to their matching byte unit, and partial prefixes stay smooth.
+    assert conv_answer("8 bits").title == "1 B"
+    assert conv_answer("100 Mbit").title == "12.5 MB"
+    assert conv_answer("100 Mb").title == "12.5 MB"
+    assert conv_answer("100 Mbit to").title == "12.5 MB"
+    assert conv_answer("100 Mibit").title == "12.5 MiB"
+    assert conv_answer("1 MB to mbi").title == "8 Mbit"
+    assert conv_answer("1 MB to megabi").title == "8 Mbit"
+    assert conv_answer("1 B to bi").title == "8 bit"
+    assert conv_answer("1 GB to m").title == "1000 MB"
+    assert conv_answer("100 usd to Gb").title == conv_answer("100 usd to gbp").title
+
+    // Existing lowercase and capital-B byte shortcuts stay bytes.
+    assert conv_answer("2.5 gb to mb").title == "2500 MB"
+    assert conv_answer("1000 b to kb").title == "1 KB"
+    assert conv_answer("1 kB to B").title == "1000 B"
+    assert conv_answer("1 KB to B").title == "1000 B"
+    assert conv_answer("1 MiB to B").title == "1048576 B"
+    assert conv_answer("1 mib to b").title == "1048576 B"
+    assert conv_answer("1 KiB to B").title == "1024 B"
+    assert conv_answer("1 GiB to MiB").title == "1024 MiB"
+    assert conv_answer("1 TiB to GiB").title == "1024 GiB"
+}
+
+priv fn assert_same_fx(short_q: str, full_q: str, rates: RateTable, dc: str) {
+    let a = eval_convert_with(short_q, rates, dc) ?? { assert false; return }
+    let b = eval_convert_with(full_q, rates, dc) ?? { assert false; return }
+    assert a.title == b.title && a.subtitle == b.subtitle && a.copy_text == b.copy_text && a.category == b.category
+}
+
+test "currency and crypto conversions accept calculator magnitude suffixes and underscores" {
+    let rs = RatesState {}
+    let wire = "FIAT\t2026-12-11\tEUR=0.8\tXOF=600\tGHS=15\tBRL=5\tKRW=1400\tKWD=0.3\tKZT=500\tMXN=20\tMYR=4.5\tTHB=35\tTRY=35\tALL=90\n"
+    let _ = rates_apply_wire_record(mut rs, wire, 1_000_000)
+    let _ = rates_apply_wire_record(mut rs, "CRYPTO\tBTC=100000\n", 1_000_000)
+    let t = rs.table
+
+    // Every shorthand matches its spelled-out equivalent on title, subtitle, and copy_text.
+    assert_same_fx("10k USD to XOF", "10000 USD to XOF", t, "USD")
+    assert_same_fx("1.5k USD to EUR", "1500 USD to EUR", t, "USD")
+    assert_same_fx("1.001k USD to EUR", "1001 USD to EUR", t, "USD")
+    assert_same_fx(".5k USD to EUR", "500 USD to EUR", t, "USD")
+    assert_same_fx("-10k USD to EUR", "-10000 USD to EUR", t, "USD")
+    assert_same_fx("250k XOF to GHS", "250000 XOF to GHS", t, "USD")
+    assert_same_fx("€1.5k to GHS", "€1500 to GHS", t, "USD")
+    assert_same_fx("2M USD to EUR", "2000000 USD to EUR", t, "USD")
+    assert_same_fx("2.5m usd to eur", "2500000 usd to eur", t, "USD")
+    assert_same_fx("1b usd to eur", "1000000000 usd to eur", t, "USD")
+    assert_same_fx("1t usd to eur", "1000000000000 usd to eur", t, "USD")
+    assert_same_fx("2 million USD to EUR", "2000000 USD to EUR", t, "USD")
+    assert_same_fx("5 thousand USD to EUR", "5000 USD to EUR", t, "USD")
+    assert_same_fx("3 billion USD to EUR", "3000000000 USD to EUR", t, "USD")
+    assert_same_fx("10_000 USD to XOF", "10000 USD to XOF", t, "USD")
+    assert_same_fx("10_000.50 USD to EUR", "10000.50 USD to EUR", t, "USD")
+    assert_same_fx("1_500k USD to EUR", "1500000 USD to EUR", t, "USD")
+    assert_same_fx("1,500k USD to EUR", "1500000 USD to EUR", t, "USD")
+
+    // Bare amounts, default_currency, partial connectors, prefix/suffix symbols, and crypto.
+    assert_same_fx("10k USD", "10000 USD", t, "XOF")
+    assert_same_fx("10K usd", "10000 usd", t, "USD")
+    assert_same_fx("10k usd to", "10000 usd to", t, "XOF")
+    assert_same_fx("10k xof", "10000 xof", t, "USD")
+    assert_same_fx("$10k", "$10000", t, "USD")
+    assert_same_fx("$10k to eur", "$10000 to eur", t, "USD")
+    assert_same_fx("$10k->eur", "$10000->eur", t, "USD")
+    assert_same_fx("$10_000 to eur", "$10000 to eur", t, "USD")
+    assert_same_fx("€1.5m", "€1500000", t, "USD")
+    assert_same_fx("€1.5m in $", "€1500000 in $", t, "USD")
+    assert_same_fx("R$2k", "R$2000", t, "USD")
+    assert_same_fx("10k€", "10000€", t, "USD")
+    assert_same_fx("10k€ in $", "10000€ in $", t, "USD")
+    assert_same_fx("10k € to $", "10000 € to $", t, "USD")
+    assert_same_fx("10k$ in €", "10000$ in €", t, "USD")
+    assert_same_fx("10kR$ in $", "10000R$ in $", t, "USD")
+    assert_same_fx("1.5k btc to usd", "1500 btc to usd", t, "USD")
+    assert_same_fx("$100 t", "$100", t, "USD")
+
+    // Non-unit lowercase extra fiat codes convert with magnitude suffixes just like uppercase.
+    assert_same_fx("10k all", "10000 all", t, "USD")
+    assert_same_fx("10k try", "10000 try", t, "USD")
+    assert_same_fx("10k TRY", "10000 TRY", t, "USD")
+    assert_same_fx("10k all to usd", "10000 all to usd", t, "USD")
+
+    // Cold crypto status and cold extra-fiat behavior match spelled-out queries.
+    let offline = RateTable.offline()
+    if eval_convert_crypto_status("1.5k btc to usd", offline, true, "USD") is .Some((cv, code)) {
+        assert cv.subtitle == "1,500 BTC" && code == "BTC"
+    } else {
+        assert false
+    }
+    assert eval_convert_crypto_status("$10k to btc", offline, true, "USD") is .Some
+    assert fx_title("10k xof", offline, "USD") == "none"
+
+    // Non-regression: physical units, k/m/b/t-leading currency codes, spaced `10 k`, and malformed input.
+    assert conv_answer("10k").subtitle == "10 K"
+    assert conv_answer("10 k to c").subtitle == "10 K"
+    assert conv_answer("10k to c").subtitle == "10 K"
+    assert conv_answer("10 K to C").subtitle == "10 K"
+    assert conv_answer("10 km to mi").subtitle == "10 km"
+    assert conv_answer("10kg to lb").subtitle == "10 kg"
+    assert conv_answer("10 kb to b").title == "10000 B"
+    assert conv_answer("2m to ft").subtitle == "2 m"
+    assert conv_answer("10 m").subtitle == "10 m"
+    assert conv_answer("10 mb to kb").title == "10000 KB"
+    assert conv_answer("10 b to kb").title == "0.01 KB"
+    assert conv_answer("10b to kb").title == "0.01 KB"
+    assert conv_answer("10 min to s").title == "600 s"
+    assert conv_answer("10 ms to s").title == "0.01 s"
+    assert fx_title("10 krw to usd", t, "USD") == fx_title("10krw to usd", t, "USD")
+    assert fx_title("10 kwd to usd", t, "USD") != "none"
+    assert fx_title("10 kzt to usd", t, "USD") != "none"
+    assert fx_title("10 mxn to usd", t, "USD") == "$0.50"
+    assert fx_title("10 myr to usd", t, "USD") != "none"
+    assert fx_title("10 brl to usd", t, "USD") == "$2.00"
+    assert fx_title("10brl to usd", t, "USD") == "$2.00"
+    assert fx_title("10 btc to usd", t, "USD") == "$1,000,000.00"
+    assert fx_title("10btc to usd", t, "USD") == "$1,000,000.00"
+    assert fx_title("10 thb to usd", t, "USD") != "none"
+    assert fx_title("35 try to usd", t, "USD") == "$1.00"
+    for bad in ["10 k usd", "10kusd", "10_ usd", "10k + $20", "$10k + $20", "$10k€", "10k km to m", "10 kwh", "10 kr"] {
+        assert fx_title(bad, t, "USD") == "none"
+    }
+}
+test "slashed speed units convert as source, target, and partial target prefix without misparsing" {
+    let a = conv_answer("60 mph to km/h")
+    assert a.title == "96.5606 km/h" && a.subtitle == "60 mph" && a.copy_text == "96.5606"
+    assert conv_answer("60 mph to km").title == "96.5606 km/h"
+    assert conv_answer("60 mph to km/").title == "96.5606 km/h"
+    assert conv_answer("60 MPH TO KM/H").title == "96.5606 km/h"
+    assert conv_answer("60 mph to KM/").title == "96.5606 km/h"
+
+    let b = conv_answer("36 km/h to m/s")
+    assert b.title == "10 m/s" && b.subtitle == "36 km/h" && b.copy_text == "10"
+    assert conv_answer("36 km/h to m/").title == "10 m/s"
+    assert conv_answer("36 KM/H in M/S").title == "10 m/s"
+    assert conv_answer("36km/h->m/s").title == "10 m/s"
+    assert conv_answer("10 m/s to km/h").title == "36 km/h"
+    assert conv_answer("10 m/s to km/").title == "36 km/h"
+    assert conv_answer("100 km/h").title == "62.1371 mph"
+    assert conv_answer("100 km/h to mph").title == "62.1371 mph"
+    assert conv_answer("20 kt to m/s").copy_text == conv_answer("20 kt to mps").copy_text
+    assert conv_answer("10 ft to m").title == "3.048 m"
+
+    for bad in [
+        "10 ft to m/", "10 ft to m/s", "5 mi to km/", "5 mi to km/h",
+        "36 km/h to m/ss", "10 m/ss to km/h", "60 mph to km/hs", "36 km/hs to mph",
+        "60 mph to km//h", "36 km//h to m/s", "60 mph to km/h/s",
+        "60 mph to /", "60 mph to /h", "60 mph to km/ h", "60 mph to km / h",
+        "36 km/ to mph", "36 km/", "10 m/", "60 mph to km/2",
+        "10 Mb/s", "10 MB to Mb/s", "100 usd/eur",
+        "10/2", "100 / 4", "10 km / 2", "10 km/2", "12/29",
+    ] {
+        assert conv_rejects(bad)
+    }
+    assert eval_calc("10/2") is .Some(CalcAnswer { formatted: "5", .. })
+    assert eval_calc("100 / 4") is .Some(CalcAnswer { formatted: "25", .. })
+    assert eval_calc("60 mph to km/h") is .None
+    assert eval_calc("36 km/h to m/s") is .None
 }

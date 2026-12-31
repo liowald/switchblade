@@ -38,6 +38,9 @@ struct sb_zwlr_layer_shell_v1;
 struct sb_zwlr_layer_surface_v1;
 struct sb_zwp_text_input_manager_v3;
 struct sb_zwp_text_input_v3;
+struct sb_wp_cursor_shape_manager_v1;
+struct sb_wp_cursor_shape_device_v1;
+struct wl_cursor_theme;
 struct xkb_context;
 struct xkb_keymap;
 struct xkb_state;
@@ -46,6 +49,22 @@ struct SbHotkeyMgr;
 struct SbWlClipState;
 
 #define INBOX_CAP 256u
+#define SB_MAX_WL_OUTPUTS 16u
+
+typedef struct SbWlOutput {
+    uint32_t          name;
+    struct wl_output *proxy;
+    int32_t           scale;
+} SbWlOutput;
+
+typedef struct SbWlBackdrop {
+    uint32_t                         output_name;
+    bool                             has_output;
+    bool                             configured;
+    struct wl_surface               *surf;
+    struct sb_zwlr_layer_surface_v1 *layer;
+    struct sb_wp_viewport           *viewport;
+} SbWlBackdrop;
 
 typedef struct LinuxShell {
     Gui2LinuxSurfaceKind kind;
@@ -93,11 +112,9 @@ typedef struct LinuxShell {
     struct wl_compositor *wl_comp;
     struct xdg_wm_base   *xdg_base;
     struct wl_seat       *wl_seat;
-    struct SbWlClipState *wl_clip;
-    bool                  wl_has_data_control;
     struct wl_keyboard   *wl_kbd;
     struct wl_pointer    *wl_ptr;
-    struct wl_output     *wl_out;
+    SbWlOutput            wl_outputs[SB_MAX_WL_OUTPUTS];
     struct wl_shm        *wl_shm;
     struct wl_surface    *wl_surf;
     struct wl_surface    *wl_ptr_surf;
@@ -111,10 +128,15 @@ typedef struct LinuxShell {
     struct sb_zwlr_layer_surface_v1          *wl_layer_surf;
     struct sb_zwp_text_input_manager_v3      *wl_ti_mgr;
     struct sb_zwp_text_input_v3              *wl_ti;
-    struct wl_surface                        *wl_backdrop_surf;
-    struct sb_zwlr_layer_surface_v1          *wl_backdrop_layer;
-    struct sb_wp_viewport                    *wl_backdrop_viewport;
-    struct wl_buffer                         *wl_backdrop_buf;
+    struct SbWlClipState                     *wl_clip;
+    bool                                      wl_has_data_control;
+    struct sb_wp_cursor_shape_manager_v1     *wl_cursor_shape_mgr;
+    struct sb_wp_cursor_shape_device_v1      *wl_cursor_shape_dev;
+    struct wl_surface                        *wl_cursor_surf;
+    struct wl_cursor_theme                   *wl_cursor_theme;
+    int                                       wl_cursor_theme_size;
+    SbWlBackdrop          wl_backdrops[SB_MAX_WL_OUTPUTS];
+    struct wl_buffer     *wl_backdrop_buf;
     uint32_t              wl_layer_shell_ver;
     uint32_t              wl_frac_scale_120;
     struct xkb_context       *xkb_ctx;
@@ -122,16 +144,13 @@ typedef struct LinuxShell {
     struct xkb_state         *xkb_st;
     struct xkb_compose_state *xkb_compose_st;
     double                ptr_x, ptr_y;
+    bool                  wl_ptr_down;
     SbWlScrollFrame       wl_scroll;
     int32_t               wl_out_scale;
     int32_t               wl_bounds_w, wl_bounds_h;
 
     // Wayland key repeat state
-    int32_t               rep_rate_hz;
-    int32_t               rep_delay_ms;
-    bool                  rep_active;
-    uint32_t              rep_kc_xkb;
-    uint64_t              rep_next_ns;
+    SbWlKeyRepeat         wl_rep;
 
     // XCB
     xcb_connection_t *xcb_conn;
@@ -146,6 +165,9 @@ typedef struct LinuxShell {
     uint8_t           xcb_xkb_event_base;
     uint8_t           xcb_randr_event_base;
     uint8_t           xcb_xkb_group;
+    SbXcbKeyRepeat    xcb_rep;
+    SbXcbKeyRepeat    xcb_hk_rep;
+    uint8_t           xcb_hk_grab_kc;
     uint16_t          xcb_xkb_rules_len;
     char              xcb_xkb_rules_cache[512];
 
@@ -191,16 +213,25 @@ uint32_t sb_sh_xkb_mods(struct xkb_state *st);
 uint32_t sb_sh_normalize_mods(uint32_t m);
 void     sb_sh_xkb_compose_init(LinuxShell *s);
 void     sb_sh_xkb_compose_reset(LinuxShell *s);
-void     sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override);
+void     sb_sh_push_xkb_key(LinuxShell *s, uint32_t kc_xkb, uint32_t override_mods, bool use_override, bool is_repeat);
 void     sb_sh_xkb_cleanup(LinuxShell *s);
 void     sb_sh_xcb_xkb_init(LinuxShell *s);
 void     sb_sh_xcb_xkb_reload(LinuxShell *s, bool force);
 void     sb_sh_xcb_xkb_handle_event(LinuxShell *s, const xcb_generic_event_t *ev);
 
 // Single-instance daemon socket + CLI parsing (shell_linux_daemon.c)
-bool sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir);
-bool sb_sh_send_daemon_cmd(const char *sock_path, const char *cmd);
-int  sb_sh_bind_daemon_socket(const char *sock_path);
+typedef enum SbDaemonCmdStatus {
+    SB_DAEMON_CMD_OK = 0,
+    SB_DAEMON_CMD_BUSY,
+    SB_DAEMON_CMD_UNREACHABLE,
+    SB_DAEMON_CMD_ERROR,
+} SbDaemonCmdStatus;
+
+bool              sb_sh_resolve_daemon_sock_path(char *out, size_t out_sz, bool create_dir);
+SbDaemonCmdStatus sb_sh_send_daemon_cmd_status(const char *sock_path, const char *cmd);
+bool              sb_sh_send_daemon_cmd(const char *sock_path, const char *cmd);
+int               sb_sh_bind_daemon_socket(const char *sock_path);
+bool              sb_sh_claim_daemon_socket(LinuxShell *s);
 void sb_sh_parse_argv(LinuxShell *s, int argc, const char *const *argv, const char *env_ctl, bool *want_quit);
 void sb_sh_parse_cmdline(LinuxShell *s, bool *want_quit);
 void sb_sh_handle_daemon_clients(LinuxShell *s);

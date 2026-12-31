@@ -26,7 +26,10 @@
 #define SCRIPT_KILL_GRACE_S 0.8
 #define SCRIPT_RESULTS_MAX  16u
 #define SCRIPT_PATH_MAX     4096u
-#define SCRIPT_DETACHED_BIT 512uLL
+#define SCRIPT_DETACHED_BIT  512uLL
+#define SCRIPT_ARGV_NUL_BIT  2048uLL
+#define SCRIPT_TRUNCATED_BIT 4096uLL
+#define SCRIPT_MAX_ARGS      3u
 
 static G2TsvFifo g_script_fifo = G2_TSV_FIFO_INIT(SCRIPT_RESULTS_MAX);
 
@@ -40,15 +43,17 @@ void gui2_scripts_push_progress(NSString *tag, uint64_t mode_code, NSString *lin
 
 static bool script_is_runnable(const char *fs) {
     struct stat st;
-    return fs && stat(fs, &st) == 0 && S_ISREG(st.st_mode) && access(fs, X_OK) == 0;
+    return fs && stat(fs, &st) == 0 && S_ISREG(st.st_mode) && !g2_flags_dataless(st.st_flags) && access(fs, X_OK) == 0;
 }
 
 uint64_t switchblade_mac_scan_scripts(const uint8_t *dir, uint64_t dir_len, uint8_t *buf, uint64_t cap) {
     if (dir_len > SCRIPT_PATH_MAX || !buf || cap == 0) return 0;
     @autoreleasepool {
         NSString *d = g2_ns_from_utf8(dir, dir_len);
-        if (!d) return 0;
+        if (!d || g2_path_is_dataless(d.fileSystemRepresentation)) return 0;
+        G2DatalessGuard dl = g2_dataless_enter();
         NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:d error:nil];
+        g2_dataless_leave(dl);
         if (!names) return 0;
         NSCharacterSet *breaks = [NSCharacterSet newlineCharacterSet];
         uint64_t n = 0;
@@ -229,13 +234,47 @@ static bool subtask_spawn_detached(
     return true;
 }
 
-static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdin_data, double deadline, bool keep_tail, NSMutableData *out, Gui2Progress progress) {
+static void subtask_append_output(NSMutableData *out, const uint8_t *chunk, ssize_t got,
+                                  bool keep_tail, bool track_lines,
+                                  NSUInteger *sent, NSUInteger *complete, bool *out_truncated) {
+    // Speedtest progress can fill the buffer before the final summary. Continue draining
+    // the pipe either way, retaining the usual prefix for other commands.
+    if (out.length + (NSUInteger)got > SCRIPT_OUTPUT_MAX) {
+        if (out_truncated) *out_truncated = true;
+        if (keep_tail) {
+            NSUInteger drop = out.length + (NSUInteger)got - SCRIPT_OUTPUT_MAX;
+            [out replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
+            *sent = *sent > drop ? *sent - drop : 0;
+            *complete = *complete > drop ? *complete - drop : 0;
+        }
+    }
+    if (track_lines) {
+        for (ssize_t i = got; i > 0; i--) {
+            if (chunk[i - 1] == '\r' || chunk[i - 1] == '\n') {
+                *complete = out.length + (NSUInteger)i;
+                break;
+            }
+        }
+    }
+    if (out.length < SCRIPT_OUTPUT_MAX) {
+        NSUInteger room = SCRIPT_OUTPUT_MAX - out.length;
+        [out appendBytes:chunk length:(NSUInteger)got < room ? (NSUInteger)got : room];
+    }
+}
+
+static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdin_data,
+                            double deadline, bool keep_tail, NSMutableData *out,
+                            Gui2Progress progress, dispatch_semaphore_t exited, bool *saw_exit,
+                            bool *out_truncated) {
+    if (out_truncated) *out_truncated = false;
     NSUInteger sent = 0, complete = 0;
     double next_update = 0;
     uint8_t chunk[4096];
     NSUInteger in_off = 0;
     NSUInteger in_total = stdin_data ? stdin_data.length : 0;
     const uint8_t *in_bytes = stdin_data ? (const uint8_t *)stdin_data.bytes : NULL;
+    int rfl = fcntl(out_fd, F_GETFL, 0);
+    if (rfl >= 0) (void)fcntl(out_fd, F_SETFL, rfl | O_NONBLOCK);
     NSFileHandle *in_write = in_write_io ? *in_write_io : nil;
     if (in_write) {
         int wfd = in_write.fileDescriptor;
@@ -249,6 +288,24 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
         }
     }
     for (;;) {
+        // Once the direct child exits, drain bytes already buffered and stop without waiting
+        // for EOF; a background descendant may keep stdout/stderr open.
+        if (exited && dispatch_semaphore_wait(exited, DISPATCH_TIME_NOW) == 0) {
+            if (saw_exit) *saw_exit = true;
+            size_t drained = 0;
+            const size_t drain_cap = (size_t)SCRIPT_OUTPUT_MAX * 4u;
+            while (drained < drain_cap) {
+                ssize_t got = read(out_fd, chunk, sizeof chunk);
+                if (got > 0) {
+                    drained += (size_t)got;
+                    subtask_append_output(out, chunk, got, keep_tail, progress != nil, &sent, &complete, out_truncated);
+                    continue;
+                }
+                if (got < 0 && errno == EINTR) continue;
+                break;
+            }
+            return true;
+        }
         double left = deadline - subtask_now_s();
         if (left <= 0.0) return false;
         // Report only complete CR redraws / LF lines, including across split UTF-8
@@ -269,7 +326,8 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
             pfds[1] = (struct pollfd){ .fd = in_write.fileDescriptor, .events = POLLOUT, .revents = 0 };
             nfds = 2;
         }
-        int wait_ms = left > 0.25 ? 250 : (int)(left * 1000.0) + 1;
+        double slice = exited ? 0.025 : 0.25;
+        int wait_ms = left > slice ? (int)(slice * 1000.0) : (int)(left * 1000.0) + 1;
         int r = poll(pfds, nfds, wait_ms);
         if (r < 0) {
             if (errno == EINTR) continue;
@@ -299,26 +357,7 @@ static bool subtask_io_loop(int out_fd, NSFileHandle **in_write_io, NSData *stdi
                 if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
                 return true;
             }
-            // Speedtest progress can fill the buffer before the final summary. Continue draining
-            // the pipe either way, retaining the usual prefix for other commands.
-            if (keep_tail && out.length + (NSUInteger)got > SCRIPT_OUTPUT_MAX) {
-                NSUInteger drop = out.length + (NSUInteger)got - SCRIPT_OUTPUT_MAX;
-                [out replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
-                sent = sent > drop ? sent - drop : 0;
-                complete = complete > drop ? complete - drop : 0;
-            }
-            if (progress) {
-                for (ssize_t i = got; i > 0; i--) {
-                    if (chunk[i - 1] == '\r' || chunk[i - 1] == '\n') {
-                        complete = out.length + (NSUInteger)i;
-                        break;
-                    }
-                }
-            }
-            if (out.length < SCRIPT_OUTPUT_MAX) {
-                NSUInteger room = SCRIPT_OUTPUT_MAX - out.length;
-                [out appendBytes:chunk length:(NSUInteger)got < room ? (NSUInteger)got : room];
-            }
+            subtask_append_output(out, chunk, got, keep_tail, progress != nil, &sent, &complete, out_truncated);
         }
     }
 }
@@ -346,11 +385,12 @@ NSString *gui2_subtask_run_blocking(
     return gui2_subtask_run_streaming(exe_path, args, stdin_data, cwd_str, fallback_cwd, extra_env, nil, timeout_s, exit_code);
 }
 
-NSString *gui2_subtask_run_streaming(
+static NSString *subtask_run_streaming_ex(
     NSString *exe_path, NSArray<NSString *> *args, NSData *stdin_data, NSString *cwd_str,
     NSString *fallback_cwd, NSDictionary<NSString *, NSString *> *extra_env, Gui2Progress progress,
-    double timeout_s, int *exit_code
+    double timeout_s, int *exit_code, bool *out_truncated
 ) {
+    if (out_truncated) *out_truncated = false;
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:exe_path];
     task.arguments = args ?: @[];
@@ -397,12 +437,14 @@ NSString *gui2_subtask_run_streaming(
     double deadline = subtask_now_s() + timeout_s;
     NSMutableData *out = [NSMutableData data];
     bool keep_tail = progress || [exe_path.lastPathComponent isEqualToString:@"speedtest"];
-    bool timed_out = !subtask_io_loop(reader.fileDescriptor, &in_write, stdin_data, deadline, keep_tail, out, progress);
+    bool saw_exit = false;
+    bool timed_out = !subtask_io_loop(reader.fileDescriptor, &in_write, stdin_data, deadline,
+                                      keep_tail, out, progress, exited, &saw_exit, out_truncated);
     if (in_write) {
         [in_write closeFile];
         in_write = nil;
     }
-    if (!timed_out) {
+    if (!timed_out && !saw_exit) {
         double left = deadline - subtask_now_s();
         int64_t wait_ns = left > 0.0 ? (int64_t)(left * NSEC_PER_SEC) : 0;
         timed_out = dispatch_semaphore_wait(exited, dispatch_time(DISPATCH_TIME_NOW, wait_ns)) != 0;
@@ -429,6 +471,42 @@ NSString *gui2_subtask_run_streaming(
     return text;
 }
 
+NSString *gui2_subtask_run_streaming(
+    NSString *exe_path, NSArray<NSString *> *args, NSData *stdin_data, NSString *cwd_str,
+    NSString *fallback_cwd, NSDictionary<NSString *, NSString *> *extra_env, Gui2Progress progress,
+    double timeout_s, int *exit_code
+) {
+    return subtask_run_streaming_ex(exe_path, args, stdin_data, cwd_str, fallback_cwd, extra_env, progress, timeout_s, exit_code, NULL);
+}
+
+static NSArray<NSString *> *script_decode_args(const uint8_t *arg, uint64_t arg_len, bool argv_nul, bool *ok) {
+    *ok = true;
+    if (!argv_nul) {
+        size_t a_cap = arg ? g2_utf8_floor(arg, (size_t)arg_len, GUI2_SUBTASK_ENV_MAX) : 0;
+        NSString *s = a_cap > 0 ? g2_ns_from_utf8(arg, a_cap) : nil;
+        return s.length > 0 ? @[ s ] : @[];
+    }
+    if (arg_len == 0) return @[];
+    if (!arg || arg_len > GUI2_SUBTASK_ENV_MAX) { *ok = false; return nil; }
+    NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:SCRIPT_MAX_ARGS];
+    uint64_t start = 0;
+    for (uint64_t i = 0; i <= arg_len && out.count < SCRIPT_MAX_ARGS; i++) {
+        if (i == arg_len || arg[i] == 0) {
+            if (i == arg_len && start == arg_len) break;
+            uint64_t seg_len = i - start;
+            if (seg_len == 0) {
+                [out addObject:@""];
+            } else {
+                NSString *item = g2_ns_from_utf8(arg + start, seg_len);
+                if (!item) { *ok = false; return nil; }
+                [out addObject:item];
+            }
+            start = i + 1;
+        }
+    }
+    return [out copy];
+}
+
 uint64_t gui2_scripts_run_async(
     void *ctx, Gui2AsyncNotifyCb cb, bool headless,
     const uint8_t *path, uint64_t path_len, uint64_t mode_code,
@@ -440,18 +518,19 @@ uint64_t gui2_scripts_run_async(
     if (headless || path_len > SCRIPT_PATH_MAX || cwd_len > SCRIPT_PATH_MAX) return 0;
     NSString *p = g2_ns_from_utf8(path, path_len);
     if (!p || !p.isAbsolutePath || !script_is_runnable(p.fileSystemRepresentation)) return 0;
-    size_t a_cap = arg ? g2_utf8_floor(arg, (size_t)arg_len, GUI2_SUBTASK_ENV_MAX) : 0;
+    bool args_ok = false;
+    NSArray<NSString *> *args = script_decode_args(arg, arg_len, (mode_code & SCRIPT_ARGV_NUL_BIT) != 0uLL, &args_ok);
+    if (!args_ok || !args) return 0;
+    NSString *first_arg = (args.count > 0 && args[0].length > 0) ? args[0] : nil;
     size_t s_cap = sel ? g2_utf8_floor(sel, (size_t)sel_len, GUI2_SUBTASK_ENV_MAX) : 0;
     size_t in_cap = stdin_text ? g2_utf8_floor(stdin_text, (size_t)stdin_len, GUI2_SUBTASK_STDIN_MAX) : 0;
-    NSString *arg_str = a_cap > 0 ? g2_ns_from_utf8(arg, a_cap) : nil;
     NSString *sel_str = s_cap > 0 ? g2_ns_from_utf8(sel, s_cap) : nil;
     NSString *cwd_str = cwd_len > 0 ? g2_ns_from_utf8(cwd, cwd_len) : nil;
     if ((mode_code & SCRIPT_DETACHED_BIT) != 0uLL) {
         @autoreleasepool {
             NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:2];
-            if (arg_str.length > 0) extra[@"SWITCHBLADE_ARG"] = arg_str;
+            if (first_arg.length > 0) extra[@"SWITCHBLADE_ARG"] = first_arg;
             if (sel_str.length > 0) extra[@"SWITCHBLADE_SELECTION"] = sel_str;
-            NSArray<NSString *> *args = arg_str.length > 0 ? @[ arg_str ] : @[];
             NSString *home = NSHomeDirectory();
             NSString *fallback = (home && home.length > 0) ? home : [p stringByDeletingLastPathComponent];
             return subtask_spawn_detached(p, args, cwd_str, fallback, extra) ? 1uLL : 0uLL;
@@ -468,12 +547,13 @@ uint64_t gui2_scripts_run_async(
     dispatch_async(queue, ^{
         @autoreleasepool {
             NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionaryWithCapacity:2];
-            if (arg_str.length > 0) extra[@"SWITCHBLADE_ARG"] = arg_str;
+            if (first_arg.length > 0) extra[@"SWITCHBLADE_ARG"] = first_arg;
             if (sel_str.length > 0) extra[@"SWITCHBLADE_SELECTION"] = sel_str;
-            NSArray<NSString *> *args = arg_str.length > 0 ? @[ arg_str ] : @[];
             int code = 0;
-            NSString *text = gui2_subtask_run_blocking(p, args, in_data, cwd_str, [p stringByDeletingLastPathComponent], extra, SCRIPT_TIMEOUT_S, &code);
-            gui2_scripts_push_result_record(p, code, mode_code, text);
+            bool truncated = false;
+            NSString *text = subtask_run_streaming_ex(p, args, in_data, cwd_str, [p stringByDeletingLastPathComponent], extra, nil, SCRIPT_TIMEOUT_S, &code, &truncated);
+            uint64_t out_mode = mode_code | (truncated ? SCRIPT_TRUNCATED_BIT : 0uLL);
+            gui2_scripts_push_result_record(p, code, out_mode, text);
             if (cb) cb(ctx, SWITCHBLADE_MENU_SCRIPT_DONE);
         }
     });

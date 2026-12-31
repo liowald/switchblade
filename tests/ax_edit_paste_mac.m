@@ -25,6 +25,39 @@
 static NSString *const original = @"teh 🦊\nnext line";
 static NSString *const answer = @"the 🦊\nNext line.";
 
+// AppKit can fail a subsequent types read even when the generation is unchanged.
+@interface ReadOnceItem : NSObject
+@property(nonatomic, copy) NSArray<NSPasteboardType> *firstTypes;
+@property(nonatomic) unsigned typeReads, dataReads;
+@end
+@implementation ReadOnceItem
+- (NSArray<NSPasteboardType> *)types {
+    return ++_typeReads == 1 ? self.firstTypes : nil;
+}
+- (NSData *)dataForType:(NSPasteboardType)type {
+    ++_dataReads;
+    assert([type isEqual:NSPasteboardTypeString]);
+    return [@"unrelated" dataUsingEncoding:NSUTF8StringEncoding];
+}
+@end
+
+static void snapshot_read_errors(void) {
+    ReadOnceItem *first = [ReadOnceItem new];
+    first.firstTypes = @[NSPasteboardTypeString];
+    NSArray *copy = ax_paste_copy(@[(NSPasteboardItem *)first], 32);
+    assert(copy.count == 1 && [[copy[0] stringForType:NSPasteboardTypeString] isEqual:@"unrelated"]);
+    assert(first.typeReads == 1 && first.dataReads == 1);
+    // Preflight every item before requesting any data.
+    for (NSArray *types in @[@[], @[@"org.nspasteboard.ConcealedType"], @[@"com.apple.pasteboard.promised-file-url"]]) {
+        first.typeReads = first.dataReads = 0;
+        ReadOnceItem *second = [ReadOnceItem new];
+        second.firstTypes = types.count ? types : nil;
+        NSArray *both = @[first, second];
+        assert(!ax_paste_copy(both, 32));
+        assert(first.dataReads == 0 && second.dataReads == 0);
+    }
+}
+
 static void put(NSPasteboard *pb, NSString *text) {
     [pb clearContents];
     assert([pb setString:text forType:NSPasteboardTypeString]);
@@ -365,6 +398,7 @@ int main(void) {
         assert(!ax_paste_opted_in(@[@"*"], bundle));
         range_read_drift();
         route_checks();
+        snapshot_read_errors();
         snapshot_cases(pb);
         rejected_restore(pb, false);
         rejected_restore(pb, true);

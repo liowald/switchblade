@@ -196,13 +196,14 @@ test "deep_link security policy is fail-closed across every built-in command and
     assert deep_link_action_policy(SystemAction.ToggleDarkMode) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.ShowDesktop) == DeepLinkPolicy.RunBackground
     assert deep_link_action_policy(SystemAction.Confetti) == DeepLinkPolicy.RunBackground
+    assert deep_link_action_policy(SystemAction.ResetWindowPosition) == DeepLinkPolicy.RunBackground
 
     // Sensitive / disruptive / destructive commands are staged, never run silently.
     let staged: Vec<SystemAction> = [
         SystemAction.Sleep, SystemAction.SleepDisplays, SystemAction.LockScreen,
         SystemAction.StartScreenSaver, SystemAction.Restart, SystemAction.ShutDown,
         SystemAction.LogOut, SystemAction.EmptyTrash, SystemAction.EjectAllDisks,
-        SystemAction.RestartFrontmostApp, SystemAction.ResetAllRanking, SystemAction.QuitSwitchblade,
+        SystemAction.QuitFrontmostApp, SystemAction.RestartFrontmostApp, SystemAction.ResetAllRanking, SystemAction.QuitSwitchblade,
         SystemAction.ToggleMicMute, SystemAction.DismissNotifications, SystemAction.PickColor,
         SystemAction.ScreenOcr, SystemAction.MediaCopyTrack, SystemAction.CopyLatestDownload,
         SystemAction.ToggleSummonHotkey, SystemAction.RestoreSpotlightHotkey,
@@ -211,6 +212,8 @@ test "deep_link security policy is fail-closed across every built-in command and
     for act in staged {
         assert deep_link_action_policy(act) == DeepLinkPolicy.Stage
     }
+
+    assert dl_parse("switchblade://command/quit_frontmost_app") == .Ok(DeepLink.StageCommand { action: SystemAction.QuitFrontmostApp })
 
     // Denied commands and views (including dynamic InstallUpdate and synthetic quit-all slugs).
     assert dl_parse("switchblade://command/update_install") is .Err(DeepLinkError.Blocked { .. })
@@ -246,10 +249,10 @@ test "background deep links preserve hidden state and staged links never execute
         assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://bogus", 2600) is .Err(DeepLinkError.UnknownRoute { .. })
         assert !st.visible && !st.panel.pending_show
 
-        // Disabled GIF lab refuses without showing the panel.
-        st.overrides.labs_gif_mode = false
-        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/gif", 2700) is .Err(DeepLinkError.Unavailable { .. })
-        assert !st.visible && !st.panel.pending_show
+        // Search GIFs is graduated out of Labs and opens directly via deep link.
+        assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://mode/gif", 2700) == .Ok(DeepLinkOutcome.Opened)
+        assert st.visible && st.mode is ViewMode.Gif
+        app_hide(mut st, host)
 
         // Staged command reveals Root with the command selected and clears any prior confirm arm.
         st.overlay.confirm_action = .Some(SystemAction.EmptyTrash)
@@ -493,4 +496,77 @@ test "deep_link_catalog_json uses the configured URL scheme for every nonempty U
     assert std.text.contains(dev, "\"url\":\"switchblade-dev://mode/emoji\"")
     assert std.text.contains(dev, "\"url\":\"switchblade-dev://command/emoji\"")
     assert !std.text.contains(dev, "switchblade://")
+}
+
+test "create_event deep link opens an empty editor regardless of prior query" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+        st.catalog.cmds = builtin_commands()
+
+        for prior in [
+            "switchblade://mode/emoji?q=cal%20meeting",
+            "switchblade://mode/quicklinks?q=new%20event%20planning",
+            "switchblade://search?q=cal%20meeting",
+        ] {
+            assert app_handle_deep_link_url(mut st, mut vs, host, prior, 100) == .Ok(DeepLinkOutcome.Opened)
+            assert st.query.len() > 0
+            st.overlay.confirm_action = .Some(SystemAction.EmptyTrash)
+            st.overlay.confirm_until_ns = 9_999_999_999
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://command/create_event", 200) == .Ok(DeepLinkOutcome.Opened)
+            assert st.mode is ViewMode.Root && st.scope is SearchScope.Root
+            assert root_has_staged_create_event(st)
+            assert st.query == "" && st.rows.len() == 0
+            assert st.overlay.confirm_action is .None && st.overlay.confirm_until_ns == 0
+        }
+    }
+}
+
+priv layer DeepLinkHttpAccept: Http {
+    fn send(host: HostHandle, req_id: u64, spec: HttpSpec, body: [u8]) -> bool {
+        let _ = host; let _ = req_id; let _ = spec; let _ = body
+        true
+    }
+    fn cancel(host: HostHandle, req_id: u64) -> bool { let _ = host; let _ = req_id; true }
+    fn drain(host: HostHandle) -> Vec<HttpEvent> { let _ = host; [] }
+}
+
+test "ticker search deep link stays Idle without claiming to fetch until the user submits" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        provide { DeepLinkHttpAccept } {
+            let host = HostHandle { raw: 1 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.catalog.cmds = builtin_commands()
+
+            assert app_handle_deep_link_url(mut st, mut vs, host, "switchblade://search?q=%24AAPL", 100) == .Ok(DeepLinkOutcome.Opened)
+            assert st.live.stocks.active_symbol == ""
+            assert !st.live.http.stock.active
+            assert st.live.stocks.quote.status is StockStatus.Idle
+            assert st.rows.len() >= 1 && st.rows[0].kind is DisplayRowKind.Stock
+            assert st.rows[0].title == "—"
+            assert !st.rows[0].subtitle.contains("Fetching")
+            assert primary_action_for_row(st.rows[0], false) is RowActionKind.RefreshQuote
+            assert row_primary_label(st.rows[0]) == "Fetch"
+            assert app_copy_shortcut_action(st, false) is .None
+
+            let sv = LauncherViewState.new()
+            provide { TextMeasure.Proportional } {
+                view_emit_stock_card(mut sv, GlassConfig {}, st.rows[0], st.live.stocks.quote, StockRange.D1, vt_full())
+            }
+            let card_txt = bytes_into_str(sv.text)
+            assert card_txt.contains("Quote not loaded")
+            assert !card_txt.contains("Fetching live quote")
+            assert !card_txt.contains("Loading chart")
+
+            // Explicit Return starts the live quote fetch and switches the card to Loading.
+            app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 200)
+            assert st.live.stocks.active_symbol == "AAPL"
+            assert st.live.http.stock.active
+            assert st.live.stocks.quote.status is StockStatus.Loading
+            assert st.rows[0].subtitle == "Fetching live quote…"
+        }
+    }
 }

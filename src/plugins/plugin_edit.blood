@@ -184,7 +184,7 @@ priv fn app_plugin_begin_edit(mut st: LauncherState, host: HostHandle, cmd: ExtC
         app_hide(mut st, host)
         if anchor != 0 { Input.ai_selection_handoff(host, anchor) } else { 0 }
     } else {
-        let captured = host_ai_capture_selection(host)
+        let captured = Input.ai_edit_capture(host)
         if st.visible { app_hide(mut st, host) }
         captured
     }

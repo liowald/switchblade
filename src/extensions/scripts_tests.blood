@@ -48,16 +48,155 @@ test "without headers the file name becomes the title" {
     assert script_pretty_title("no-ext") == "no ext"
 }
 
-test "emoji and path icons fall back, unknown modes are Compact, headers past 30 lines are ignored" {
+test "emoji icons fall back, path icons keep fallback symbol, unknown modes are Compact, headers past 30 lines are ignored" {
     let emoji = scr_test_parse("/s/a.sh", "# @raycast.icon 🤖\n# @raycast.mode inline\n")
     assert emoji.symbol == "terminal.fill"
+    assert emoji.icon_path == ""
     assert emoji.mode is ScriptMode.Compact
     let path_icon = scr_test_parse("/s/a.sh", "# @raycast.icon images/x.png\n")
     assert path_icon.symbol == "terminal.fill"
+    if !std.os.windows() { assert path_icon.icon_path == "/s/images/x.png" }
     let late: str = ""
     for i: u64 in 0..30 { late.push("echo $i\n") }
     late.push("# @switchblade.title Too Late\n")
     assert scr_test_parse("/s/late.sh", late).title == "late"
+}
+
+test "script icon paths resolve local relative, absolute, tilde, and Windows drive paths and reject URLs" {
+    let sp = "/home/alex/scripts/dev/run.sh"
+    let home = "/home/alex/"
+    // Relative, bare filename, ./, ../, and quoted paths with spaces.
+    assert script_resolve_icon_path_for("images/foo.png", sp, home, Platform.MacOS) == "/home/alex/scripts/dev/images/foo.png"
+    assert script_resolve_icon_path_for("icon.PNG", sp, home, Platform.MacOS) == "/home/alex/scripts/dev/icon.PNG"
+    assert script_resolve_icon_path_for("./icon.jpg", sp, home, Platform.Linux) == "/home/alex/scripts/dev/icon.jpg"
+    assert script_resolve_icon_path_for("../shared/icon.jpeg", sp, home, Platform.Linux) == "/home/alex/scripts/shared/icon.jpeg"
+    assert script_resolve_icon_path_for("../../icons/logo.webp", sp, home, Platform.Linux) == "/home/alex/icons/logo.webp"
+    assert script_resolve_icon_path_for("\"../my icons/a.gif\"", sp, home, Platform.MacOS) == "/home/alex/scripts/my icons/a.gif"
+    assert script_resolve_icon_path_for("images/foo.png", "run.sh", home, Platform.Linux) == ""
+
+    // Absolute and ~/ paths.
+    assert script_resolve_icon_path_for("/opt/icons/./sub/../app.png", sp, home, Platform.MacOS) == "/opt/icons/app.png"
+    assert script_resolve_icon_path_for("~/icons/app.png", sp, home, Platform.MacOS) == "/home/alex/icons/app.png"
+    assert script_resolve_icon_path_for("~/icons/../app.png", sp, "/home/alex", Platform.Linux) == "/home/alex/app.png"
+    assert script_resolve_icon_path_for("~/icons/app.png", sp, "", Platform.Linux) == ""
+
+    // Windows drive paths (backslash and forward slash), relative, and ~/, plus rejected UNC/drive-relative.
+    let wsp = "C:\\Users\\alex\\scripts\\dev\\run.ps1"
+    let whome = "C:\\Users\\alex"
+    assert script_resolve_icon_path_for("C:\\icons\\app.png", wsp, whome, Platform.Windows) == "C:\\icons\\app.png"
+    assert script_resolve_icon_path_for("C:/icons/sub/../app.ico", wsp, whome, Platform.Windows) == "C:\\icons\\app.ico"
+    assert script_resolve_icon_path_for("../icons/app.png", wsp, whome, Platform.Windows) == "C:\\Users\\alex\\scripts\\icons\\app.png"
+    assert script_resolve_icon_path_for("~/icons/app.png", wsp, whome, Platform.Windows) == "C:\\Users\\alex\\icons\\app.png"
+    assert script_resolve_icon_path_for("\\\\server\\share\\app.png", wsp, whome, Platform.Windows) == ""
+    assert script_resolve_icon_path_for("C:app.png", wsp, whome, Platform.Windows) == ""
+    assert script_resolve_icon_path_for("/icons/app.png", wsp, whome, Platform.Windows) == ""
+    assert script_resolve_icon_path_for("C:\\icons\\app.png", sp, home, Platform.Linux) == ""
+
+    // Rejected URLs, schemes, protocol-relative paths, control bytes, trailing slashes, and dotfiles.
+    assert script_resolve_icon_path_for("https://example.com/icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("http://example.com/icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("file:///opt/icons/icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("data:image/png;base64,AAAA.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("ftp://example.com/icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("custom+v1:icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("//example.com/icon.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/a\x00b.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/a\tb.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/a\nb.png", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/foo.png/", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for(".png", sp, home, Platform.MacOS) == ""
+
+    // Platform-matched extensions (SVG unsupported by resolve_thumb on all three platforms).
+    assert script_resolve_icon_path_for("app.icns", sp, home, Platform.MacOS) == "/home/alex/scripts/dev/app.icns"
+    assert script_resolve_icon_path_for("app.icns", sp, home, Platform.Linux) == ""
+    assert script_resolve_icon_path_for("app.icns", wsp, whome, Platform.Windows) == ""
+    assert script_resolve_icon_path_for("app.ico", sp, home, Platform.MacOS) == "/home/alex/scripts/dev/app.ico"
+    assert script_resolve_icon_path_for("app.ico", sp, home, Platform.Linux) == ""
+    assert script_resolve_icon_path_for("images/logo.svg", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/logo.svg", sp, home, Platform.Linux) == ""
+    assert script_resolve_icon_path_for("images/logo.svg", wsp, whome, Platform.Windows) == ""
+    assert script_resolve_icon_path_for("images/notes.txt", sp, home, Platform.MacOS) == ""
+    assert script_resolve_icon_path_for("images/run.sh", sp, home, Platform.MacOS) == ""
+
+    // Header parsing: @switchblade.icon, @raycast.iconDark, bare image filenames, emoji, and SF Symbols.
+    let both = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @switchblade.icon ./light.png\n# @raycast.iconDark ~/dark.png\n# @switchblade.symbol bolt.fill\n", home, Platform.MacOS)
+    assert both.icon_path == "/home/alex/scripts/dev/light.png"
+    assert both.icon_dark_path == "/home/alex/dark.png"
+    assert both.symbol == "bolt.fill"
+
+    let bare_png = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @raycast.icon logo.png\n", home, Platform.MacOS)
+    assert bare_png.icon_path == "/home/alex/scripts/dev/logo.png" && bare_png.symbol == "terminal.fill"
+
+    let bare_svg = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @raycast.icon logo.svg\n", home, Platform.MacOS)
+    assert bare_svg.icon_path == "" && bare_svg.symbol == "terminal.fill"
+
+    let sym = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @raycast.icon arrow.triangle.branch\n", home, Platform.MacOS)
+    assert sym.icon_path == "" && sym.symbol == "arrow.triangle.branch"
+
+    let rocket = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @raycast.icon 🚀\n", home, Platform.MacOS)
+    assert rocket.icon_path == "" && rocket.symbol == "terminal.fill"
+
+    let override_sym = parse_script_metadata_for(ScriptId { raw: 0 }, sp, "# @raycast.icon ./a.png\n# @switchblade.icon wifi\n", home, Platform.MacOS)
+    assert override_sym.icon_path == "" && override_sym.symbol == "wifi"
+}
+
+test "ScriptCatalog.load_with_path keeps existing local icon files and falls back when missing or empty" {
+    provide { std.sys.Host } {
+        provide { AppTest } {
+            let pid = std.sys.Process.pid()
+            let tmp_base = trim_trailing_slash(std.sys.temp_dir())
+            let root = "$tmp_base/sb-script-icons-$pid"
+            let _ = std.sys.Fs.remove_tree(root) ?? ()
+            defer { let _ = try std.sys.Fs.remove_tree(root) }
+            let home = "$root/home"
+            let sdir = "$home/.config/switchblade/scripts"
+            let shared = "$home/.config/switchblade/icons"
+            std.sys.Fs.make_dir_all("$sdir/images")?
+            std.sys.Fs.make_dir_all(shared)?
+            std.sys.Fs.make_dir_all("$sdir/dir.png")?
+            let png_stub: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+            std.sys.Fs.write("$sdir/images/ok.png", png_stub)?
+            std.sys.Fs.write("$shared/dark.png", png_stub)?
+            std.sys.Fs.write("$home/home-icon.png", png_stub)?
+            std.sys.Fs.write("$sdir/images/empty.png", [])?
+
+            let ext = if std.os.windows() { "ps1" } else { "sh" }
+            let p_ok = "$sdir/ok.$ext"
+            let p_home = "$sdir/home.$ext"
+            let p_miss = "$sdir/miss.$ext"
+            let p_empty = "$sdir/empty.$ext"
+            let p_dir = "$sdir/dir.$ext"
+            std.sys.Fs.write(p_ok, std.bytes.of_str("#!/bin/sh\n# @raycast.title OK\n# @raycast.icon images/ok.png\n# @raycast.iconDark ../icons/dark.png\n"))?
+            std.sys.Fs.write(p_home, std.bytes.of_str("#!/bin/sh\n# @switchblade.title Home\n# @switchblade.icon ~/home-icon.png\n"))?
+            std.sys.Fs.write(p_miss, std.bytes.of_str("#!/bin/sh\n# @raycast.title Miss\n# @raycast.icon images/nope.png\n"))?
+            std.sys.Fs.write(p_empty, std.bytes.of_str("#!/bin/sh\n# @raycast.title Empty\n# @raycast.icon images/empty.png\n"))?
+            std.sys.Fs.write(p_dir, std.bytes.of_str("#!/bin/sh\n# @raycast.title Dir\n# @raycast.icon dir.png\n"))?
+
+            let cat = provide { switchblade_host.DesktopHost, Extensions.Live, Shell.Live } {
+                if !std.os.windows() {
+                    run_process("/bin/chmod", ["755", p_ok.clone(), p_home.clone(), p_miss.clone(), p_empty.clone(), p_dir.clone()])
+                }
+                ScriptCatalog.load_with_path(sdir, "", home, false)
+            }
+            assert cat.items.len() == 5
+            let seen: u64 = 0
+            for sc in cat.items {
+                if sc.title == "OK" {
+                    assert sc.icon_path.ends_with("ok.png")
+                    assert sc.icon_dark_path.ends_with("dark.png")
+                    assert sc.symbol == "terminal.fill"
+                    seen += 1
+                } else if sc.title == "Home" {
+                    assert sc.icon_path.ends_with("home-icon.png")
+                    seen += 1
+                } else if sc.title == "Miss" || sc.title == "Empty" || sc.title == "Dir" {
+                    assert sc.icon_path == "" && sc.symbol == "terminal.fill"
+                    seen += 1
+                }
+            }
+            assert seen == 5
+        }
+    }
 }
 
 test "v2 headers parse paste mode, selection/clipboard input, arg, raycast argument1 JSON, and cwd" {
@@ -113,6 +252,20 @@ test "result records parse with escaped paths, output, and paste-back wire bits"
         }
         .None => assert false
     }
+    let tr_code = script_mode_code(ScriptMode.FullOutput) | SCRIPT_TRUNCATED_BIT
+    match ScriptCatalog.parse_result_wire("0\t$tr_code\t/s/long.ps1\tCafé Z") {
+        .Some(r) => {
+            assert r.mode is ScriptMode.FullOutput
+            assert r.truncated
+            match script_outcome(r, "Long") {
+                ScriptOutcome.ShowOutput { title, text, exit_code, truncated } => {
+                    assert title == "Long" && text == "Café Z" && exit_code == 0 && truncated
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
     assert ScriptCatalog.parse_result_wire("x\t0\t/a\tout") is .None
     assert ScriptCatalog.parse_result_wire("0\t0\t/a") is .None
     assert ScriptCatalog.parse_result_wire("0\t0\t\tout") is .None
@@ -131,10 +284,20 @@ test "outcomes follow exit code, Paste mode, and empty trimmed stdout" {
     assert script_outcome(ScriptRunResult { exit_code: 0, mode: ScriptMode.Paste, path: "/a", output: "  hello world \n" }, "Greet") == ScriptOutcome.PasteOutput { text: "hello world", label: "Greet" }
     assert script_outcome(ScriptRunResult { exit_code: 0, mode: ScriptMode.Paste, path: "/a", output: "   \n\t " }, "Greet") == ScriptOutcome.Toast { msg: "Ran Greet" }
     match script_outcome(ScriptRunResult { exit_code: 0, mode: ScriptMode.FullOutput, path: "/a", output: "héllo\n" }, "A") {
+        ScriptOutcome.ShowOutput { title, text, exit_code, truncated } => {
+            assert title == "A" && text == "héllo" && exit_code == 0 && !truncated
+        }
+        _ => assert false
+    }
+    match script_outcome(ScriptRunResult { exit_code: 0, mode: ScriptMode.FullOutput, copy_back: true, path: "/a", output: "héllo\n" }, "A") {
         ScriptOutcome.CopyOutput { text, msg } => {
             assert text == "héllo"
             assert msg == "Copied output (5 chars)"
         }
+        _ => assert false
+    }
+    match script_outcome(ScriptRunResult { exit_code: 0, mode: ScriptMode.Silent, copy_back: true, path: "/a", output: "7\n" }, "Count") {
+        ScriptOutcome.CopyOutput { text, msg } => assert text == "7" && msg == "Copied output (1 char)"
         _ => assert false
     }
 }
@@ -479,6 +642,122 @@ test "live app, file, reveal, and scripts-folder failures keep panel open, toast
             assert std.text.contains(lines[3], "switchblade: failed to open scripts folder")
 
             let _ = std.sys.Fs.remove_tree(root) ?? ()
+        }
+    }
+}
+
+priv fn sc_has_path_cmd(cat: ScriptCatalog) -> bool {
+    for sc in cat.items {
+        if sc.is_path_cmd { return true }
+    }
+    false
+}
+
+test "scripts.scan_path defaults to false, omits SP from TSV when off, and validates config spec (#1549)" {
+    let ix = config_find_idx("scripts.scan_path") ?? 999
+    assert ix < CONFIG_SPEC_COUNT
+    assert CONFIG_SPECS[ix].platform == "linux" && CONFIG_SPECS[ix].kind is ConfigType.Bool
+    assert CONFIG_SPECS[ix].store is ConfigStoreKind.Overrides
+    assert config_default_json(ConfigKey.ScriptsScanPath, Platform.Linux) == "false"
+
+    let ov = OverrideStore.new()
+    assert !ov.scripts_scan_path
+    assert !OverrideStore.encode_tsv(ov).contains("SP\t")
+    assert !OverrideStore.decode_tsv("# switchblade-overrides v2\nSP\t0\n").scripts_scan_path
+
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Str { value: "yes" }, Platform.Linux) is .Err
+    assert !ov.scripts_scan_path
+    assert config_set_on_overrides(mut ov, ix, std.json.Value.Bool { value: true }, Platform.Linux) is .Ok
+    let enc = OverrideStore.encode_tsv(ov)
+    assert ov.scripts_scan_path && enc.contains("SP\t1\n")
+    assert OverrideStore.decode_tsv(enc).scripts_scan_path
+
+    config_reset_on_overrides(mut ov, ConfigKey.ScriptsScanPath, Platform.Linux)
+    assert !ov.scripts_scan_path && !OverrideStore.encode_tsv(ov).contains("SP\t")
+}
+
+test "scripts.scan_path skips PATH by default and live-reloads on Settings toggle and ctl config (#1549)" {
+    provide { std.sys.Host, AppTest } {
+        let pid = std.sys.Process.pid()
+        let tmp_base = trim_trailing_slash(std.sys.temp_dir())
+        let root = "$tmp_base/sb-scan-path-$pid"
+        let _ = std.sys.Fs.remove_tree(root) ?? ()
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let home = "$root/home"
+        let sdir = "$home/.config/switchblade/scripts"
+        std.sys.Fs.make_dir_all(sdir)?
+        if std.os.windows() {
+            std.sys.Fs.write("$sdir/hello.cmd", std.bytes.of_str("@echo off\n"))?
+            let cat = provide { switchblade_host.DesktopHost, Extensions.Live } {
+                ScriptCatalog.load_from_dir(home, true)
+            }
+            assert cat.items.len() == 1 && !sc_has_path_cmd(cat)
+            return
+        }
+        let ubin = "$root/bin"
+        std.sys.Fs.make_dir_all(ubin)?
+        std.sys.Fs.write("$sdir/my-tool", std.bytes.of_str("#!/bin/sh\n# @switchblade.title My Tool\necho ok\n"))?
+        std.sys.Fs.write("$ubin/extra-bin", std.bytes.of_str("#!/bin/sh\necho bin\n"))?
+
+        provide { switchblade_host.DesktopHost, Extensions.Live, Shell.Live, Store.Live } {
+            run_process("/bin/chmod", ["755", "$sdir/my-tool", "$ubin/extra-bin"])
+
+            // load_with_path with scan_path = false keeps user scripts and skips PATH.
+            let off_path = ScriptCatalog.load_with_path(sdir, ubin, home, false)
+            assert off_path.items.len() == 1 && off_path.items[0].title == "My Tool" && !sc_has_path_cmd(off_path)
+
+            // load_from_dir with default false always skips PATH; true scans PATH only on Linux.
+            let def_cat = ScriptCatalog.load_from_dir(home, OverrideStore.new().scripts_scan_path)
+            assert def_cat.items.len() == 1 && !sc_has_path_cmd(def_cat)
+            let on_cat = ScriptCatalog.load_from_dir(home, true)
+            assert ScriptCatalog.find_path(on_cat, "$sdir/my-tool") is .Some
+            if std.os.linux() {
+                assert on_cat.items.len() > 1 && sc_has_path_cmd(on_cat)
+            } else {
+                assert on_cat.items.len() == 1 && !sc_has_path_cmd(on_cat)
+            }
+
+            // Live Settings toggle persists SP, reloads the catalog, prunes retained script rows, and toasts.
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Settings, false)
+            st.platform = Platform.Linux
+            st.demo = false
+            st.headless = false
+            st.home = home.clone()
+            st.catalog.scripts = def_cat
+            st.rows = [row_from_script(st.catalog.scripts.items[0], RowBuildFlags {}, RankReceipt {})]
+
+            app_toggle_scripts_scan_path(mut st, host, 10)
+            assert st.overrides.scripts_scan_path && st.overlay.toast == "PATH commands shown in search"
+            assert host_read_config_text(home, "overrides.tsv").contains("SP\t1\n")
+            assert st.rows.len() == 0
+            assert sc_has_path_cmd(st.catalog.scripts) == std.os.linux()
+
+            app_toggle_scripts_scan_path(mut st, host, 20)
+            assert !st.overrides.scripts_scan_path && st.overlay.toast == "PATH commands hidden from search"
+            assert !host_read_config_text(home, "overrides.tsv").contains("SP\t")
+            assert st.catalog.scripts.items.len() == 1 && !sc_has_path_cmd(st.catalog.scripts)
+
+            // Live ctl config set / reset reloads and refreshes Root rows.
+            st.mode = ViewMode.Root
+            st.query = "my tool"
+            let set_on = ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"config.set\",\"key\":\"scripts.scan_path\",\"value\":true}", 30)
+            assert ctl_response_is_ok(set_on) && st.overrides.scripts_scan_path
+            assert host_read_config_text(home, "overrides.tsv").contains("SP\t1\n")
+            assert sc_has_path_cmd(st.catalog.scripts) == std.os.linux()
+            assert st.rows.len() >= 1 && st.rows[0].title == "My Tool"
+
+            let rst = ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "scripts.scan_path" }), 40)
+            assert ctl_response_is_ok(rst) && !st.overrides.scripts_scan_path
+            assert !host_read_config_text(home, "overrides.tsv").contains("SP\t")
+            assert st.catalog.scripts.items.len() == 1 && !sc_has_path_cmd(st.catalog.scripts)
+
+            // Non-Linux platform state never scans PATH even if scripts_scan_path is true.
+            st.platform = Platform.MacOS
+            st.overrides.scripts_scan_path = true
+            app_rescan_scripts(mut st)
+            assert st.catalog.scripts.items.len() == 1 && !sc_has_path_cmd(st.catalog.scripts)
         }
     }
 }

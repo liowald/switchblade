@@ -80,7 +80,7 @@ priv fn host_scan_scripts(dir: str) -> Vec<str> needs { Extensions } {
     out
 }
 
-pub struct ScriptRunContext { pub arg: str, pub stdin_text: str, pub cwd: str, pub selection: str }
+pub struct ScriptRunContext { pub arg: str = "", pub args: Vec<str> = [], pub stdin_text: str, pub cwd: str, pub selection: str }
 
 priv fn host_run_script(host: HostHandle, path: str, mode_code: u64, ctx: ScriptRunContext) -> bool needs { Extensions } {
     Extensions.run_script(host, path, mode_code, ctx)
@@ -108,6 +108,16 @@ priv fn host_screen_ocr(host: HostHandle) -> bool needs { Lookup } {
 /// The last Screen OCR result record (`OK\t<text>`, `EMPTY` or `CANCEL`), empty when none is ready.
 priv fn host_screen_ocr_read(host: HostHandle) -> str needs { Lookup } {
     Lookup.screen_ocr_read(host)
+}
+
+/// Start an async screen capture into a 0600 PNG under `chat-paste` (mode: 0 = region, 1 = active window).
+priv fn host_screen_capture(host: HostHandle, mode: u64, home: str) -> bool needs { Lookup } {
+    Lookup.screen_capture(host, mode, home)
+}
+
+/// Consume the last screen capture result record (`OK\t<path>`, `ERROR\t<reason>`, or `CANCEL`).
+priv fn host_screen_capture_read(host: HostHandle) -> str needs { Lookup } {
+    Lookup.screen_capture_read(host)
 }
 
 /// Start an async macOS Spotlight search for on-disk screenshots; `seq == 0` cancels any pending query.

@@ -63,6 +63,7 @@ static void on_watch_wipe_icons(void *ctx) {
     SwitchbladeDesktop *d = (SwitchbladeDesktop *)ctx;
     if (!d || desktop_current() != d || d->host == 0) return;
     (void)blood_ui_evict_icon(d->host, NULL, 0);
+    if (d->thumbs) (void)switchblade_thumbs_evict(d->thumbs, NULL, 0);
 }
 
 uint64_t switchblade_mac_watch_start(
@@ -187,6 +188,10 @@ uint64_t switchblade_mac_apps_for_file(const uint8_t *path, uint64_t path_len, u
     }
 }
 
+#ifndef DESKTOP_OPEN_FILE_WAIT_NS
+#define DESKTOP_OPEN_FILE_WAIT_NS (5LL * (int64_t)NSEC_PER_SEC)
+#endif
+
 uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_len, const uint8_t *app_path, uint64_t app_len) {
     if (!file_path || file_len == 0 || file_len >= PATH_MAX) return 0uLL;
     if (!app_path || app_len == 0 || app_len >= PATH_MAX) return 0uLL;
@@ -208,6 +213,8 @@ uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_
         NSURL *appURL = [NSURL fileURLWithPath:aExp isDirectory:aDir];
         if (!fileURL || !appURL) return 0uLL;
 
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block _Atomic bool opened = false;
         void (^launchBlock)(void) = ^{
             NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
             cfg.activates = YES;
@@ -215,8 +222,8 @@ uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_
                                withApplicationAtURL:appURL
                                       configuration:cfg
                                   completionHandler:^(NSRunningApplication * _Nullable app, NSError * _Nullable err) {
-                (void)app;
-                (void)err;
+                atomic_store_explicit(&opened, app != nil && err == nil, memory_order_release);
+                dispatch_semaphore_signal(done);
             }];
         };
         if ([NSThread isMainThread]) {
@@ -224,7 +231,12 @@ uint64_t switchblade_mac_open_file_with(const uint8_t *file_path, uint64_t file_
         } else {
             dispatch_async(dispatch_get_main_queue(), launchBlock);
         }
-        return 1uLL;
+        // LaunchServices runs the completion handler on a background queue; bound the wait so a
+        // stalled launch cannot block the caller indefinitely.
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, DESKTOP_OPEN_FILE_WAIT_NS)) != 0) {
+            return 0uLL;
+        }
+        return atomic_load_explicit(&opened, memory_order_acquire) ? 1uLL : 0uLL;
     }
 }
 
@@ -240,9 +252,86 @@ static void desktop_launch_app_url(NSURL *url) {
     }];
 }
 
+#ifndef DESKTOP_RESTART_WAIT_MS
+#define DESKTOP_RESTART_WAIT_MS 60000u
+#endif
+#ifndef DESKTOP_RESTART_FAST_MS
+#define DESKTOP_RESTART_FAST_MS 4000u
+#endif
+
+// Poll without holding a worker thread while an app finishes quitting (e.g. a Save dialog).
+static void desktop_restart_poll(NSArray<NSRunningApplication *> *toWait, NSURL *relaunchURL,
+                                 NSString *appName, uint32_t elapsed_ms) {
+    bool alive = false;
+    for (NSRunningApplication *ra in toWait) {
+        pid_t pid = ra.processIdentifier;
+        bool gone = [ra isTerminated] || (pid > 0 && kill(pid, 0) != 0 && errno == ESRCH);
+        if (!gone) {
+            alive = true;
+            break;
+        }
+    }
+    if (!alive) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            desktop_launch_app_url(relaunchURL);
+        });
+        return;
+    }
+    if (elapsed_ms >= DESKTOP_RESTART_WAIT_MS) {
+        SwitchbladeDesktop *d = desktop_current();
+        if (d && !d->headless) {
+            NSString *label = appName.length > 0 ? appName : @"App";
+            NSString *msg = [NSString stringWithFormat:@"Restart timed out: %@ is still running", label];
+            const char *utf8 = msg.UTF8String;
+            if (utf8) {
+                (void)switchblade_mac_ai_toast(d->host, (const uint8_t *)utf8, (uint64_t)strlen(utf8), 4000uLL);
+            }
+        }
+        return;
+    }
+    uint32_t step_ms = elapsed_ms < DESKTOP_RESTART_FAST_MS ? 50u : 250u;
+    if (elapsed_ms + step_ms > DESKTOP_RESTART_WAIT_MS) step_ms = DESKTOP_RESTART_WAIT_MS - elapsed_ms;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)step_ms * (int64_t)NSEC_PER_MSEC),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool {
+            desktop_restart_poll(toWait, relaunchURL, appName, elapsed_ms + step_ms);
+        }
+    });
+}
+
+// True when pid owns at least one visible, normal-layer window on the current Space.
+// Uses CGWindowListCopyWindowInfo metadata only (no Screen Recording or Accessibility prompt).
+static bool desktop_pid_has_visible_window(pid_t pid) {
+    if (pid <= 0) return false;
+    CFArrayRef wins = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!wins) return false;
+    bool found = false;
+    CFIndex cnt = CFArrayGetCount(wins);
+    for (CFIndex i = 0; i < cnt; i++) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(wins, i);
+        NSNumber *layer = info[(NSString *)kCGWindowLayer];
+        if (layer && layer.intValue != 0) continue;
+        NSNumber *alpha = info[(NSString *)kCGWindowAlpha];
+        if (alpha && alpha.doubleValue <= 0.0) continue;
+        NSNumber *pidNum = info[(NSString *)kCGWindowOwnerPID];
+        if (!pidNum || (pid_t)pidNum.intValue != pid) continue;
+        NSDictionary *boundsDict = info[(NSString *)kCGWindowBounds];
+        CGRect bounds = CGRectZero;
+        if (boundsDict && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &bounds)) {
+            if (bounds.size.width < 48.0 || bounds.size.height < 36.0) continue;
+        }
+        found = true;
+        break;
+    }
+    CFRelease(wins);
+    return found;
+}
+
 int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, uint64_t op) {
     if (!path_or_bid || len == 0 || len >= 2048) return 0;
-    if (op < SWITCHBLADE_APP_OP_QUIT || op > SWITCHBLADE_APP_OP_QUIT_STATUS) return 0;
+    if (op < SWITCHBLADE_APP_OP_QUIT || op > SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST) return 0;
     if (desktop_is_headless()) return 0;
 
     @autoreleasepool {
@@ -295,6 +384,33 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
         }
         if (selfBundleId.length > 0 && targetBid.length > 0 && [selfBundleId isEqualToString:targetBid]) {
             return 0;
+        }
+
+        if (op == SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST) {
+            NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
+            if (!front || front.terminated || front.hidden) return 0;
+            pid_t fpid = front.processIdentifier;
+            if (fpid <= 0 || fpid == self_pid) return 0;
+            bool hit = false;
+            if (isPath && front.bundleURL.path.length > 0) {
+                NSString *frontPath = front.bundleURL.path;
+                if ([frontPath isEqualToString:spec] || (targetCanonPath && [frontPath isEqualToString:targetCanonPath])) {
+                    hit = true;
+                } else if (targetCanonPath) {
+                    NSString *frontCanon = desktop_canon_path_or_nil(frontPath);
+                    if (frontCanon && [frontCanon isEqualToString:targetCanonPath]) hit = true;
+                }
+            }
+            if (!hit && targetBid.length > 0 && front.bundleIdentifier.length > 0 &&
+                [front.bundleIdentifier isEqualToString:targetBid]) {
+                hit = true;
+            }
+            if (!hit || !desktop_pid_has_visible_window(fpid)) return 0;
+            // -[NSRunningApplication hide] is asynchronous and can return NO on macOS 27 even
+            // when the app hides; the target is already frontmost with a visible window, so do
+            // not return 0 and immediately re-activate it.
+            (void)[front hide];
+            return 1;
         }
 
         NSMutableArray<NSRunningApplication *> *matched = [NSMutableArray array];
@@ -404,29 +520,10 @@ int64_t switchblade_mac_app_lifecycle(const uint8_t *path_or_bid, uint64_t len, 
             if (!signaled) return 0;
             NSArray<NSRunningApplication *> *toWait = [matched copy];
             NSURL *relaunchURL = appURL;
+            NSString *appName = relaunchURL.lastPathComponent.stringByDeletingPathExtension;
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
                 @autoreleasepool {
-                    bool allTerminated = false;
-                    for (int step = 0; step <= 80; step++) {
-                        bool alive = false;
-                        for (NSRunningApplication *ra in toWait) {
-                            pid_t pid = ra.processIdentifier;
-                            bool gone = [ra isTerminated] || (pid > 0 && kill(pid, 0) != 0 && errno == ESRCH);
-                            if (!gone) {
-                                alive = true;
-                                break;
-                            }
-                        }
-                        if (!alive) {
-                            allTerminated = true;
-                            break;
-                        }
-                        if (step < 80) usleep(50000);
-                    }
-                    if (!allTerminated) return;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        desktop_launch_app_url(relaunchURL);
-                    });
+                    desktop_restart_poll(toWait, relaunchURL, appName, 0u);
                 }
             });
             return 1;
@@ -462,7 +559,13 @@ uint64_t switchblade_mac_open_url(const uint8_t *url, uint64_t url_len) {
                       [scheme isEqualToString:@"blob"] ||
                       [scheme isEqualToString:@"about"];
         if (denied) return 0;
-        return [[NSWorkspace sharedWorkspace] openURL:u] ? 1uLL : 0uLL;
+        NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+        // Return 0 without calling openURL: when no app handles opencode:// so macOS
+        // does not show its "no application set to open the URL" dialog (#1169).
+        if ([scheme isEqualToString:@"opencode"] && ![ws URLForApplicationToOpenURL:u]) {
+            return 0;
+        }
+        return [ws openURL:u] ? 1uLL : 0uLL;
     }
 }
 

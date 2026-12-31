@@ -32,3 +32,27 @@ test "an unavailable shortcut target cannot fall through to fuzzy search or show
         }
     }
 }
+
+test "sensitive plugin snapshots hide private input, messages and action labels" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Plugin, false)
+        st.headless = true
+        st.rt.allow_private = false
+        let shot_req = "{\"op\":\"screenshot\",\"path\":\"unused.png\"}"
+        st.live.plugin.grants.sensitive = true
+        st.live.plugin.error_msg = "plugin_error_canary"
+        st.query = "plugin_input_canary"
+        let r_plugin = ctl_dispatch_live(mut st, mut vs, host, shot_req, 3009)
+        assert !ctl_response_is_ok(r_plugin) && r_plugin.contains("privacy_gate")
+        let masked = ui_snapshot_json(build_ui_snapshot(st, vs))
+        assert masked.contains("plugin:private") && !masked.contains("plugin_input_canary") && !masked.contains("plugin_error_canary")
+        st.rt.allow_private = true
+        let unmasked = ui_snapshot_json(build_ui_snapshot(st, vs))
+        assert unmasked.contains("plugin_input_canary") && unmasked.contains("plugin_error_canary")
+        st.rt.allow_private = false
+        st.live.plugin.grants.sensitive = false
+        assert !ui_sensitive_plugin(st)
+    }
+}

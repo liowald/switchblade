@@ -15,6 +15,16 @@ extern "C" {
 #define UI_EXT_PREMULTIPLIED 1u
 #define UI_EXT_LINEAR        2u
 
+// HostEvent.mods bit set on held-key auto-repeat (matches libs/ui/win/compat/ui_host_abi.h).
+#ifndef UI_MOD_REPEAT
+#define UI_MOD_REPEAT        16u
+#endif
+
+// HostEvent.mods bit set on secondary (right-button) EV_DOWN (matches Linux and Windows).
+#ifndef UI_MOD_RIGHT_BUTTON
+#define UI_MOD_RIGHT_BUTTON  32u
+#endif
+
 // TextRun.align backdrop polarity bits (bits 4..5; 0 = auto).
 #ifndef UI_RUN_ON_LIGHT
 #define UI_RUN_ON_LIGHT      0x10u
@@ -32,6 +42,17 @@ uint64_t blood_mac_set_external_texture(uint64_t host, uint64_t slot, uint64_t k
 typedef void (*UiMetalPostPassFn)(void *ctx, void *mtl_device, void *mtl_cmd_buf, void *mtl_target_tex, uint32_t w_pt, uint32_t h_pt, float scale);
 void *blood_mac_nswindow(uint64_t host);
 void  blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
+
+// Optional file-URL drag-and-drop hook on the native window (main thread only).
+// `paths_nl` holds newline-separated UTF-8 POSIX paths (no trailing NUL guaranteed).
+typedef void (*UiFileDropFn)(void *ctx, const char *paths_nl, uint64_t len);
+void  blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx);
+
+// Toggle edge/corner drag resizing on a borderless floating panel (main thread only).
+// Enabling saves the current frame's top-center anchor and clamps resizing to
+// [min_w_pt x min_h_pt (scaled by ui_scale), screen visibleFrame minus 32 pt].
+// Disabling clears resizability and restores (min_w_pt, min_h_pt) at the saved anchor.
+uint64_t blood_mac_set_panel_resizable(uint64_t host, uint64_t enabled, uint32_t min_w_pt, uint32_t min_h_pt);
 
 // Custom per-material Metal fragment pipeline slots (1..UI_MAX_MATERIALS), selected when
 // QuadInst.kind == UI_QUAD_MATERIAL_BASE + slot (reusing quad_vs and quad_fs's dual-source
@@ -76,6 +97,8 @@ uint64_t ui_metal_render(
     float sidebar_w_pt
 );
 uint64_t ui_metal_gpu_fence(UiMetal *m, uint64_t token);
+// Window and offscreen retain the original false/true values for existing callers.
+typedef enum { UI_METAL_WINDOW, UI_METAL_OFFSCREEN, UI_METAL_PREWARM } UiMetalTarget;
 // The full frame: clip slots 0..clip_count are the frame's clips, the ones StrokeInst.meta[0] and
 // TriInst.meta[0] name; shaped text and icon clips take the slots after them.
 uint64_t ui_metal_render_frame(
@@ -83,7 +106,7 @@ uint64_t ui_metal_render_frame(
     const IconRun *icons, uint32_t icon_count, const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len, const StrokeInst *strokes, uint32_t stroke_count,
     const ImageInst *images, uint32_t image_count, const ClipRect *clips, uint32_t clip_count,
-    bool sync_transaction, float sidebar_w_pt, bool offscreen_only
+    bool sync_transaction, float sidebar_w_pt, UiMetalTarget target
 );
 bool     ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
 uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *bytes, uint64_t count, float *out, uint64_t cap);

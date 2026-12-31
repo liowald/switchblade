@@ -6,7 +6,7 @@ namespace switchblade
 priv const EMOJI_FAVORITES_TSV_HEADER: str = "SWITCHBLADE_EMOJI_FAVORITES_V1"
 /// The config file favorite emojis save to (mirrors `emoji-combos.tsv`).
 priv const EMOJI_FAVORITES_FILE: str = "emoji-favorites.tsv"
-/// Empty-query score above saved combos (`EMOJI_COMBO_EMPTY_BASE`) and recent picks.
+/// Empty-query score above recent picks (`EMOJI_RECENT_BASE`) and saved combos (`EMOJI_COMBO_EMPTY_BASE`).
 priv const EMOJI_FAV_EMPTY_BASE: u64 = 1 << 42
 
 pub struct EmojiFavoriteStore {
@@ -328,9 +328,10 @@ priv fn step_emoji_index_sectioned(cur: u64, count: u64, fav_count: u64, top_row
     let (_, vis_last_end) = emoji_row_bounds(last_vis_row, count, fav)
     let vis_last = if vis_last_end > 0 { vis_last_end - 1 } else { 0 }
     let base = if off_screen { vis_first } else { cur }
-    if key == KEY_LEFT {
+    let hkey = emoji_horiz_key(key, mods)
+    if hkey == KEY_LEFT {
         if off_screen { vis_first } else { emoji_grid_move_sectioned(cur, count, fav, -1, 0) }
-    } else if key == KEY_RIGHT {
+    } else if hkey == KEY_RIGHT {
         if off_screen { vis_first } else { emoji_grid_move_sectioned(cur, count, fav, 1, 0) }
     } else if NavStep.for_key(key, mods) is .Some(step) {
         match step {
@@ -403,7 +404,8 @@ priv fn app_toggle_emoji_favorite(mut st: LauncherState, host: HostHandle, now_n
         let (row, _) = emoji_tile_row_col(st.selected, fav)
         st.scroll_y = lv.reveal(lv.clamp(st.scroll_y), row)
     }
-    app_set_toast(mut st, if now_pin { "Pinned $glyph $name" } else { "Unpinned $glyph $name" }, now_ns)
+    let shown = emoji_entry_glyph(st.catalog.emojis[cur_idx], st.overrides.emoji_skin_tone)
+    app_set_toast(mut st, if now_pin { "Pinned $shown $name" } else { "Unpinned $shown $name" }, now_ns)
     st.dirty = true
 }
 

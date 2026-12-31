@@ -46,8 +46,14 @@ priv fn view_glass_themed(th: Palette, tone: GlassTone) -> ui.Color {
         GlassTone.Hairline => rim.with_alpha(0.015 * k),
         GlassTone.Hover => rim.with_alpha(0.0055 * k),
         GlassTone.Tile => rim.with_alpha(0.005 * k),
-        GlassTone.Card => rim.with_alpha(0.012 * k),
-        GlassTone.CardActive => rim.with_alpha(0.024 * k),
+        GlassTone.Card => match th.custom.get(ThemeSlot.SurfaceElevated) {
+            .Some(ev) => ev.to_ui_alpha(if ev.has_alpha { ev.alpha() } else { 0.55 })
+            .None => rim.with_alpha(0.012 * k)
+        },
+        GlassTone.CardActive => match th.custom.get(ThemeSlot.SurfaceElevated) {
+            .Some(ev) => ev.to_ui_alpha(if ev.has_alpha { ev.alpha() } else { 0.85 })
+            .None => rim.with_alpha(0.024 * k)
+        },
         GlassTone.Control => rim.with_alpha(0.018 * k),
         GlassTone.ControlRim => rim.with_alpha(0.032 * k),
         GlassTone.ChipActive => rim.with_alpha(0.036 * k),
@@ -62,9 +68,13 @@ priv fn view_glass_themed(th: Palette, tone: GlassTone) -> ui.Color {
         GlassTone.AccentSubtle => th.control(Control.Subtle, State.Rest),
         GlassTone.AccentFill => th.control(Control.Tint, State.Rest),
         GlassTone.TextSelection => {
-            let row = th.mode.accent_control_row(th.accent, Control.Tint, State.Rest)
-            let a = if th.mode == Theme.Dark && !(th.accent is AccentPreset.Monochrome) { row.a * 0.55 } else { row.a }
-            row.with_alpha(a)
+            if th.custom.get(ThemeSlot.Selection) is .Some(sel) {
+                sel.to_ui_alpha(if sel.has_alpha { sel.alpha() } else { 0.65 })
+            } else {
+                let row = th.control_row(Control.Tint, State.Rest)
+                let a = if th.mode == Theme.Dark && !(th.accent is AccentPreset.Monochrome) { row.a * 0.55 } else { row.a }
+                row.with_alpha(a)
+            }
         },
         GlassTone.AccentActive => th.control(Control.Solid, State.Rest),
         GlassTone.AccentRim => th.control(Control.TintRim, State.Rest),
@@ -182,6 +192,7 @@ priv fn view_layer_box(mut vs: LauncherViewState, rect: ui.Rect, clip: ui.Rect, 
 }
 
 /// Emit text colored strictly by a semantic (Ink, State) token from the active theme.
+@budget(max_heap_allocs: 0)
 priv fn view_ink_text(
     mut vs: LauncherViewState,
     rect: ui.Rect,
@@ -213,6 +224,7 @@ pub struct TextOptions {
 
 /// Emit `text` in `rect` with one call label per option over `view_ink_text`: a line names only the
 /// options it changes (`view_text(mut vs, r, clip, label, size: TYPE_CHIP, ink: Ink.Faint)`).
+@budget(max_heap_allocs: 0)
 priv fn view_text(mut vs: LauncherViewState, rect: ui.Rect, clip: ui.Rect, text: str, options: TextOptions) {
     view_ink_text(mut vs, rect, clip, text, options.size, options.weight, options.align, options.ink, options.state)
 }
@@ -220,6 +232,7 @@ priv fn view_text(mut vs: LauncherViewState, rect: ui.Rect, clip: ui.Rect, text:
 /// Emit text with matched UTF-8 bytes highlighted via `hl_mask` using theme semantic tokens.
 /// A 48-byte `ui.TextRun` carries one ink, so each matched and unmatched span is its own run,
 /// positioned at its measured prefix width (`view_text_w`) with the base or highlight ink.
+@budget(max_heap_allocs: 0)
 priv fn view_ink_text_hl(
     mut vs: LauncherViewState,
     rect: ui.Rect,
@@ -275,6 +288,7 @@ priv fn view_fade_a8(a: u8, fade: f32) -> u8 {
 }
 
 /// Emit an icon colored natively (app icons, emoji, images) or by a semantic (Ink, State) token.
+@budget(max_heap_allocs: 0)
 priv fn view_emit_icon(
     mut vs: LauncherViewState,
     rect: ui.Rect,
@@ -299,12 +313,18 @@ priv fn view_emit_icon(
     }
 }
 
+@budget(max_heap_allocs: 0)
 pub fn view_emit_glass_card(mut vs: LauncherViewState, glass: GlassConfig, backed: bool, radius: f32, full_clip: ui.Rect) {
-    let rect = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: full_clip.h }
+    let rect = ui.Rect { x: 0.0, y: 0.0, w: full_clip.w, h: full_clip.h }
     if backed {
         let s = vs.th.surface(Surface.Raised, State.Rest)
-        let y: f32 = 0.2289746 * s.r + 0.6917385 * s.g + 0.0792869 * s.b
-        view_layer_box(mut vs, rect, full_clip, LAYER_BASE | PANEL_CORNER, radius, 0.0, ui.Color { r: y, g: y, b: y, a: s.a }, ui.Color.clear())
+        let back = if vs.th.custom.get(ThemeSlot.Surface) is .Some {
+            s
+        } else {
+            let y: f32 = 0.2289746 * s.r + 0.6917385 * s.g + 0.0792869 * s.b
+            ui.Color { r: y, g: y, b: y, a: s.a }
+        }
+        view_layer_box(mut vs, rect, full_clip, LAYER_BASE | PANEL_CORNER, radius, 0.0, back, ui.Color.clear())
     }
     let fill_a: f32 = if backed { std.num.min(glass.fill_alpha + 0.12, 0.96) } else { glass.fill_alpha }
     let fill = color_from_srgb_u8(glass.fill_r, glass.fill_g, glass.fill_b, fill_a)
@@ -350,4 +370,94 @@ priv fn view_fit_text(s: str, max_w: f32, size: f32, weight: u64) -> str needs {
     }
     let head = std.text.trim_end(s[0..lo])
     "$head$ell"
+}
+
+/// Share of the post-ellipsis width reserved for the trailing end of a middle-truncated string.
+priv const MIDDLE_FIT_TAIL_SHARE: f32 = 0.45
+
+/// Largest UTF-8 char boundary in `0..=max_end` whose prefix `s[0..end]` fits within `budget`.
+@budget(max_heap_allocs: 0)
+priv fn view_fit_prefix_end(s: str, max_end: u64, budget: f32, size: f32, weight: u64) -> u64 needs { TextMeasure } {
+    let lo: u64 = 0
+    let hi: u64 = max_end
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2
+        let cut = utf8_floor(s, mid)
+        let probe = if cut == lo { ti_next_char(s, lo) } else { cut }
+        if probe > hi { break () }
+        if view_text_w(s[0..probe], size, weight) <= budget { lo = probe } else { hi = probe - 1 }
+    }
+    lo
+}
+
+/// Smallest UTF-8 char boundary in `min_start..=s.len()` whose suffix `s[start..]` fits within `budget`.
+@budget(max_heap_allocs: 0)
+priv fn view_fit_suffix_start(s: str, min_start: u64, budget: f32, size: f32, weight: u64) -> u64 needs { TextMeasure } {
+    let n = s.len()
+    let lo: u64 = min_start
+    let hi: u64 = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cut = utf8_floor(s, mid)
+        let probe = if cut < lo { ti_next_char(s, cut) } else { cut }
+        if probe >= hi { break () }
+        if view_text_w(s[probe..n], size, weight) <= budget { hi = probe } else { lo = probe + 1 }
+    }
+    hi
+}
+
+/// Fallback for `view_fit_text_middle_span` when `max_w` cannot hold both a head and a tail char.
+priv fn view_fit_middle_fallback(s: str, max_w: f32, size: f32, weight: u64, ell_len: u64) -> (str, u64, u64) needs { TextMeasure } {
+    let fb = view_fit_text(s, max_w, size, weight)
+    let head_len = if fb.len() >= ell_len { fb.len() - ell_len } else { 0 }
+    (fb, head_len, 64)
+}
+
+/// Middle-truncate `s` to `max_w` and return `(text, head_len, tail_start)` in original byte offsets
+/// (`tail_start == 64` when no suffix is kept, so callers never remap stale highlight bits).
+priv fn view_fit_text_middle_span(s: str, max_w: f32, size: f32, weight: u64) -> (str, u64, u64) needs { TextMeasure } {
+    let n = s.len()
+    if n == 0 || max_w <= 6.0 { return ("", 0, 64) }
+    if view_text_w(s, size, weight) <= max_w { return (s.clone(), n, 64) }
+    let ell = "…"
+    let ell_len = ell.len()
+    let budget = max_w - view_text_w(ell, size, weight)
+    if budget <= 0.0 { return view_fit_middle_fallback(s, max_w, size, weight, ell_len) }
+    let tail_start = view_fit_suffix_start(s, 0, budget * MIDDLE_FIT_TAIL_SHARE, size, weight)
+    while tail_start < n && std.text.is_ascii_space(s.byte(tail_start)) { tail_start = tail_start + 1 }
+    if tail_start >= n { return view_fit_middle_fallback(s, max_w, size, weight, ell_len) }
+    let tail_w = view_text_w(s[tail_start..n], size, weight)
+    let head_budget = std.num.max(budget - tail_w, 0.0)
+    let head_end = view_fit_prefix_end(s, tail_start, head_budget, size, weight)
+    while head_end > 0 && std.text.is_ascii_space(s.byte(head_end - 1)) { head_end = head_end - 1 }
+    if head_end == 0 { return view_fit_middle_fallback(s, max_w, size, weight, ell_len) }
+    let out = "${s[0..head_end]}$ell${s[tail_start..n]}"
+    // Guard against minor kerning or rounding overshoot when the three pieces are shaped together.
+    while view_text_w(out, size, weight) > max_w {
+        head_end = ti_prev_char(s, head_end)
+        while head_end > 0 && std.text.is_ascii_space(s.byte(head_end - 1)) { head_end = head_end - 1 }
+        if head_end == 0 { return view_fit_middle_fallback(s, max_w, size, weight, ell_len) }
+        out = "${s[0..head_end]}$ell${s[tail_start..n]}"
+    }
+    (out, head_end, tail_start)
+}
+
+/// Truncate single-line text in the middle with an ellipsis so `view_text_w <= max_w`, keeping
+/// roughly 55% of the remaining width for the prefix and 45% for the suffix so trailing
+/// distinguishing text and file extensions stay visible. Falls back to `view_fit_text` when
+/// `max_w` is too narrow to hold both a prefix and a suffix character.
+priv fn view_fit_text_middle(s: str, max_w: f32, size: f32, weight: u64) -> str needs { TextMeasure } {
+    let (out, _, _) = view_fit_text_middle_span(s, max_w, size, weight)
+    out
+}
+
+/// Remap a 64-byte match-highlight mask onto `s[0..head_len] + "…" + s[tail_start..]`.
+@budget(max_heap_allocs: 0)
+priv fn view_remap_middle_hl(mask: u64, head_len: u64, tail_start: u64, ell_len: u64) -> u64 {
+    if mask == 0 { return 0 }
+    let one: u64 = 1
+    let head_mask: u64 = if head_len >= 64 { mask } else { mask & ((one << head_len) - 1) }
+    let dst = head_len + ell_len
+    let tail_mask: u64 = if tail_start < 64 && dst < 64 { (mask >> tail_start) << dst } else { 0 }
+    head_mask | tail_mask
 }

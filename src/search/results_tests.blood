@@ -26,7 +26,7 @@ test "calc, convert, color, datetime, quicklinks, and inline :emoji answers pin 
 
     let rc = build_root_rows(cat, idx, cmds, emojis, qls, [], [], procs, usage, ov, "24 * 60", SearchScope.Root, ctx)
     assert rc[0].kind is DisplayRowKind.Calc
-    assert rc[0].title == "1440" && rc[0].answer_from == "24 * 60"
+    assert rc[0].title == "1,440" && rc[0].copy_text == "1440" && rc[0].answer_from == "24 * 60"
     assert row_primary_label(rc[0]) == "Copy"
 
     let rv = build_root_rows(cat, idx, cmds, emojis, qls, [], [], procs, usage, ov, "72 f to c", SearchScope.Root, ctx)
@@ -136,10 +136,15 @@ test "contextual Cmd+K actions match each unified row kind" {
 
     let r_file = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "launcher.blood", SearchScope.Root, ctx)
     let file_acts = build_actions_for_row(r_file[0], idx, usage, ov, "launcher.blood", 1000, Platform.MacOS)
-    assert file_acts.len() == 9
+    assert file_acts.len() == 10
     assert file_acts[1].kind is RowActionKind.OpenWith
     assert file_acts[2].kind is RowActionKind.QuickLook
     assert file_acts[4].kind is RowActionKind.CopyFile
+    assert file_acts[5].kind is RowActionKind.PasteFile && file_acts[5].title == "Paste File"
+    assert file_acts[6].kind is RowActionKind.CopyPath
+    assert file_acts[7].kind is RowActionKind.CopyName && file_acts[7].title == "Copy Name"
+    assert filter_actions(file_acts, "filename")[0].kind is RowActionKind.CopyName
+    assert !file_acts.any(|a: RowAction| -> bool { a.kind is RowActionKind.MoveToTrash })
 
     let r_calc = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "2 + 2", SearchScope.Root, ctx)
     assert build_actions_for_row(r_calc[0], idx, usage, ov, "2 + 2", 1000, Platform.MacOS)[0].kind is RowActionKind.CopyResult
@@ -258,7 +263,7 @@ test "wider file candidate pool preserves frequently launched files when catalog
     assert found_fav
 }
 
-test "quiet Define fallback row leads at row 0 under Results when unmatched and trails Safari when matched" {
+test "default fallback rows lead with Search Files then Define when unmatched and trail Safari when matched" {
     let cat = CatalogIndex.demo()
     let idx = res_fixture_index()
     let cmds = builtin_commands()
@@ -269,20 +274,23 @@ test "quiet Define fallback row leads at row 0 under Results when unmatched and 
     let ctx = RootQueryContext { now_s: 1795608000, tz_offset_s: 0, limit: 12, dict_entry: dict_demo_lookup("ephemeral") }
 
     let r_miss = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "ephemeral", SearchScope.Root, ctx)
-    assert r_miss.len() >= 3
-    assert r_miss[0].kind is DisplayRowKind.Dictionary
-    assert r_miss[0].title == "Define \"ephemeral\""
-    assert r_miss[0].answer_from == ""
-    assert row_primary_label(r_miss[0]) == "Define"
-    assert r_miss[1].title == "Search Google for \"ephemeral\""
-    assert r_miss[2].title == "Search GitHub for \"ephemeral\""
+    assert r_miss.len() >= 4
+    assert r_miss[0].kind is DisplayRowKind.Command && r_miss[0].title == "Search Files for \"ephemeral\""
+    assert r_miss[0].files_query == "ephemeral" && row_primary_label(r_miss[0]) == "Search"
+    assert r_miss[1].kind is DisplayRowKind.Dictionary
+    assert r_miss[1].title == "Define \"ephemeral\""
+    assert r_miss[1].answer_from == ""
+    assert row_primary_label(r_miss[1]) == "Define"
+    assert r_miss[2].title == "Search Google for \"ephemeral\""
+    assert r_miss[3].title == "Search GitHub for \"ephemeral\""
     let secs_miss = root_sections(r_miss, RootListShape.Search)
     assert secs_miss.len() == 1 && secs_miss[0].start_row == 0 && secs_miss[0].title == "Results"
 
     let r_saf = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, ov, "safari", SearchScope.Root, ctx)
-    assert r_saf.len() >= 4
+    assert r_saf.len() >= 5
     assert r_saf[0].kind is DisplayRowKind.App && r_saf[0].title == "Safari"
     let n = r_saf.len()
+    assert r_saf[n - 4].kind is DisplayRowKind.Command && r_saf[n - 4].title == "Search Files for \"safari\""
     assert r_saf[n - 3].kind is DisplayRowKind.Dictionary && r_saf[n - 3].title == "Define \"safari\""
     assert r_saf[n - 2].title == "Search Google for \"safari\""
     assert r_saf[n - 1].title == "Search GitHub for \"safari\""
@@ -325,10 +333,11 @@ test "Windows direct path row renders inline in Root with Open/Reveal/Copy actio
     assert row_primary_label(rows[0]) == "Open"
     assert !row_takes_hotkey(rows[0])
     let acts = build_actions_for_row(rows[0], SearchIndex.from_entries([]), UsageStore.new(), OverrideStore.new(), "c:\\windows", 1795608000, Platform.Windows)
-    assert acts.len() == 3
+    assert acts.len() == 4
     assert acts[0].kind is RowActionKind.RunCommand
     assert acts[1].kind is RowActionKind.RevealInFinder
     assert acts[2].kind is RowActionKind.CopyPath
+    assert acts[3].kind is RowActionKind.CopyName && acts[3].title == "Copy Name"
 }
 
 test "pinned OS and Switchblade settings stay in empty Root above suggestions" {

@@ -40,13 +40,14 @@ static size_t media_capture(char *const argv[], char *out, size_t cap, int timeo
     return got;
 }
 
-static bool media_run_cmd(char *const argv[]) {
-    if (!argv || !argv[0]) return false;
+// Returns the child's exit code (0 = ok, 124 = timed out after kill/reap), or -1 on invalid argv.
+static int media_run_cmd(char *const argv[]) {
+    if (!argv || !argv[0]) return -1;
     Gui2LinuxChildOpts opts = { .timeout_ms = MEDIA_TIMEOUT_MS, .merge_stderr = false, .drain_to_eof = false };
     char sink[16];
     int code = -1;
     (void)gui2_linux_run_child(argv, &opts, sink, sizeof(sink), &code);
-    return code == 0;
+    return code;
 }
 
 static void media_trim(char *s) {
@@ -59,11 +60,57 @@ static void media_trim(char *s) {
     if (start > 0) memmove(s, s + start, n - start + 1u);
 }
 
+#include "media_linux_rate.h"
+
+// Byte length of a valid non-NUL UTF-8 scalar starting at s (with rem bytes left), or 0.
+static size_t media_utf8_seq_len(const uint8_t *s, size_t rem) {
+    uint8_t b0 = s[0];
+    if (b0 == 0u) return 0u;
+    if (b0 < 0x80u) return 1u;
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (rem < 2u || (s[1] & 0xC0u) != 0x80u) return 0u;
+        return 2u;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (rem < 3u || (s[1] & 0xC0u) != 0x80u || (s[2] & 0xC0u) != 0x80u) return 0u;
+        if (b0 == 0xE0u && s[1] < 0xA0u) return 0u;
+        if (b0 == 0xEDu && s[1] >= 0xA0u) return 0u;
+        return 3u;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (rem < 4u || (s[1] & 0xC0u) != 0x80u ||
+            (s[2] & 0xC0u) != 0x80u || (s[3] & 0xC0u) != 0x80u) return 0u;
+        if (b0 == 0xF0u && s[1] < 0x90u) return 0u;
+        if (b0 == 0xF4u && s[1] >= 0x90u) return 0u;
+        return 4u;
+    }
+    return 0u;
+}
+
+// Drop invalid or truncated UTF-8 bytes in place and return the resulting length.
+static size_t media_clean_utf8(char *s, size_t len) {
+    size_t r = 0u, w = 0u;
+    while (r < len) {
+        size_t slen = media_utf8_seq_len((const uint8_t *)(s + r), len - r);
+        if (slen == 0u) {
+            r++;
+            continue;
+        }
+        if (w != r) memmove(s + w, s + r, slen);
+        r += slen;
+        w += slen;
+    }
+    s[w] = '\0';
+    return w;
+}
+
 static void media_sanitize(char *s) {
-    for (char *q = s; *q; q++) {
+    size_t len = 0u;
+    for (char *q = s; *q; q++, len++) {
         unsigned char c = (unsigned char)*q;
         if (c < 0x20u || c == 0x7fu) *q = ' ';
     }
+    (void)media_clean_utf8(s, len);
 }
 
 static size_t media_split_sep(char *s, char **fields, size_t max) {
@@ -99,7 +146,7 @@ static int media_player_rank(const char *status, bool has_title) {
 
 static void media_emit(char *out, size_t cap, const char *status, const char *app, const char *bundle,
                        const char *title, const char *artist, const char *album,
-                       int64_t pos_ms, int64_t dur_ms, const char *art_path) {
+                       int64_t pos_ms, int64_t dur_ms, const char *art_path, int64_t rate_x1000) {
     char a[MEDIA_FIELD_MAX], b[MEDIA_FIELD_MAX], t[MEDIA_FIELD_MAX], ar[MEDIA_FIELD_MAX], al[MEDIA_FIELD_MAX];
     snprintf(a, sizeof(a), "%s", app ? app : "");
     snprintf(b, sizeof(b), "%s", bundle ? bundle : "");
@@ -113,9 +160,11 @@ static void media_emit(char *out, size_t cap, const char *status, const char *ap
     media_sanitize(al);
     if (pos_ms < 0) pos_ms = 0;
     if (dur_ms < 0) dur_ms = 0;
+    if (rate_x1000 <= 0) rate_x1000 = MEDIA_RATE_DEFAULT;
+    if (rate_x1000 > MEDIA_RATE_MAX) rate_x1000 = MEDIA_RATE_MAX;
     const char *art = (art_path && art_path[0] && !media_art_has_ctrl(art_path)) ? art_path : "";
-    snprintf(out, cap, "NOW\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%s\n",
-        status, a, b, t, ar, al, (long long)pos_ms, (long long)dur_ms, art);
+    snprintf(out, cap, "NOW\t%s\t%s\t%s\t%s\t%s\t%s\t%lld\t%lld\t%s\t%lld\n",
+        status, a, b, t, ar, al, (long long)pos_ms, (long long)dur_ms, art, (long long)rate_x1000);
 }
 
 // ============================================================================
@@ -127,7 +176,7 @@ static bool media_playerctl_row(const char *art_dir, char *out, size_t cap,
     if (!gui2_linux_has_cmd("playerctl")) return false;
     char fmt[256];
     snprintf(fmt, sizeof(fmt),
-        "{{status}}%c{{playerName}}%c{{playerBusName}}%c{{xesam:title}}%c{{xesam:artist}}%c{{xesam:album}}%c{{position}}%c{{mpris:length}}%c{{mpris:artUrl}}",
+        "{{status}}%c{{playerName}}%c{{playerInstance}}%c{{xesam:title}}%c{{xesam:artist}}%c{{xesam:album}}%c{{position}}%c{{mpris:length}}%c{{mpris:artUrl}}",
         MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP, MEDIA_SEP);
     char *argv[] = {
         (char *)"playerctl", (char *)"--all-players", (char *)"metadata",
@@ -168,8 +217,7 @@ static bool media_playerctl_row(const char *art_dir, char *out, size_t cap,
         char status[16];
         media_status(f[0], status, sizeof(status));
         char bus[MEDIA_NAME_MAX];
-        if (f[2][0] != 0) snprintf(bus, sizeof(bus), "%s", f[2]);
-        else snprintf(bus, sizeof(bus), "%s%s", MEDIA_BUS_PREFIX, f[1]);
+        media_playerctl_bus(f[1], f[2], bus, sizeof(bus));
 
         int rank = media_player_rank(status, f[3][0] != 0);
         if (best_rank < 0 || rank > best_rank || (rank == best_rank && strcmp(bus, best_bus) < 0)) {
@@ -189,10 +237,12 @@ static bool media_playerctl_row(const char *art_dir, char *out, size_t cap,
     free(buf);
     if (best_rank < 0 || best_app[0] == 0 || best_title[0] == 0) return false;
 
+    int64_t rate_x1000 = (strcmp(best_status, "playing") == 0)
+        ? media_read_rate_x1000(best_bus) : MEDIA_RATE_DEFAULT;
     char art_path[MEDIA_ART_PATH_MAX] = { 0 };
     media_art_resolve(best_art_url, art_dir, art_path, sizeof(art_path));
     media_emit(out, cap, best_status, best_app, best_bus, best_title, best_artist, best_album,
-               best_pos_us / 1000, best_dur_us / 1000, art_path);
+               best_pos_us / 1000, best_dur_us / 1000, art_path, rate_x1000);
     if (bus_out && bus_cap > 0u && strcmp(best_status, "stopped") != 0) {
         snprintf(bus_out, bus_cap, "%s", best_bus);
     }
@@ -203,7 +253,7 @@ static bool media_playerctl_pick(const char *preferred_bus, char *inst_out, size
     if (!inst_out || cap == 0u) return false;
     inst_out[0] = '\0';
     char fmt[128];
-    snprintf(fmt, sizeof(fmt), "{{status}}%c{{playerName}}%c{{playerBusName}}%c{{xesam:title}}",
+    snprintf(fmt, sizeof(fmt), "{{status}}%c{{playerName}}%c{{playerInstance}}%c{{xesam:title}}",
              MEDIA_SEP, MEDIA_SEP, MEDIA_SEP);
     char *argv[] = {
         (char *)"playerctl", (char *)"--all-players", (char *)"metadata",
@@ -232,8 +282,7 @@ static bool media_playerctl_pick(const char *preferred_bus, char *inst_out, size
         char status[16];
         media_status(f[0], status, sizeof(status));
         char bus[MEDIA_NAME_MAX];
-        if (f[2][0] != 0) snprintf(bus, sizeof(bus), "%s", f[2]);
-        else snprintf(bus, sizeof(bus), "%s%s", MEDIA_BUS_PREFIX, f[1]);
+        media_playerctl_bus(f[1], f[2], bus, sizeof(bus));
         const char *inst = (strncmp(bus, MEDIA_BUS_PREFIX, plen) == 0 && bus[plen])
             ? (bus + plen) : f[1];
         int rank = media_player_rank(status, f[3][0] != 0);
@@ -261,20 +310,6 @@ static const char *media_skip_spaces(const char *p) {
     return p;
 }
 
-static bool media_bus_prop(const char *name, const char *prop, char *out, size_t cap) {
-    if (cap == 0) return false;
-    out[0] = 0;
-    char *argv[] = {
-        (char *)"busctl", (char *)"--user", (char *)"get-property",
-        (char *)name, (char *)"/org/mpris/MediaPlayer2",
-        (char *)"org.mpris.MediaPlayer2.Player", (char *)prop, NULL,
-    };
-    size_t n = media_capture(argv, out, cap, MEDIA_TIMEOUT_MS);
-    if (n == 0) return false;
-    media_trim(out);
-    return out[0] != 0;
-}
-
 // The pointer just past "key" in a busctl value dump, or NULL.
 static const char *media_bus_after_key(const char *meta, const char *key) {
     char pat[64];
@@ -283,29 +318,101 @@ static const char *media_bus_after_key(const char *meta, const char *key) {
     return p ? p + strlen(pat) : NULL;
 }
 
+static int media_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+// Decode one byte inside a busctl (systemd cescape) quoted string and advance *pp.
+// Returns false only at end-of-input, including a dangling trailing backslash.
+static bool media_bus_next_byte(const char **pp, uint8_t *out) {
+    const char *p = *pp;
+    if (*p == '\0') return false;
+    if (*p != '\\') {
+        *out = (uint8_t)*p;
+        *pp = p + 1;
+        return true;
+    }
+    char c = p[1];
+    if (c == '\0') {
+        *pp = p + 1;
+        return false;
+    }
+    if (c >= '0' && c <= '3' && p[2] >= '0' && p[2] <= '7' && p[3] >= '0' && p[3] <= '7') {
+        *out = (uint8_t)(((c - '0') << 6) | ((p[2] - '0') << 3) | (p[3] - '0'));
+        *pp = p + 4;
+        return true;
+    }
+    if (c == 'x') {
+        int hi = media_hex_val(p[2]);
+        int lo = hi >= 0 ? media_hex_val(p[3]) : -1;
+        if (lo >= 0) {
+            *out = (uint8_t)((hi << 4) | lo);
+            *pp = p + 4;
+            return true;
+        }
+    }
+    switch (c) {
+        case '"':  *out = '"';  break;
+        case '\\': *out = '\\'; break;
+        case '\'': *out = '\''; break;
+        case 'a':  *out = '\a'; break;
+        case 'b':  *out = '\b'; break;
+        case 'f':  *out = '\f'; break;
+        case 'n':  *out = '\n'; break;
+        case 'r':  *out = '\r'; break;
+        case 't':  *out = '\t'; break;
+        case 'v':  *out = '\v'; break;
+        default:
+            // Keep unrecognized, short, or out-of-range escapes literal (e.g. \400, \77, \34).
+            *out = '\\';
+            *pp = p + 1;
+            return true;
+    }
+    *pp = p + 2;
+    return true;
+}
+
 // The first quoted string of the value at p: type "s"/"o", or an array "as 1 \"x\"".
-static bool media_bus_string(const char *p, char *out, size_t cap) {
-    if (!p || cap == 0) return false;
-    out[0] = 0;
+// Decodes busctl/cescape sequences, drops NUL and invalid/truncated UTF-8 bytes, and
+// stores the pointer just past the closing quote in *end_out when non-NULL.
+static bool media_bus_string_scan(const char *p, char *out, size_t cap, const char **end_out) {
+    if (end_out) *end_out = p;
+    if (!p || !out || cap == 0u) return false;
+    out[0] = '\0';
     p = media_skip_spaces(p);
+    bool is_array = (*p == 'a');
     while (*p >= 'a' && *p <= 'z') p++;
     p = media_skip_spaces(p);
-    long count = 0;
+    bool has_count = false, nonzero = false;
     while (*p >= '0' && *p <= '9') {
-        count = count * 10 + (*p - '0');
+        has_count = true;
+        if (*p != '0') nonzero = true;
         p++;
+    }
+    if ((is_array || has_count) && !nonzero) {
+        if (end_out) *end_out = p;
+        return false;
     }
     p = media_skip_spaces(p);
     if (*p != '"') return false;
-    if (count < 0) return false;
     p++;
-    size_t i = 0;
-    while (*p && *p != '"' && i + 1u < cap) {
-        if (*p == '\\' && p[1]) p++;
-        out[i++] = *p++;
+    size_t i = 0u;
+    while (*p && *p != '"') {
+        uint8_t b = 0u;
+        if (!media_bus_next_byte(&p, &b)) break;
+        if (b != 0u && i + 1u < cap) out[i++] = (char)b;
     }
-    out[i] = 0;
-    return i > 0;
+    if (*p == '"') p++;
+    if (end_out) *end_out = p;
+    i = media_clean_utf8(out, i);
+    return i > 0u;
+}
+
+static bool media_bus_string(const char *p, char *out, size_t cap) {
+    return media_bus_string_scan(p, out, cap, NULL);
 }
 
 static bool media_bus_i64(const char *p, int64_t *out) {
@@ -471,10 +578,12 @@ static bool media_bus_row(const char *art_dir, char *out, size_t cap,
     size_t plen = strlen(MEDIA_BUS_PREFIX);
     const char *app = strncmp(name, MEDIA_BUS_PREFIX, plen) == 0 ? name + plen : name;
     media_trim(art_url);
+    int64_t rate_x1000 = (strcmp(status, "playing") == 0)
+        ? media_read_rate_x1000(name) : MEDIA_RATE_DEFAULT;
     char art_path[MEDIA_ART_PATH_MAX] = { 0 };
     media_art_resolve(art_url, art_dir, art_path, sizeof(art_path));
     media_emit(out, cap, status, app, name, title, artist, album,
-               pos_us / 1000, dur_us / 1000, art_path);
+               pos_us / 1000, dur_us / 1000, art_path, rate_x1000);
     if (bus_out && bus_cap > 0u && strcmp(status, "stopped") != 0) {
         snprintf(bus_out, bus_cap, "%s", name);
     }
@@ -512,15 +621,19 @@ static bool media_dispatch_command(uint64_t cmd, const char *preferred_bus) {
     if (!verb || !method) return false;
     if (gui2_linux_has_cmd("playerctl")) {
         char inst[MEDIA_NAME_MAX];
+        int rc;
         if (media_playerctl_pick(preferred_bus, inst, sizeof(inst))) {
             char flag[MEDIA_NAME_MAX + 16u];
             snprintf(flag, sizeof(flag), "--player=%s", inst);
             char *argv[] = { (char *)"playerctl", flag, (char *)verb, NULL };
-            if (media_run_cmd(argv)) return true;
+            rc = media_run_cmd(argv);
         } else {
             char *argv[] = { (char *)"playerctl", (char *)verb, NULL };
-            if (media_run_cmd(argv)) return true;
+            rc = media_run_cmd(argv);
         }
+        // On timeout (124), playerctl may already have sent the MPRIS call before being killed
+        // waiting for the player's reply; do not resend it through busctl.
+        if (rc == 0 || rc == 124) return rc == 0;
     }
     char name[MEDIA_NAME_MAX];
     if (!media_bus_player(preferred_bus, name, sizeof(name))) return false;
@@ -529,7 +642,7 @@ static bool media_dispatch_command(uint64_t cmd, const char *preferred_bus) {
         name, (char *)"/org/mpris/MediaPlayer2",
         (char *)"org.mpris.MediaPlayer2.Player", (char *)method, NULL,
     };
-    return media_run_cmd(argv);
+    return media_run_cmd(argv) == 0;
 }
 
 // ============================================================================

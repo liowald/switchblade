@@ -173,7 +173,7 @@ static uint64_t lin_ax_begin_locked(uint64_t host, int task) {
     return lin_ax_queue_locked(task) ? lin_ax_serial : 0;
 }
 
-uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
+uint64_t switchblade_mac_ai_edit_capture(uint64_t host) {
     if (!host || gui2_linux_shell_is_headless(host)) return 0;
     pthread_mutex_lock(&lin_ax_lock);
     uint64_t seq = lin_ax_begin_locked(host, LIN_AX_CAPTURE);
@@ -234,7 +234,7 @@ uint64_t switchblade_mac_ai_cancel_selection(uint64_t host, uint64_t seq) {
     return ok;
 }
 
-uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t cap) {
+uint64_t switchblade_mac_ai_edit_context(uint64_t host, uint8_t *buf, uint64_t cap) {
     if (!host || !buf || !cap) return 0;
     pthread_mutex_lock(&lin_ax_lock);
     int n = 0;

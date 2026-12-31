@@ -7,7 +7,7 @@ test "Price is opt-in and the symbol survives toggling, reordering and old widge
     assert !old.is_enabled(WidgetKind.Price)
     let cfg = WidgetConfig.from_slug_list("weather,price:eth")
     assert cfg.price_symbol == "ETH" && cfg.is_enabled(WidgetKind.Price)
-    assert WidgetConfig.move_slot(mut cfg, 1, true) == 0
+    WidgetConfig.swap_slots(mut cfg, 1, 0)
     assert !WidgetConfig.toggle(mut cfg, 0)
     let saved = WidgetConfig.decode_tsv(cfg.encode_tsv())
     assert saved.price_symbol == "ETH" && !saved.slots[0].enabled && saved.slots[0].kind is WidgetKind.Price
@@ -47,6 +47,17 @@ test "AAPL wire quote survives offline reload, expiry and a failed refresh" {
     assert price_decode_cache("PRICE1\tAAPL\tUSD\t-1\t1000", "AAPL").cents == 0
     st.live.widgets_cfg.price_symbol = "NVDA"
     assert price_widget(st.live, 1062).detail == "Unavailable"
+
+    // Sub-dollar stock quotes keep their fixed-point scale across display and cache reload.
+    let shib_json = "{\"chart\":{\"result\":[{\"meta\":{\"symbol\":\"SHIB-USD\",\"currency\":\"USD\",\"regularMarketPrice\":0.0000031,\"chartPreviousClose\":0.0000030513}}]}}"
+    let shib_q = stock_parse_tsv(stock_parse_chart_json(shib_json, "SHIB-USD", 0) ?? "", 1100) ?? StockQuote {}
+    st.live.widgets_cfg.price_symbol = "SHIB-USD"
+    assert price_apply_stock(mut st.live.price, "SHIB-USD", shib_q)
+    let shib_cache = price_encode_cache(st.live.price)
+    st.live.price = price_decode_cache(shib_cache, "SHIB-USD")
+    assert price_widget(st.live, 1110).detail == "$0.0000031 USD"
+    assert price_decode_cache("PRICE1\tSHIB-USD\tUSD\t31000\t1100\t1", "SHIB-USD").cents == 0
+    assert price_decode_cache("PRICE1\tSHIB-USD\tUSD\t31000\t1100\t13", "SHIB-USD").cents == 0
 }
 
 test "Late widget quotes do not displace an in-flight chart, and only visible slots are eligible" {
@@ -60,7 +71,7 @@ test "Late widget quotes do not displace an in-flight chart, and only visible sl
             st.clipboard = ClipboardHistory.demo(1000)
             app_sync_live_widgets(mut st, 1000)
             assert st.live.root_widgets.len() == 3 && !price_visible(st)
-            let _ = st.live.widgets_cfg.move_slot(3, true)
+            WidgetConfig.swap_slots(mut st.live.widgets_cfg, 3, 2)
             app_sync_live_widgets(mut st, 1000)
             assert price_visible(st)
             st.visible = false

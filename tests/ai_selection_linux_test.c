@@ -14,6 +14,8 @@
 #include <sys/prctl.h>
 #include <systemd/sd-bus.h>
 
+uint64_t switchblade_mac_ai_edit_capture(uint64_t);
+uint64_t switchblade_mac_ai_edit_context(uint64_t, uint8_t *, uint64_t);
 uint64_t switchblade_mac_ai_cancel_selection(uint64_t, uint64_t);
 uint64_t switchblade_mac_ai_selection_handoff(uint64_t, uint64_t);
 uint64_t switchblade_mac_ai_replace_selection(uint64_t, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t);
@@ -334,9 +336,9 @@ static void check_context(uint64_t seq, int scenario, int status) {
     assert(seq != 0);
     await_wake();
     uint8_t buf[20480];
-    assert(!switchblade_mac_ax_read_context(HOST + 1, buf, sizeof(buf)));
-    assert(!switchblade_mac_ax_read_context(HOST, buf, 1));
-    uint64_t len = switchblade_mac_ax_read_context(HOST, buf, sizeof(buf));
+    assert(!switchblade_mac_ai_edit_context(HOST + 1, buf, sizeof(buf)));
+    assert(!switchblade_mac_ai_edit_context(HOST, buf, 1));
+    uint64_t len = switchblade_mac_ai_edit_context(HOST, buf, sizeof(buf));
     assert(len > 0 && len == strlen((char *)buf));
     if (atoi((char *)buf) != status)
         fprintf(stderr, "Scenario %d, expected %d, got %s\n", scenario, status, buf);
@@ -345,7 +347,7 @@ static void check_context(uint64_t seq, int scenario, int status) {
     const char *expected = status != 2 ? "" : text_view(scenario) ? VIEW_SRC : SRC;
     snprintf(suffix, sizeof(suffix), "\t%zu\t%llu\n%s", strlen(expected), (unsigned long long)seq, expected);
     assert(strstr((char *)buf, suffix));
-    assert(!switchblade_mac_ax_read_context(HOST, buf, sizeof(buf)));
+    assert(!switchblade_mac_ai_edit_context(HOST, buf, sizeof(buf)));
 }
 
 static void prepare(int scenario) {
@@ -362,7 +364,7 @@ static void prepare(int scenario) {
 
 static uint64_t capture(int scenario, int status) {
     prepare(scenario);
-    uint64_t seq = switchblade_mac_ai_capture_selection(HOST);
+    uint64_t seq = switchblade_mac_ai_edit_capture(HOST);
     check_context(seq, scenario, status);
     return seq;
 }
@@ -390,7 +392,7 @@ static void check_replace(int scenario, int status, int writes) {
         for (int i = 0; !fixture->in_flight && i < 300; i++) usleep(1000);
         assert(fixture->in_flight && switchblade_mac_ai_replace_status(HOST, seq) == 1);
         assert(!switchblade_mac_ai_cancel_selection(HOST, seq));
-        assert(!switchblade_mac_ai_capture_selection(HOST));
+        assert(!switchblade_mac_ai_edit_capture(HOST));
     }
     await_wake();
     assert(switchblade_mac_ai_replace_status(HOST, seq) == (uint64_t)status);
@@ -412,7 +414,7 @@ static uint64_t anchor_ready(int scenario) {
     else usleep(10000); // Exercise an already completed probe too.
     assert(switchblade_mac_ai_selection_handoff(HOST, UINT64_MAX) == token);
     uint8_t buf[20480];
-    assert(!switchblade_mac_ax_read_context(HOST, buf, sizeof(buf)));
+    assert(!switchblade_mac_ai_edit_context(HOST, buf, sizeof(buf)));
     assert(!replace(token, SRC, DST));
     assert(fixture->reads == before);
     pthread_mutex_lock(&mut);
@@ -433,7 +435,7 @@ static void check_handoff_scans(int initial, int focus, int status, bool gap, in
     assert(!switchblade_mac_ai_selection_handoff(HOST, token));
     assert(!switchblade_mac_ai_cancel_selection(HOST, token));
     uint8_t buf[20480];
-    assert(switchblade_mac_ax_read_context(HOST, buf, sizeof(buf)));
+    assert(switchblade_mac_ai_edit_context(HOST, buf, sizeof(buf)));
     char pending[80];
     snprintf(pending, sizeof(pending), "1\t0\t\t\t\t\t0\t%llu\n", (unsigned long long)seq);
     assert(!strcmp((char *)buf, pending));
@@ -474,7 +476,7 @@ static void interrupt_focus_gap(bool cancel) {
         assert(switchblade_mac_ai_cancel_selection(HOST, seq));
         fixture->hold_blur = false;
         fixture->scenario = PASSWORD;
-        check_context(switchblade_mac_ai_capture_selection(HOST), PASSWORD, 4);
+        check_context(switchblade_mac_ai_edit_capture(HOST), PASSWORD, 4);
         assert(fixture->scans == 3);
     } else {
         headless = true;
@@ -583,7 +585,7 @@ static void check_cancel(bool replacement, bool supersede) {
         assert(replace(seq, SRC, DST) == 1);
     } else {
         fixture->scenario = DELAY;
-        seq = switchblade_mac_ai_capture_selection(HOST);
+        seq = switchblade_mac_ai_edit_capture(HOST);
     }
     for (int i = 0; !fixture->delayed && i < 300; i++) usleep(1000);
     assert(fixture->delayed);
@@ -603,8 +605,8 @@ int main(void) {
     pid_t first = private_bus(session, "session"), second = private_bus(accessibility, "atspi");
     pid_t provider = start_provider();
     assert(setenv("DBUS_SESSION_BUS_ADDRESS", session, 1) == 0);
-    assert(!switchblade_mac_ai_capture_selection(0));
-    assert(!switchblade_mac_ai_capture_selection(HOST + 1));
+    assert(!switchblade_mac_ai_edit_capture(0));
+    assert(!switchblade_mac_ai_edit_capture(HOST + 1));
     capture(PASSWORD, 4);
     capture(SECRET, 4);
     capture(MANAGER, 4);

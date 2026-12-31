@@ -242,6 +242,15 @@ priv fn ext_format_permissions(m: ExtManifest) -> str {
             buf.push_byte('\n')
         }
         if g.sensitive { any_cap = true; buf.push_str("  - sensitive: omit from history and frecency\n") }
+        if m.hooks.any() {
+            any_cap = true
+            let hook_names: Vec<str> = []
+            if m.hooks.on_show { hook_names.push("on_show") }
+            if m.hooks.on_hide { hook_names.push("on_hide") }
+            buf.push_str("  - hooks: ")
+            ext_push_joined(mut buf, hook_names)
+            buf.push_str(" (runs automatically on panel show/hide)\n")
+        }
         if !any_cap {
             buf.push_str("  - none (fully isolated)\n")
         }
@@ -285,10 +294,51 @@ priv fn ext_cli_write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn ext_cli_ensure_real_dir(path: str) -> bool needs { std.sys.Fs } {
-    if (try std.sys.Fs.stat(path)).ok() is .Some(meta) {
+    if path.len() == 0 { return false }
+    let existing: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.NotFound { .None } else { return false }
+    }
+    if existing is .Some(meta) {
         return meta.kind is std.sys.FileKind.Dir
     }
-    (try std.sys.Fs.make_dir_all(path)).is_ok()
+    if !(try std.sys.Fs.make_dir_all(path)).is_ok() { return false }
+    match (try std.sys.Fs.lstat(path)).ok() {
+        .Some(meta) => meta.kind is std.sys.FileKind.Dir
+        .None => false
+    }
+}
+
+/// Move a fully staged sibling directory `stage` into `dest`, backing up and rolling back an
+/// existing `dest` directory if the swap fails.
+priv fn ext_cli_swap_staged_dir(ext_root: str, stage: str, dest: str, existed: bool) -> Result<(), str> needs { std.os.Libc, std.sys.Fs } {
+    if !existed {
+        if !(try std.sys.Fs.rename(stage, dest)).is_ok() {
+            let _ = std.sys.Fs.remove_tree(stage) ?? ()
+            return .Err("failed to move staged extension into '$dest'")
+        }
+        return .Ok(())
+    }
+    let backup_holder = std.os.temp_dir(ext_root, "install-bak") ?? ""
+    if backup_holder.len() == 0 {
+        let _ = std.sys.Fs.remove_tree(stage) ?? ()
+        return .Err("could not create backup directory in '$ext_root'")
+    }
+    let backup = "$backup_holder/prev"
+    if !(try std.sys.Fs.rename(dest, backup)).is_ok() {
+        let _ = std.sys.Fs.remove_tree(stage) ?? ()
+        let _ = std.sys.Fs.remove_tree(backup_holder) ?? ()
+        return .Err("failed to back up existing '$dest'")
+    }
+    if !(try std.sys.Fs.rename(stage, dest)).is_ok() {
+        let _ = std.sys.Fs.remove_tree(stage) ?? ()
+        if (try std.sys.Fs.rename(backup, dest)).is_ok() {
+            let _ = std.sys.Fs.remove_tree(backup_holder) ?? ()
+            return .Err("failed to replace '$dest'; restored previous version")
+        }
+        return .Err("failed to replace '$dest' and rollback failed; previous version kept at '$backup'")
+    }
+    let _ = std.sys.Fs.remove_tree(backup_holder) ?? ()
+    .Ok(())
 }
 
 priv fn ext_cli_download(url: str, dst: str) -> bool needs { Shell } {
@@ -326,13 +376,17 @@ priv fn ext_cli_new(sub_args: Vec<str>) -> u8 needs { std.os.Libc, std.sys.Fs } 
         }
     }
     if !ext_slug_valid(slug) {
-        let _ = std.os.eprint("error: invalid plugin slug '$slug' (expected [a-z0-9][a-z0-9_-]*, 1..64 bytes)\n") ?? ()
+        if ext_is_win_reserved_name(slug) {
+            let _ = std.os.eprint("error: invalid plugin slug '$slug' (reserved Windows device name)\n") ?? ()
+        } else {
+            let _ = std.os.eprint("error: invalid plugin slug '$slug' (expected [a-z0-9][a-z0-9_-]*, 1..64 bytes)\n") ?? ()
+        }
         return 2
     }
     let parent_trimmed = trim_trailing_slash(parent_raw)
     let parent = if parent_trimmed.len() == 0 { "." } else { parent_trimmed }
     let target = "$parent/$slug"
-    if (try std.sys.Fs.stat(target)).ok() is .Some {
+    if (try std.sys.Fs.lstat(target)).ok() is .Some {
         let _ = std.os.eprint("error: target already exists: $target\n") ?? ()
         return 1
     }
@@ -360,7 +414,7 @@ priv fn ext_cli_finish_install(
 ) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     let slug = manifest.slug.clone()
     if !ext_slug_valid(slug) {
-        let _ = std.os.eprint("error: manifest slug '$slug' is invalid\n") ?? ()
+        let _ = std.os.eprint("error: ${ext_slug_invalid_msg("manifest slug", slug)}\n") ?? ()
         return 1
     }
     let has_wasm = manifest.schema == 2 && manifest.wasm.len() > 0
@@ -397,32 +451,47 @@ priv fn ext_cli_finish_install(
         return 1
     }
     let dest = "$ext_root/$slug"
-    let existed = match (try std.sys.Fs.stat(dest)).ok() {
-        .Some(meta) => {
-            if !(meta.kind is std.sys.FileKind.Dir) {
-                let _ = std.os.eprint("error: refusing to install over non-directory or symlink '$dest'\n") ?? ()
+    let existed = try {
+        let meta = std.sys.Fs.lstat(dest)?
+        if !(meta.kind is std.sys.FileKind.Dir) {
+            let _ = std.os.eprint("error: refusing to install over non-directory or symlink '$dest'\n") ?? ()
+            return 1
+        }
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is std.sys.IoKind.NotFound) {
+                let _ = std.os.eprint("error: cannot inspect '$dest'\n") ?? ()
                 return 1
             }
-            true
+            false
         }
-        .None => false
     }
-    if !(try std.sys.Fs.make_dir_all(dest)).is_ok() {
-        let _ = std.os.eprint("error: could not create '$dest'\n") ?? ()
+    if has_wasm && !ext_wasm_rel_valid(manifest.wasm) {
+        let _ = std.os.eprint("error: invalid wasm path '${manifest.wasm}'\n") ?? ()
+        return 1
+    }
+    let stage = std.os.temp_dir(ext_root, "install-stage") ?? ""
+    if stage.len() == 0 {
+        let _ = std.os.eprint("error: could not create staging directory in '$ext_root'\n") ?? ()
         return 1
     }
     if has_wasm {
-        let wasm_dest = "$dest/${manifest.wasm}"
-        let wasm_parent = path_parent_dir(wasm_dest)
-        if !ext_cli_ensure_real_dir(wasm_parent) || !(try std.sys.Fs.write(wasm_dest, wasm_bytes)).is_ok() {
-            if !existed { let _ = std.sys.Fs.remove_tree(dest) ?? () }
-            let _ = std.os.eprint("error: failed to write '$wasm_dest'\n") ?? ()
+        let wasm_stage = "$stage/${manifest.wasm}"
+        let wasm_parent = path_parent_dir(wasm_stage)
+        if !ext_cli_ensure_real_dir(wasm_parent) || !(try std.sys.Fs.write(wasm_stage, wasm_bytes)).is_ok() {
+            let _ = std.sys.Fs.remove_tree(stage) ?? ()
+            let _ = std.os.eprint("error: failed to write '$dest/${manifest.wasm}'\n") ?? ()
             return 1
         }
     }
-    if !ext_cli_write_text("$dest/switchblade.toml", manifest_text) {
-        if !existed { let _ = std.sys.Fs.remove_tree(dest) ?? () }
+    if !ext_cli_write_text("$stage/switchblade.toml", manifest_text) {
+        let _ = std.sys.Fs.remove_tree(stage) ?? ()
         let _ = std.os.eprint("error: failed to write '$dest/switchblade.toml'\n") ?? ()
+        return 1
+    }
+    if ext_cli_swap_staged_dir(ext_root, stage, dest, existed) is .Err(reason) {
+        let _ = std.os.eprint("error: $reason\n") ?? ()
         return 1
     }
     let title = if manifest.title.len() > 0 { manifest.title.clone() } else { slug.clone() }
@@ -486,6 +555,51 @@ priv fn ext_cli_install_github(source: str, home: str, assume_yes: bool) -> u8 n
     ext_cli_finish_install(home, text, parsed.manifest, wasm_bytes, assume_yes)
 }
 
+priv fn ext_cli_path_is_same_or_within(child: str, parent: str) -> bool {
+    let c_end = path_trimmed_len(child)
+    let p_end = path_trimmed_len(parent)
+    let c = if c_end == 0 { child.clone() } else { child[0..c_end].clone() }
+    let p = if p_end == 0 { parent.clone() } else { parent[0..p_end].clone() }
+    if c == p { return true }
+    if c.len() <= p.len() || !c.starts_with(p) { return false }
+    is_path_sep(p.byte(p.len() - 1)) || is_path_sep(c.byte(p.len()))
+}
+
+priv fn ext_cli_file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let meta = (try std.sys.Fs.stat(path)).ok() ?? return .None
+    meta.file_id()
+}
+
+/// Return true when `source_dir` resolves to `dest`, a subdirectory inside `dest`, or `ext_root`
+/// itself, so an in-place `ext install` cannot delete the caller's source files during swap.
+priv fn ext_cli_source_overlaps_dest(source_dir: str, ext_root: str, dest: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let real_src = (try std.sys.Fs.resolve(source_dir)).ok() ?? return .Err("cannot resolve source directory '$source_dir'")
+    let real_root = (try std.sys.Fs.resolve(ext_root)).ok() ?? return .Err("cannot resolve extensions directory '$ext_root'")
+    let real_dest = (try std.sys.Fs.resolve(dest)).ok() ?? return .Err("cannot resolve destination directory '$dest'")
+    if ext_cli_path_is_same_or_within(real_src, real_dest) || real_src == real_root {
+        return .Ok(true)
+    }
+    let src_id = ext_cli_file_id(real_src)
+    if src_id is .Some(sid) {
+        if ext_cli_file_id(real_root) is .Some(rid) && sid == rid {
+            return .Ok(true)
+        }
+        if ext_cli_file_id(real_dest) is .Some(did) {
+            if sid == did { return .Ok(true) }
+            let cur = real_src.clone()
+            for _ in 0..256 {
+                let parent = path_parent_dir(cur)
+                if parent == cur { break }
+                if ext_cli_file_id(parent) is .Some(pid) && pid == did {
+                    return .Ok(true)
+                }
+                cur = parent
+            }
+        }
+    }
+    .Ok(false)
+}
+
 /// Handle `switchblade ext install <source> [--yes]`.
 priv fn ext_cli_install(sub_args: Vec<str>, home: str) -> u8 needs { AppServices, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     let source: str = ""
@@ -523,14 +637,29 @@ priv fn ext_cli_install(sub_args: Vec<str>, home: str) -> u8 needs { AppServices
         ext_cli_print_diagnostics(parsed.diagnostics)
         return 1
     }
+    let source_dir = path_parent_dir(manifest_path)
+    if ext_slug_valid(parsed.manifest.slug) {
+        let ext_root = host_extensions_dir(home)
+        let dest = "$ext_root/${parsed.manifest.slug}"
+        match ext_cli_source_overlaps_dest(source_dir, ext_root, dest) {
+            .Ok(true) => {
+                let _ = std.os.eprint("error: refusing to install '${parsed.manifest.slug}' in place from '$source_dir' into '$dest' (keep plugin source outside '$ext_root')\n") ?? ()
+                return 1
+            }
+            .Ok(false) => ()
+            .Err(reason) => {
+                let _ = std.os.eprint("error: $reason\n") ?? ()
+                return 1
+            }
+        }
+    }
     let wasm_bytes: Vec<u8> = if parsed.manifest.schema == 2 && parsed.manifest.wasm.len() > 0 {
         let rel = parsed.manifest.wasm.clone()
         if !ext_wasm_rel_valid(rel) {
             let _ = std.os.eprint("error: invalid wasm path '$rel'\n") ?? ()
             return 1
         }
-        let parent = path_parent_dir(manifest_path)
-        Extensions.read_wasm("$parent/$rel")
+        Extensions.read_wasm("$source_dir/$rel")
     } else {
         []
     }
@@ -553,23 +682,50 @@ priv fn ext_cli_remove(sub_args: Vec<str>, home: str) -> u8 needs { AppServices,
         }
     }
     if !ext_slug_valid(slug) {
-        let _ = std.os.eprint("usage: switchblade ext remove <slug> [--purge]\n") ?? ()
+        if ext_is_win_reserved_name(slug) {
+            let _ = std.os.eprint("error: invalid plugin slug '$slug' (reserved Windows device name)\n") ?? ()
+        } else {
+            let _ = std.os.eprint("usage: switchblade ext remove <slug> [--purge]\n") ?? ()
+        }
         return 2
     }
     if home.len() == 0 {
         let _ = std.os.eprint("error: could not determine Switchblade home directory\n") ?? ()
         return 1
     }
-    let dest = "${host_extensions_dir(home)}/$slug"
-    match (try std.sys.Fs.stat(dest)).ok() {
-        .None => {
-            let _ = std.os.eprint("error: extension '$slug' is not installed\n") ?? ()
+    let ext_root = trim_trailing_slash(host_extensions_dir(home))
+    let root_meta = try { std.sys.Fs.lstat(ext_root)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound {
+                let _ = std.os.eprint("error: extension '$slug' is not installed\n") ?? ()
+            } else {
+                let _ = std.os.eprint("error: extensions directory '$ext_root' is unavailable\n") ?? ()
+            }
             return 1
         }
-        .Some(meta) => if !(meta.kind is std.sys.FileKind.Dir) {
-            let _ = std.os.eprint("error: refusing to remove non-directory or symlink '$dest'\n") ?? ()
+    }
+    if !(root_meta.kind is std.sys.FileKind.Dir) {
+        let _ = std.os.eprint("error: refusing to remove from non-directory or symlink '$ext_root'\n") ?? ()
+        return 1
+    }
+    let dest = "$ext_root/$slug"
+    if path_parent_dir(dest) != ext_root {
+        let _ = std.os.eprint("error: refusing to remove path outside '$ext_root'\n") ?? ()
+        return 1
+    }
+    let dest_meta = try { std.sys.Fs.lstat(dest)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound {
+                let _ = std.os.eprint("error: extension '$slug' is not installed\n") ?? ()
+            } else {
+                let _ = std.os.eprint("error: cannot inspect '$dest'\n") ?? ()
+            }
             return 1
         }
+    }
+    if !(dest_meta.kind is std.sys.FileKind.Dir) {
+        let _ = std.os.eprint("error: refusing to remove non-directory or symlink '$dest'\n") ?? ()
+        return 1
     }
     if !(try std.sys.Fs.remove_tree(dest)).is_ok() {
         let _ = std.os.eprint("error: failed to remove '$dest'\n") ?? ()

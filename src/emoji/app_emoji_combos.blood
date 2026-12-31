@@ -129,7 +129,7 @@ priv fn app_open_emoji_draft_editor(mut st: LauncherState, now_ns: u64) {
 
 priv fn app_append_emoji_draft(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let glyph: str = if st.selected < st.catalog.emoji_hits.len() {
-        st.catalog.emojis[st.catalog.emoji_hits[st.selected].emoji_idx].glyph.clone()
+        emoji_entry_glyph(st.catalog.emojis[st.catalog.emoji_hits[st.selected].emoji_idx], st.overrides.emoji_skin_tone)
     } else if emoji_draft_active(st) {
         st.query.clone()
     } else {

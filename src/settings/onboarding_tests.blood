@@ -112,13 +112,96 @@ test "finishing from the last page lands on Root with a calm confirmation, on Li
             let vs = LauncherViewState.new()
             let st = test_launcher(ViewMode.Root, true)
             st.platform = Platform.Linux
+            st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            st.panel.active_hotkey_registered = true
             app_enter_mode(mut st, mut vs, host, ViewMode.Onboarding)
             app_onboarding_go(mut st, 7)
             assert st.onboarding.ix == 2 && st.onb_step() is OnbStep.Personalize
             app_onboarding_next(mut st, mut vs, host, 1000)
             assert st.mode is ViewMode.Root && st.overrides.onboarding_done
-            assert st.overlay.toast == "All set"
+            assert st.overlay.toast == "All set — Alt+Space opens Switchblade"
+
+            // When no global shortcut could be registered, never claim one is bound.
+            let unbound = test_launcher(ViewMode.Root, true)
+            unbound.platform = Platform.Linux
+            unbound.panel.active_hotkey_registered = false
+            app_enter_mode(mut unbound, mut vs, host, ViewMode.Onboarding)
+            app_onboarding_go(mut unbound, 2)
+            app_onboarding_next(mut unbound, mut vs, host, 2000)
+            assert unbound.mode is ViewMode.Root && unbound.overrides.onboarding_done
+            assert unbound.overlay.toast == "All set — bind switchblade --toggle to open"
         }
+    }
+}
+
+test "Linux onboarding Deploy step shows summon choices, switches when supported, and stays honest when unbound" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let full = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+
+        // Bound (X11 / GlobalShortcuts portal): Alt+Space selected, clicking Ctrl+Space switches.
+        let st = test_launcher(ViewMode.Onboarding, false)
+        st.platform = Platform.Linux
+        st.panel.active_summon_hotkey = SummonHotkey.OptSpace
+        st.panel.active_hotkey_registered = true
+        let vs = LauncherViewState.new()
+        vs.linux_keys = true
+        let _ = render_onboarding_view(mut vs, st, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
+        let bound_txt = bytes_into_str(vs.text)
+        assert bound_txt.contains("Default on Linux") && bound_txt.contains("switchblade --toggle")
+        assert !has_macos_leak(bound_txt)
+        let els: Vec<UiElement> = []
+        ui_onboarding_elements(st, mut els)
+        assert els.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:opt" && e.label == "Alt+Space" && e.selected })
+        assert els.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:cmd" && e.label == "Ctrl+Space" && !e.selected })
+        let (cx, cy) = onb_test_center(onb_hotkey_rect(0))
+        assert app_onboarding_click(mut st, mut vs, host, cx, cy, 100)
+        assert st.panel.active_summon_hotkey == SummonHotkey.CmdSpace && st.panel.active_hotkey_registered
+
+        // Unbound (compositor without GlobalShortcuts portal): neither choice is selected, and clicking stays unbound.
+        provide { Input.Untrusted } {
+            let ub = test_launcher(ViewMode.Onboarding, false)
+            ub.platform = Platform.Linux
+            ub.panel.active_summon_hotkey = SummonHotkey.OptSpace
+            ub.panel.active_hotkey_registered = false
+            let uvs = LauncherViewState.new()
+            uvs.linux_keys = true
+            let _ = render_onboarding_view(mut uvs, ub, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
+            let ub_txt = bytes_into_str(uvs.text)
+            assert ub_txt.contains("No shortcut bound") && ub_txt.contains("switchblade --toggle")
+            assert !has_macos_leak(ub_txt)
+            let uels: Vec<UiElement> = []
+            ui_onboarding_elements(ub, mut uels)
+            assert uels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:opt" && !e.selected })
+            assert uels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:cmd" && !e.selected })
+            let (ox, oy) = onb_test_center(onb_hotkey_rect(1))
+            assert app_onboarding_click(mut ub, mut uvs, host, ox, oy, 200)
+            assert !ub.panel.active_hotkey_registered
+            assert ub.overrides.summon_hotkey == SummonHotkey.Auto
+            assert ub.overlay.toast.contains("switchblade --toggle")
+        }
+
+        // Hyprland Wayland (#917): portal accepts registration, but neither row is selected and
+        // onboarding tells the user to add a bind in their Hyprland config.
+        let hy = test_launcher(ViewMode.Onboarding, false)
+        hy.platform = Platform.Linux
+        hy.panel.active_summon_hotkey = SummonHotkey.OptSpace
+        hy.panel.active_hotkey_registered = false
+        hy.panel.summon_hyprland = true
+        let hvs = LauncherViewState.new()
+        hvs.linux_keys = true
+        let _ = render_onboarding_view(mut hvs, hy, FrameOptions { mode: ViewMode.Onboarding, headless: true }, full)
+        let hy_txt = bytes_into_str(hvs.text)
+        assert hy_txt.contains("No shortcut bound") && hy_txt.contains("Hyprland") && hy_txt.contains("switchblade --toggle")
+        assert !hy_txt.contains("Default on Linux") && !has_macos_leak(hy_txt)
+        let hels: Vec<UiElement> = []
+        ui_onboarding_elements(hy, mut hels)
+        assert hels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:opt" && !e.selected })
+        assert hels.any(|e: UiElement| -> bool { e.ref_id == "onboarding:hotkey:cmd" && !e.selected })
+        let (hx, hy_y) = onb_test_center(onb_hotkey_rect(0))
+        assert app_onboarding_click(mut hy, mut hvs, host, hx, hy_y, 300)
+        assert !hy.panel.active_hotkey_registered
+        assert hy.overlay.toast.contains("Hyprland") && hy.overlay.toast.contains("switchblade --toggle")
     }
 }
 
@@ -145,8 +228,8 @@ test "the walkthrough's controls hit-test on the rects they draw at, clear of th
     let (sx, sy) = onb_test_center(onb_skip_rect())
     assert hit_test_onb_skip(sx, sy)
     let (hx, hy) = onb_test_center(onb_hotkey_rect(1))
-    assert hit_test_onb_hotkey(hx, hy, false) == Option<u64>.Some(1)
-    assert hit_test_onb_hotkey(hx, hy, true) is .None
+    assert hit_test_onb_hotkey(hx, hy) == Option<u64>.Some(1)
+    assert hit_test_onb_hotkey(0.0, 0.0) is .None
     assert onb_hotkey_rect(0).right() <= PANEL_W - INSET_OUTER
     let (ax, ay) = onb_test_center(onb_ax_btn_rect())
     assert hit_test_onb_ax_btn(ax, ay)
@@ -158,7 +241,7 @@ test "the walkthrough's controls hit-test on the rects they draw at, clear of th
     assert hit_test_onb_feel(wx, wy, false) is .Some(OnbFeelHit.Accent { ix: 2 })
     assert onb_finish_rect(APP_ICON_COUNT - 1).right() <= ONB_COL_R
     let (fx, fy) = onb_test_center(onb_finish_rect(APP_ICON_COUNT - 1))
-    assert hit_test_onb_feel(fx, fy, false) is .Some(OnbFeelHit.Finish { ix: 1 })
+    assert hit_test_onb_feel(fx, fy, false) is .Some(OnbFeelHit.Finish { ix: 5 })
     let (ix, iy) = onb_test_center(onb_import_rect())
     assert hit_test_onb_import(ix, iy) && onb_import_rect().bottom() < FOOTER_CAP_Y
     assert hit_test_onb_feel(fx, fy, true) is .None
@@ -291,6 +374,7 @@ test "live onboarding defers file indexing and the home watcher until the walkth
 priv struct OnbPanelSpyState {
     levels: Vec<ui.WindowLevel> = []
     drags: u64 = 0
+    resets: u64 = 0
     ime_active: Vec<bool> = []
     last_ime_y: f32 = 0.0
     ime_preedit: str = ""
@@ -304,6 +388,7 @@ priv struct OnbPanelSpyState {
 pub shareable service OnbPanelSpyControl {
     fn record_level(level: ui.WindowLevel)
     fn record_drag()
+    fn record_reset()
     fn record_ime(active: bool, y: f32)
     fn set_ime_preedit(text: str)
     fn push_ime_commit(text: str)
@@ -312,6 +397,7 @@ pub shareable service OnbPanelSpyControl {
     fn set_key_focus(focused: bool)
     fn levels() -> Vec<ui.WindowLevel>
     fn drags() -> u64
+    fn resets() -> u64
     fn ime_active() -> Vec<bool>
     fn last_ime_y() -> f32
     fn visible_calls() -> Vec<bool>
@@ -323,6 +409,7 @@ pub layer OnbPanelSpyStore(): OnbPanelSpyControl {
     let state: std.sync.Shared<std.sync.Mutex<OnbPanelSpyState>> = std.sync.Shared.new_mutex<OnbPanelSpyState>(OnbPanelSpyState {})
     fn record_level(level: ui.WindowLevel) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.levels.push(level) }) }
     fn record_drag() { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.drags = s.drags + 1 }) }
+    fn record_reset() { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.resets = s.resets + 1 }) }
     fn record_ime(active: bool, y: f32) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_active.push(active); s.last_ime_y = y }) }
     fn set_ime_preedit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_preedit = t.clone() }) }
     fn push_ime_commit(text: str) { let t = text.clone(); std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.ime_commits.push(t.clone()) }) }
@@ -345,6 +432,7 @@ pub layer OnbPanelSpyStore(): OnbPanelSpyControl {
     fn set_key_focus(focused: bool) { std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => s.key_focus = focused }) }
     fn levels() -> Vec<ui.WindowLevel> { let out: Vec<ui.WindowLevel> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.levels.clone() }); out }
     fn drags() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => n = s.drags }); n }
+    fn resets() -> u64 { let n: u64 = 0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => n = s.resets }); n }
     fn ime_active() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.ime_active.clone() }); out }
     fn last_ime_y() -> f32 { let y: f32 = 0.0; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => y = s.last_ime_y }); y }
     fn visible_calls() -> Vec<bool> { let out: Vec<bool> = []; std.sync.Shared.with_mutex<OnbPanelSpyState, ()>(state, { mut s: OnbPanelSpyState => out = s.visible_calls.clone() }); out }
@@ -356,18 +444,22 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     fn set_visible(host: HostHandle, visible: bool) { let _ = host; OnbPanelSpyControl.record_visible(visible) }
     fn set_window_level(host: HostHandle, level: ui.WindowLevel) -> bool { let _ = host; OnbPanelSpyControl.record_level(level); true }
     fn set_height(host: HostHandle, h_pt: u64, sync_tx: bool) { let _ = host; let _ = h_pt; let _ = sync_tx }
+    fn set_resizable(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
     fn poll(host: HostHandle, wait_ms: u64, mut ev_buf: [ui.HostEvent]) -> u64 { let _ = host; let _ = wait_ms; let _ = ev_buf.len(); 0 }
     fn should_suppress_blur(host: HostHandle) -> bool { let _ = host; false }
     fn has_key_focus(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.key_focus() }
     fn reassert_key(host: HostHandle) -> bool { let _ = host; true }
     fn start_drag(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.record_drag(); true }
+    fn start_file_drag(host: HostHandle, path: str) -> bool { let _ = host; let _ = path; false }
+    fn reset_position(host: HostHandle) -> bool { let _ = host; OnbPanelSpyControl.record_reset(); true }
     fn present_icons(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, flags: u64) {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = flags
     }
+    fn present_diag(host: HostHandle) -> str { let _ = host; "" }
     fn render_screenshot(host: HostHandle, mut fb: ui.FrameBuffers, mut icons: Vec<ui.IconRun>, mut text: std.bytes.Bytes, path: str) -> bool {
         let _ = host; let _ = fb.quads.len(); let _ = icons.len(); let _ = text.len(); let _ = path; false
     }
-    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) { let _ = host; let _ = g; let _ = slots.saved.len() }
+    fn sync_glass(host: HostHandle, g: GlassConfig, slots: GlassSlots) -> bool { let _ = host; let _ = g; let _ = slots.saved.len(); true }
     fn read_glass(host: HostHandle, fallback: GlassConfig) -> GlassConfig { let _ = host; fallback }
     fn toggle_knobs(host: HostHandle, mode: u64) -> bool { let _ = host; let _ = mode; false }
     fn origin(host: HostHandle) -> Option<(f32, f32)> { let _ = host; .None }
@@ -383,6 +475,8 @@ pub layer OnbPanelSpy: Panel needs { OnbPanelSpyControl } {
     fn confetti_fire(host: HostHandle, particles: [switchblade_host.ConfettiParticle], uniforms: [switchblade_host.ConfettiUniforms]) -> bool {
         let _ = host; let _ = particles.len(); let _ = uniforms.len(); false
     }
+    fn upload_image(host: HostHandle, id: u64, rgba: [u8], w: u64, h: u64) -> u64 { let _ = host; let _ = id; let _ = rgba.len(); let _ = w; let _ = h; 0 }
+    fn release_image(host: HostHandle, id: u64) { let _ = host; let _ = id }
     fn app_icon_path(slug: str) -> str { let _ = slug; "" }
 }
 
@@ -564,6 +658,128 @@ test "buried onboarding raises on summon hotkey and once on Accessibility grant,
             assert st.panel.ax_trusted && st.onb_step() is OnbStep.Personalize
             assert st.overlay.toast == "Accessibility enabled"
             assert OnbPanelSpyControl.visible_calls() == [true, true, false]
+        }
+    }
+}
+
+priv struct OnbIconSpyState {
+    applied: Vec<str> = []
+}
+
+/// Stateful control handle paired with `OnbIconSpy`.
+pub shareable service OnbIconSpyControl {
+    fn record(slug: str)
+    fn applied() -> Vec<str>
+}
+
+/// Fresh per-`provide` mutex-backed store for `OnbIconSpyControl`.
+pub layer OnbIconSpyStore(): OnbIconSpyControl {
+    let state: std.sync.Shared<std.sync.Mutex<OnbIconSpyState>> = std.sync.Shared.new_mutex<OnbIconSpyState>(OnbIconSpyState {})
+    fn record(slug: str) { let v = slug.clone(); std.sync.Shared.with_mutex<OnbIconSpyState, ()>(state, { mut s: OnbIconSpyState => s.applied.push(v.clone()) }) }
+    fn applied() -> Vec<str> { let out: Vec<str> = []; std.sync.Shared.with_mutex<OnbIconSpyState, ()>(state, { mut s: OnbIconSpyState => out = s.applied.clone() }); out }
+}
+
+/// Recording `System` layer for app-icon application tests.
+pub layer OnbIconSpy: System needs { OnbIconSpyControl } {
+    fn keep_awake_status() -> bool { false }
+    fn toggle_keep_awake() -> Option<bool> { .Some(true) }
+    fn hidden_files_status() -> Option<bool> { .Some(false) }
+    fn toggle_hidden_files() -> Option<bool> { .Some(true) }
+    fn toggle_mic_mute() -> Option<bool> { .Some(true) }
+    fn eject_all_disks() -> Option<u64> { .Some(0) }
+    fn dismiss_notifications() -> DismissNotifOutcome { DismissNotifOutcome.Dismissed { count: 0 } }
+    fn login_item_status() -> LoginItemStatus { LoginItemStatus.Off }
+    fn login_item_set(enable: bool) -> LoginItemStatus { if enable { LoginItemStatus.On } else { LoginItemStatus.Off } }
+    fn windows_session_action(action: SystemAction) -> bool { windows_session_op(action) is .Some }
+    fn is_dark() -> bool { true }
+    fn tz_offset_s() -> i64 { 0 }
+    fn weather_locale() -> str { "" }
+    fn should_reduce_motion() -> bool { false }
+    fn set_app_icon(slug: str) -> bool { OnbIconSpyControl.record(slug); true }
+    fn set_dock_icon_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_menu_bar_visible(host: HostHandle, visible: bool) { let _ = host; let _ = visible }
+    fn set_screen_share_private(host: HostHandle, hidden: bool) { let _ = host; let _ = hidden }
+    fn sysmon_read(host: HostHandle) -> str { let _ = host; "" }
+    fn list_processes_raw(host: HostHandle) -> str { let _ = host; "" }
+    fn kill_process(host: HostHandle, pid: u32, force: bool) -> bool { let _ = host; let _ = pid; let _ = force; true }
+    fn storage_scan(host: HostHandle, path: str, refresh: bool) -> u64 { let _ = host; let _ = path; let _ = refresh; 0 }
+    fn storage_read(host: HostHandle) -> str { let _ = host; "" }
+    fn storage_trash(host: HostHandle, records: str) -> u64 { let _ = host; let _ = records; 0 }
+    fn uninstall_scan(host: HostHandle, app_path: str) -> u64 { let _ = host; let _ = app_path; 0 }
+    fn uninstall_read(host: HostHandle) -> str { let _ = host; "" }
+    fn uninstall_exec(host: HostHandle, selection: str) -> u64 { let _ = host; let _ = selection; 0 }
+}
+
+test "app_settings_set_app_icon skips host apply when normalized icon is unchanged" {
+    provide { std.sys.Host, OnbIconSpyStore, AppTest } {
+        provide { OnbIconSpy } {
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Onboarding, true)
+            st.overrides.app_icon = "vamp"
+            st.overrides.app_icon_blood = false
+
+            app_settings_set_app_icon(mut st, host, "vamp", 100)
+            app_settings_set_app_icon(mut st, host, " VAMP ", 200)
+            assert OnbIconSpyControl.applied().is_empty()
+            assert st.overlay.toast == "App Icon · Vamp"
+
+            app_settings_set_app_icon(mut st, host, "velvet", 300)
+            assert OnbIconSpyControl.applied() == ["velvet"]
+            assert st.overrides.app_icon == "velvet"
+            assert st.overlay.toast == "App Icon · Velvet"
+
+            app_settings_set_app_icon(mut st, host, "velvet", 400)
+            assert OnbIconSpyControl.applied() == ["velvet"]
+
+            app_toggle_app_icon_blood(mut st, host, 500)
+            assert OnbIconSpyControl.applied() == ["velvet", "velvet-blood"]
+        }
+    }
+}
+
+test "background first run opens onboarding on first summon and starts watcher on any exit (#1450)" {
+    let t0: u64 = 100_000_000_000
+    assert summon_resume_mode(ViewMode.Onboarding, false, 0, t0) is ViewMode.Onboarding
+    assert summon_resume_mode(ViewMode.Onboarding, true, 0, t0) is ViewMode.Root
+    assert summon_resume_mode(ViewMode.Onboarding, false, t0, t0 + SUMMON_GRACE_ONBOARDING_NS) is ViewMode.Onboarding
+    assert summon_resume_mode(ViewMode.Onboarding, false, t0, t0 + SUMMON_GRACE_ONBOARDING_NS + 1) is ViewMode.Root
+    assert summon_resume_mode(ViewMode.Onboarding, false, t0, t0 - 1) is ViewMode.Root
+
+    provide { std.sys.Host, AppTest } {
+        provide { OnbWatchApps, std.sim.SimClockStore, std.sim.SimClock } {
+            let host = HostHandle { raw: 0 }
+            std.sim.ClockCtrl.set_mono(t0)
+
+            // Started with --background: never hidden yet (last_hidden_ns == 0).
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Onboarding, false)
+            st.demo = false
+            st.headless = false
+            st.visible = false
+            st.rt.idx_stale = true
+            assert st.panel.last_hidden_ns == 0 && !st.rt.watching
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.visible && st.mode is ViewMode.Onboarding && !st.rt.watching && !app_file_scan_due(st)
+
+            // Leaving onboarding via an expired grace window still starts the deferred watcher.
+            app_hide(mut st, host)
+            std.sim.ClockCtrl.advance(SUMMON_GRACE_ONBOARDING_NS + 1)
+            app_summon(mut st, mut vs, host, std.sys.Clock.now())
+            assert st.mode is ViewMode.Root && st.rt.watching
+
+            // Leaving onboarding directly to another mode also starts the watcher (live only).
+            let skip_vs = LauncherViewState.new()
+            let skip = test_launcher(ViewMode.Onboarding, false)
+            skip.demo = false
+            skip.headless = false
+            app_enter_mode(mut skip, mut skip_vs, host, ViewMode.Settings)
+            assert skip.mode is ViewMode.Settings && skip.rt.watching
+
+            let demo_vs = LauncherViewState.new()
+            let demo = test_launcher(ViewMode.Onboarding, true)
+            demo.demo = true
+            app_enter_mode(mut demo, mut demo_vs, host, ViewMode.Root)
+            assert !demo.rt.watching
         }
     }
 }

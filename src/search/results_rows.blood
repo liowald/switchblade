@@ -58,15 +58,16 @@ priv fn row_from_cmd_rc(cmds: Vec<SystemCmd>, id: CmdId, pinned: bool, rc: RankR
     }
 }
 
-priv fn row_from_emoji(e: EmojiEntry) -> DisplayRow {
+priv fn row_from_emoji(e: EmojiEntry, tone: EmojiSkinTone) -> DisplayRow {
+    let glyph = emoji_entry_glyph(e, tone)
     DisplayRow {
         kind: DisplayRowKind.Emoji,
         title: e.name.clone(),
         subtitle: emoji_category_name(e.category),
         kind_label: "Emoji",
-        copy_text: e.glyph.clone(),
+        copy_text: glyph.clone(),
         uri_key: emoji_usage_key(e.glyph),
-        emoji_glyph: e.glyph.clone(),
+        emoji_glyph: glyph,
     }
 }
 
@@ -92,8 +93,10 @@ priv fn row_from_color(move col: ColorAnswer) -> DisplayRow {
 }
 
 priv fn quicklink_host_display(url: str) -> str {
-    let start: u64 = if std.text.starts_with(url, "https://") { "https://".len() }
-        else if std.text.starts_with(url, "http://") { "http://".len() }
+    if !quicklink_is_http_url(url) { return url.clone() }
+    let low = std.text.lower(url)
+    let start: u64 = if std.text.starts_with(low, "https://") { "https://".len() }
+        else if std.text.starts_with(low, "http://") { "http://".len() }
         else { 0 }
     let host_start = if std.text.starts_with(url[start..url.len()], "www.") { start + "www.".len() } else { start }
     let end: u64 = host_start
@@ -131,8 +134,9 @@ priv fn row_from_quicklink_match(m: QuicklinkMatch, stratum: u64) -> DisplayRow 
         kind: DisplayRowKind.Quicklink,
         title: m.title.clone(),
         subtitle: m.subtitle.clone(),
-        kind_label: if m.is_fallback && m.arg.len() > 0 { "Search Web" } else { "Quicklink" },
+        kind_label: if m.is_fallback && m.arg.len() > 0 && !m.custom_label { "Search Web" } else { "Quicklink" },
         copy_text: m.url.clone(),
+        uri_key: if !m.is_fallback && m.arg.len() == 0 { m.key.clone() } else { "" },
         rank_key: rk,
         quicklink_id: m.id,
         quicklink_key: m.key.clone(),
@@ -142,16 +146,17 @@ priv fn row_from_quicklink_match(m: QuicklinkMatch, stratum: u64) -> DisplayRow 
     }
 }
 
-priv fn row_from_process(p: ProcessEntry) -> DisplayRow {
+priv fn row_from_process(p: ProcessEntry, query: str) -> DisplayRow {
+    let port = proc_matched_port(p, query)
     DisplayRow {
         kind: DisplayRowKind.Process,
-        title: proc_title(p),
-        subtitle: format_proc_meta(p),
-        kind_label: if p.port > 0 { "Port" } else { "Process" },
+        title: proc_title_for(p, port),
+        subtitle: format_proc_meta_for(p, port),
+        kind_label: if port > 0 { "Port" } else { "Process" },
         copy_text: "${p.pid}",
         proc_pid: p.pid,
-        proc_port: p.port,
-        sf_symbol: if p.port > 0 { "network" } else { "cpu" },
+        proc_port: port,
+        sf_symbol: if port > 0 { "network" } else { "cpu" },
         url: proc_app_bundle_path(p.command),
     }
 }

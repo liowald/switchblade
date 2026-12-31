@@ -5,6 +5,7 @@
 //   clang -std=c11 -O2 -Wall -Wextra -Werror -DSB_CLIP_WATCH_TEST_HOOK \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     tests/perf_audio_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
+//     libs/switchblade_host/mac/clip_blob_mem.c \
 //     libs/gui2/linux/os_linux_scripts_tools.c libs/gui2/linux/text_linux.c \
 //     libs/gui2/linux/text_linux_fallback.c libs/gui2/linux/icon_linux.c \
 //     $(pkg-config --cflags --libs freetype2 harfbuzz fontconfig cairo xcb wayland-client) \
@@ -24,8 +25,9 @@
     } \
 } while (0)
 
-// Handle 1 represents a live window backed only by the fake clipboard tools.
-bool gui2_linux_shell_is_headless(uint64_t host) { return host != 1u; }
+// Only handle 1 can represent a live window, backed by the fake clipboard tools.
+static bool g_test_headless = false;
+bool gui2_linux_shell_is_headless(uint64_t host) { return host != 1u || g_test_headless; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }
@@ -338,6 +340,8 @@ static void test_fc_face_index(void) {
     printf("PASS test_fc_face_index\n");
 }
 
+#include "wl_clip_offer_test_cases.h"
+
 // ---- 2. Event-driven clipboard polling ----
 static void test_clip_gen_gate(const char *root) {
     char bin[256], imgs[256], png[256], logp[256], script[1024];
@@ -372,23 +376,11 @@ static void test_clip_gen_gate(const char *root) {
     setenv("SB_TEXT", "alpha", 1);
 
     uint8_t buf[256], out[512];
-
-    // No clipboard backend may run for an invalid or headless window, even
-    // before the watcher knows whether this compositor supports data control.
-    for (uint64_t host = 0; host <= 2; host += 2) {
-        CHECK(switchblade_mac_clipboard_sync(host) == 0u);
-        CHECK(switchblade_mac_read_clipboard(host, buf, sizeof(buf)) == 0u);
-        CHECK(switchblade_mac_clipboard_poll(host, buf, sizeof(buf)) == 0u);
-        CHECK(switchblade_mac_clipboard_poll_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
-        CHECK(switchblade_mac_write_clipboard(host, (const uint8_t *)"test", 4u) == 0u);
-        CHECK(switchblade_mac_write_clipboard_image(host, (const uint8_t *)png, strlen(png)) == 0u);
-        CHECK(switchblade_mac_write_clipboard_file(host, (const uint8_t *)png, strlen(png)) == 0u);
-        CHECK(count_lines(logp) == 0);
-    }
-    printf("PASS test_headless_clipboard (no tool calls)\n");
+    test_headless_clipboard(imgs, png, logp);
 
     // Baseline (no watcher: gen = 0): 5 idle ticks spaced past the 120ms inspect cache TTL.
     g_test_gen = 0; g_test_exact = false;
+    test_clipboard_resume_without_watcher();
     CHECK(switchblade_mac_clipboard_sync(1) == 1u);
     unlink(logp);
     for (int i = 0; i < 5; i++) {
@@ -502,14 +494,23 @@ static void test_clip_gen_gate(const char *root) {
            spawns_no_watch, spawns_with_watch);
 }
 
-// ---- 3. #202 Audio read without default input source ----
+static void read_file_str(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    size_t n = fread(out, 1, cap - 1, fp);
+    out[n] = 0;
+    fclose(fp);
+}
+
+// ---- 3. #202 / #657 / #658 Audio read, index-zero mapping, and volume unmute ----
 static void test_audio_read(const char *root) {
-    char bin[256], logp[256], script[1536];
+    char bin[256], logp[256], script[2560], logbuf[1024];
     snprintf(bin, sizeof(bin), "%s/abin", root);
     snprintf(logp, sizeof(logp), "%s/pactl.log", root);
     CHECK(mkdir(bin, 0700) == 0);
 
-    snprintf(script, sizeof(script),
+    int sw = snprintf(script, sizeof(script),
              "#!/bin/sh\n"
              "printf '%%s\\n' \"$*\" >> '%s'\n"
              "case \"$1 $2\" in\n"
@@ -525,29 +526,46 @@ static void test_audio_read(const char *root) {
              "    echo 'Volume: front-left: 47841 /  73%% / -8.20 dB' ;;\n"
              "  'get-sink-mute @DEFAULT_SINK@')\n"
              "    echo 'Mute: yes' ;;\n"
+             "  'set-sink-volume @DEFAULT_SINK@')\n"
+             "    [ \"$SB_VOL_FAIL\" = 1 ] && exit 1; exit 0 ;;\n"
              "  'list sinks')\n"
              "    [ \"$SB_NO_DEVS\" = 1 ] && exit 1\n"
-             "    printf 'Sink #42\\n\\tName: alsa_output.usb-dac\\n\\tDescription: USB DAC\\n' ;;\n"
+             "    if [ \"$SB_ZERO_DEVS\" = 1 ]; then\n"
+             "      printf 'Sink #0\\n\\tName: alsa_output.pci-spk\\n\\tDescription: Speakers\\n'\n"
+             "      printf 'Sink #1\\n\\tName: alsa_output.usb-hs\\n\\tDescription: Headset\\n'\n"
+             "      printf 'Sink #4294967294\\n\\tName: alsa_output.max\\n\\tDescription: Max\\n'\n"
+             "      printf 'Sink #4294967295\\n\\tName: alsa_output.bad-max\\n\\tDescription: Bad Max\\n'\n"
+             "      printf 'Sink #abc\\n\\tName: alsa_output.bad-str\\n\\tDescription: Bad Str\\n'\n"
+             "    else\n"
+             "      printf 'Sink #42\\n\\tName: alsa_output.usb-dac\\n\\tDescription: USB DAC\\n'\n"
+             "    fi ;;\n"
              "  'list sources')\n"
              "    [ \"$SB_NO_DEVS\" = 1 ] && exit 1\n"
-             "    printf 'Source #43\\n\\tName: alsa_output.usb-dac.monitor\\n\\tDescription: Monitor\\n'\n"
-             "    [ \"$SB_HAS_MIC\" = 1 ] && printf 'Source #44\\n\\tName: alsa_input.usb-mic\\n\\tDescription: USB Mic\\n'\n"
+             "    if [ \"$SB_ZERO_DEVS\" = 1 ]; then\n"
+             "      printf 'Source #0\\n\\tName: alsa_input.pci-mic\\n\\tDescription: Built-in Mic\\n'\n"
+             "      printf 'Source #1\\n\\tName: alsa_output.pci-spk.monitor\\n\\tDescription: Monitor\\n'\n"
+             "    else\n"
+             "      printf 'Source #43\\n\\tName: alsa_output.usb-dac.monitor\\n\\tDescription: Monitor\\n'\n"
+             "      [ \"$SB_HAS_MIC\" = 1 ] && printf 'Source #44\\n\\tName: alsa_input.usb-mic\\n\\tDescription: USB Mic\\n'\n"
+             "    fi\n"
              "    exit 0 ;;\n"
              "esac\n", logp);
+    CHECK(sw > 0 && (size_t)sw < sizeof(script));
     write_script(bin, "pactl", script);
     setenv("PATH", bin, 1);
 
     uint8_t buf[2048];
 
-    // No default source (exit 1), monitor-only sources: outputs and volume still returned.
+    // No default source (exit 1), monitor-only sources: outputs and volume still returned (wire ID = index + 1).
     setenv("SB_SINK", "alsa_output.usb-dac", 1);
     setenv("SB_SRC_FAIL", "1", 1);
     unsetenv("SB_SINK_FAIL"); unsetenv("SB_SINK_HANG"); unsetenv("SB_SRC_HANG");
     unsetenv("SB_NO_DEVS"); unsetenv("SB_HAS_MIC"); unsetenv("SB_SRC");
+    unsetenv("SB_ZERO_DEVS"); unsetenv("SB_VOL_FAIL");
     uint64_t n = switchblade_mac_audio_read(buf, sizeof(buf));
     CHECK(n > 0);
     buf[n] = 0;
-    CHECK(strcmp((char *)buf, "VOL\t73\t1\t1\nDEV\t42\tout\t1\tusb\tUSB DAC\n") == 0);
+    CHECK(strcmp((char *)buf, "VOL\t73\t1\t1\nDEV\t43\tout\t1\tusb\tUSB DAC\n") == 0);
 
     // @DEFAULT_SOURCE@ alias treated as unset (mic listed with is_def=0).
     unsetenv("SB_SRC_FAIL");
@@ -557,8 +575,8 @@ static void test_audio_read(const char *root) {
     CHECK(n > 0);
     buf[n] = 0;
     CHECK(strstr((char *)buf, "VOL\t73\t1\t1\n") != NULL);
-    CHECK(strstr((char *)buf, "DEV\t42\tout\t1\tusb\tUSB DAC\n") != NULL);
-    CHECK(strstr((char *)buf, "DEV\t44\tin\t0\tusb\tUSB Mic\n") != NULL);
+    CHECK(strstr((char *)buf, "DEV\t43\tout\t1\tusb\tUSB DAC\n") != NULL);
+    CHECK(strstr((char *)buf, "DEV\t45\tin\t0\tusb\tUSB Mic\n") != NULL);
 
     // @DEFAULT_SINK@ alias treated as unset: has_volume=0, skips volume/mute calls, keeps devices.
     setenv("SB_SINK", "@DEFAULT_SINK@", 1);
@@ -568,9 +586,60 @@ static void test_audio_read(const char *root) {
     CHECK(n > 0);
     buf[n] = 0;
     CHECK(strstr((char *)buf, "VOL\t0\t0\t0\n") != NULL);
-    CHECK(strstr((char *)buf, "DEV\t42\tout\t0\tusb\tUSB DAC\n") != NULL);
-    CHECK(strstr((char *)buf, "DEV\t44\tin\t1\tusb\tUSB Mic\n") != NULL);
+    CHECK(strstr((char *)buf, "DEV\t43\tout\t0\tusb\tUSB DAC\n") != NULL);
+    CHECK(strstr((char *)buf, "DEV\t45\tin\t1\tusb\tUSB Mic\n") != NULL);
     CHECK(count_lines(logp) == 4); // get-default-sink, get-default-source, list sinks, list sources
+
+    // #658: index-0 sink/source map to non-zero wire ID 1, UINT32_MAX/malformed indices are skipped,
+    // and switching resolves wire IDs back to the original pactl device names per direction.
+    setenv("SB_ZERO_DEVS", "1", 1);
+    setenv("SB_SINK", "alsa_output.pci-spk", 1);
+    setenv("SB_SRC", "alsa_input.pci-mic", 1);
+    n = switchblade_mac_audio_read(buf, sizeof(buf));
+    CHECK(n > 0);
+    buf[n] = 0;
+    CHECK(strcmp((char *)buf,
+                 "VOL\t73\t1\t1\n"
+                 "DEV\t1\tout\t1\tbuiltin\tSpeakers\n"
+                 "DEV\t2\tout\t0\tusb\tHeadset\n"
+                 "DEV\t4294967295\tout\t0\tbuiltin\tMax\n"
+                 "DEV\t1\tin\t1\tbuiltin\tBuilt-in Mic\n") == 0);
+    CHECK(switchblade_mac_audio_set_default(0, 0) == 0u);
+    CHECK(switchblade_mac_audio_set_default((uint64_t)UINT32_MAX + 1u, 0) == 0u);
+    CHECK(switchblade_mac_audio_set_default(999, 0) == 0u);
+    unlink(logp);
+    CHECK(switchblade_mac_audio_set_default(2, 0) == 1u);
+    for (int i = 0; i < 200 && count_lines(logp) < 1; i++) sleep_ms(5);
+    CHECK(switchblade_mac_audio_set_default(1, 0) == 1u);
+    for (int i = 0; i < 200 && count_lines(logp) < 2; i++) sleep_ms(5);
+    CHECK(switchblade_mac_audio_set_default(1, 1) == 1u);
+    for (int i = 0; i < 200 && count_lines(logp) < 3; i++) sleep_ms(5);
+    read_file_str(logp, logbuf, sizeof(logbuf));
+    CHECK(strcmp(logbuf,
+                 "set-default-sink alsa_output.usb-hs\n"
+                 "set-default-sink alsa_output.pci-spk\n"
+                 "set-default-source alsa_input.pci-mic\n") == 0);
+    unsetenv("SB_ZERO_DEVS");
+
+    // #657: positive volume unmutes after setting level; 0% and failed writes leave mute untouched.
+    unlink(logp);
+    CHECK(switchblade_mac_audio_set_volume(55) == 1u);
+    read_file_str(logp, logbuf, sizeof(logbuf));
+    CHECK(strcmp(logbuf, "set-sink-volume @DEFAULT_SINK@ 55%\nset-sink-mute @DEFAULT_SINK@ 0\n") == 0);
+    unlink(logp);
+    CHECK(switchblade_mac_audio_set_volume(140) == 1u);
+    read_file_str(logp, logbuf, sizeof(logbuf));
+    CHECK(strcmp(logbuf, "set-sink-volume @DEFAULT_SINK@ 100%\nset-sink-mute @DEFAULT_SINK@ 0\n") == 0);
+    unlink(logp);
+    CHECK(switchblade_mac_audio_set_volume(0) == 1u);
+    read_file_str(logp, logbuf, sizeof(logbuf));
+    CHECK(strcmp(logbuf, "set-sink-volume @DEFAULT_SINK@ 0%\n") == 0);
+    setenv("SB_VOL_FAIL", "1", 1);
+    unlink(logp);
+    CHECK(switchblade_mac_audio_set_volume(55) == 0u);
+    read_file_str(logp, logbuf, sizeof(logbuf));
+    CHECK(strcmp(logbuf, "set-sink-volume @DEFAULT_SINK@ 55%\n") == 0);
+    unsetenv("SB_VOL_FAIL");
 
     // Daemon down (both fail, no devices): returns 0.
     setenv("SB_SINK_FAIL", "1", 1);
@@ -593,6 +662,20 @@ static void test_audio_read(const char *root) {
     CHECK(switchblade_mac_audio_read(buf, sizeof(buf)) == 0u);
     CHECK(count_lines(logp) == 2);
     unsetenv("SB_SRC_HANG");
+
+    // #1453: missing pactl reports an explicit ERROR row (not empty/loading) and rejects writes.
+    char nobin[256];
+    snprintf(nobin, sizeof(nobin), "%s/anobin", root);
+    CHECK(mkdir(nobin, 0700) == 0);
+    setenv("PATH", nobin, 1);
+    n = switchblade_mac_audio_read(buf, sizeof(buf));
+    CHECK(n > 0 && n < sizeof(buf));
+    buf[n] = 0;
+    CHECK(strcmp((char *)buf, "ERROR\tInstall pactl to control audio\n") == 0);
+    CHECK(switchblade_mac_audio_set_volume(50) == 0u);
+    CHECK(switchblade_mac_audio_set_mute(1) == 0u);
+    CHECK(switchblade_mac_audio_set_default(1, 0) == 0u);
+    setenv("PATH", bin, 1);
 
     printf("PASS test_audio_read\n");
 }
@@ -693,8 +776,6 @@ static void test_reduced_motion(const char *root) {
     printf("PASS test_reduced_motion\n");
 }
 
-#include "wl_clip_offer_test_cases.h"
-
 int main(void) {
     char root[] = "/tmp/sb-perf-audio-XXXXXX";
     CHECK(mkdtemp(root) != NULL);
@@ -703,6 +784,7 @@ int main(void) {
     test_fc_face_index();
     test_clip_gen_gate(root);
     test_wl_data_device_offer_poll(root);
+    test_clip_watch_hidden_wake(root);
     test_audio_read(root);
     test_reduced_motion(root);
     char cmd[256];

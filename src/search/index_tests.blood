@@ -597,13 +597,13 @@ priv fn idxt_quoted_in_fn(src: str, header: str) -> Vec<str> {
     out
 }
 
-test "is_excluded_dir matches .noindex case-insensitively and idx_path_allowed rejects bundle dirs only" {
+test "is_excluded_dir matches .noindex case-insensitively and idx_path_allowed allows package leaves only" {
     assert is_excluded_dir("Foo.NOINDEX")
     assert is_excluded_dir("Foo.NoIndex")
     assert !is_excluded_dir("Foo.noindex.txt")
-    assert !idx_path_allowed(["Demo.xcodeproj"], true, 1, 7)
+    assert idx_path_allowed(["Demo.xcodeproj"], true, 1, 7)
     assert idx_path_allowed(["Demo.xcodeproj"], false, 1, 7)
-    assert !idx_path_allowed(["Kit.framework"], true, 1, 7)
+    assert idx_path_allowed(["Kit.framework"], true, 1, 7)
     assert idx_path_allowed(["Kit.framework"], false, 1, 7)
     assert !idx_path_allowed(["Demo.xcodeproj", "project.pbxproj"], false, 2, 7)
     assert !idx_path_allowed(["Foo.app"], true, 1, 7)
@@ -638,7 +638,7 @@ test "watch_mac.m excluded_dir_name and bundle_suffix match src/index.blood tabl
             assert sfx == ".app" || c_bundles.contains(sfx)
         }
         assert watch.contains("if (ci_ends_with(c, n, \".app\", 4u)) return false;")
-        assert watch.contains("if (is_dir && (excluded_dir_name(c, n) || bundle_suffix(c, n))) return false;")
+        assert watch.contains("if (is_dir && excluded_dir_name(c, n)) return false;")
     }
 }
 
@@ -649,9 +649,9 @@ test "Windows path helpers normalize slashes, preserve drive roots, and match ca
     assert trim_trailing_slash("C:/") == "C:/"
     assert trim_trailing_slash("C:\\Users\\alex\\") == "C:\\Users\\alex"
     assert trim_trailing_slash("C:\\Users\\alex/") == "C:\\Users\\alex"
-    assert path_join_child("C:\\", "a.pdf") == "C:\\a.pdf"
-    assert path_join_child("/", "a.pdf") == "/a.pdf"
-    assert path_join_child("C:\\Users\\alex", "a.pdf") == "C:\\Users\\alex/a.pdf"
+    assert path_join_child_on("C:\\", "a.pdf", true) == "C:\\a.pdf"
+    assert path_join_child_on("/", "a.pdf", false) == "/a.pdf"
+    assert path_join_child_on("C:\\Users\\alex", "a.pdf", true) == "C:\\Users\\alex/a.pdf"
     assert path_parent_dir("C:\\a.pdf") == "C:\\"
     assert path_parent_dir("C:\\") == "C:\\"
     assert path_parent_dir("C:\\Users\\alex\\a.pdf") == "C:\\Users\\alex"
@@ -786,7 +786,7 @@ test "OneDrive Known Folders drained in priority pass are not re-walked or dupli
         // Also verify idx_drain_walk honors skip_dirs across mixed separators on every OS.
         let skipped_idx = idx_new_index(16)
         let q: Vec<WalkNode> = [WalkNode { dir: "$root/OneDrive", depth: 1 }]
-        idx_drain_walk(mut skipped_idx, mut q, root, 7, 40000, ["$win_root\\OneDrive\\Desktop"])
+        provide { IdxDirGuardNone } { idx_drain_walk(mut skipped_idx, mut q, root, 7, 40000, ["$win_root\\OneDrive\\Desktop"], FileIgnoreFilter { platform: Platform.Windows }) }
         let saw_note = for e in skipped_idx.entries { if e.name == "note.txt" { break true } } else { false }
         let saw_other = for e in skipped_idx.entries { if e.name == "other.txt" { break true } } else { false }
         assert !saw_note && saw_other

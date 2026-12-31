@@ -36,7 +36,7 @@ priv fn plugin_area_new(id: str, value: str, width: f32, shown: u64) -> PluginAr
     let end = text.len()
     let lines = tr_wrap(text, width - 2.0)
     let area = PluginArea {
-        id: id.clone(), visible_lines: shown, cursor: end, anchor: end,
+        id: id.clone(), seed: value.clone(), visible_lines: shown, cursor: end, anchor: end,
         pane: TrPane { key_text: text, key_width: width - 2.0, lines },
     }
     plugin_area_reveal(mut area)
@@ -51,16 +51,22 @@ priv fn plugin_area_resize(mut area: PluginArea, width: f32, shown: u64) needs {
     plugin_area_reveal(mut area)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn plugin_area_max_first(area: PluginArea) -> u64 {
+    let rows = area.pane.lines.len()
+    if rows > area.visible_lines { rows - area.visible_lines } else { 0 }
+}
+
 priv fn plugin_area_reveal(mut area: PluginArea) {
     let row = area.pane.row(area.cursor, area.upstream)
     area.caret_row = row
     let min_row = row + 1 - std.num.min(area.visible_lines, row + 1)
-    let max_row = std.num.min(row, plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines))
+    let max_row = std.num.min(row, plugin_area_max_first(area))
     area.pane.scroll = std.num.clamp(area.pane.first_line(), min_row, max_row).to_f32() * TR_LINE_H
 }
 
 priv fn plugin_area_scroll(mut area: PluginArea, dy: f32) -> bool {
-    let max_y = plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines).to_f32() * TR_LINE_H
+    let max_y = plugin_area_max_first(area).to_f32() * TR_LINE_H
     let next = std.num.clamp(area.pane.scroll - dy, 0.0, max_y)
     if next == area.pane.scroll { return false }
     area.pane.scroll = next
@@ -75,7 +81,7 @@ priv fn plugin_render_area(mut vs: LauncherViewState, area: PluginArea, box: ui.
         view_text(mut vs, r.with_h(TR_LINE_H), clip, placeholder, size: TYPE_HEADLINE, ink: Ink.Faint)
     }
     view_emit_editor_rows(mut vs, area.pane, area.pane.key_text, r, area.cursor, anchor, row, Ink.Title, clip)
-    let max_y = plugin_detail_max_scroll(area.pane.lines.len(), area.visible_lines).to_f32() * TR_LINE_H
+    let max_y = plugin_area_max_first(area).to_f32() * TR_LINE_H
     if max_y > 0.0 {
         view_emit_overlay_scrollbar(mut vs, r.right() + 3.0, r.y, r.h, area.pane.scroll, max_y, r.h / (r.h + max_y), 1.0, clip)
     }
@@ -209,9 +215,9 @@ priv fn app_plugin_area_key(mut st: LauncherState, host: HostHandle, key: u32, m
     let win = st.platform.is_windows()
     if m.only_cmd() && key == 'v' {
         if st.demo { return true }
-        let (text, truncated) = Clipboard.read_context_checked(host)
-        // Normalizing CRLF can halve the input length, but cannot shrink it further.
-        if truncated || text.len() > PLUGIN_AREA_MAX_BYTES * 2 {
+        let text = host_read_paste_text(host)
+        // The paste reader caps at 256 KiB. Even CRLF normalization shrinks it by at most half.
+        if text.len() > PLUGIN_AREA_MAX_BYTES * 2 {
             app_set_toast(mut st, PLUGIN_AREA_LIMIT_MESSAGE, now_ns)
         } else if text.len() > 0 {
             app_plugin_area_replace(mut st, host, idx, tr_normalize(text), now_ns)

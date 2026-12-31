@@ -49,7 +49,9 @@ test "Hyperkey is off by default, reads as the Hyper star with or without ⇧, a
     assert hk_star().len() == 3 && hk_star() != "⌃"
     assert d.summary() == "Off" && d.chord_label() == "${hk_star()}" && d.mods_label() == "⌃⌥⌘"
     let on = HyperkeyConfig { enabled: true, key: HyperkeyKey.RightCmd, shift: true, quick: HyperkeyQuick.CapsLock }
-    assert on.summary() == "Right ⌘ → ${hk_star()}⇧" && on.chord_label() == "${hk_star()}⇧" && on.mods_label() == "⌃⌥⌘⇧" && !on.is_default()
+    assert on.summary() == "Right ⌘ → ${hk_star()}" && on.chord_label() == "${hk_star()}" && on.mods_label() == "⌃⌥⌘⇧" && !on.is_default()
+    assert on.header_for(Platform.MacOS) == "Right ⌘ acts as ${hk_star()} ⌃⌥⌘⇧"
+    assert hyperkey_tip(on).starts_with("Hold Right ⌘ for ${hk_star()} (⌃⌥⌘⇧)")
     assert HyperkeyConfig { enabled: true }.summary() == "Caps Lock → ${hk_star()}"
     assert on.encode() == "1,rcmd,1,caps"
     let back = HyperkeyConfig.decode(on.encode())
@@ -89,7 +91,7 @@ test "editor rows flip switches, step the key and quick press both ways with wra
     assert hyperkey_apply_row(c, HyperkeyRow.Key, false).key == HyperkeyKey.RightOpt
     assert HyperkeyKey.RightOpt.step(true) == HyperkeyKey.CapsLock && HyperkeyKey.RightCmd.step(false) == HyperkeyKey.CapsLock
     let sh = hyperkey_apply_row(c, HyperkeyRow.Shift, true)
-    assert sh.shift && hyperkey_change_toast(sh, HyperkeyRow.Shift) == "Hyper is ${hk_star()}⇧ (⌃⌥⌘⇧)"
+    assert sh.shift && hyperkey_change_toast(sh, HyperkeyRow.Shift) == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
     assert hyperkey_apply_row(c, HyperkeyRow.Quick, true).quick == HyperkeyQuick.Escape
     assert hyperkey_apply_row(c, HyperkeyRow.Quick, false).quick == HyperkeyQuick.Summon
     assert HyperkeyQuick.CapsLock.step(true) == HyperkeyQuick.Summon && HyperkeyQuick.Summon.step(true) == HyperkeyQuick.Nothing
@@ -329,7 +331,7 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             assert st.overrides.hyperkey.key == HyperkeyKey.CapsLock
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 150)
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 160)
-            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == "Hyper is ${hk_star()}⇧ (⌃⌥⌘⇧)"
+            assert hk_page_sel(st) == 2 && st.overrides.hyperkey.shift && st.overlay.toast == "Hyper is ${hk_star()} (⌃⌥⌘⇧)"
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 170)
             app_handle_key(mut st, mut vs, host, KEY_DOWN, 0, 180)
             app_handle_key(mut st, mut vs, host, KEY_RIGHT, 0, 190)
@@ -353,15 +355,15 @@ test "Settings › General opens the Hyperkey editor, whose keys and clicks chan
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 230)
             assert st.panel.settings.page is SettingsPage.None && st.mode is ViewMode.Settings
             assert st.panel.settings.tab == SettingsSection.Hotkeys && st.selected == at
-            assert settings_snapshot(st).hyperkey == "Right ⌘ → ${hk_star()}⇧"
+            assert settings_snapshot(st).hyperkey == "Right ⌘ → ${hk_star()}"
 
             // Without Accessibility the editor says what is missing, in the warning line.
             st.panel.ax_trusted = false
             app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 240)
-            assert st.panel.settings.page is SettingsPage.Hyperkey { note: "Needs Accessibility: allow Switchblade in Settings › Permissions", .. }
+            assert st.panel.settings.page is SettingsPage.Hyperkey { note: "Needs Accessibility: allow Switchblade in Settings › General › Permissions", .. }
             let ax_snap = hk_snapshot(mut vs, st)
             assert ax_snap.audit_warnings.len() == 0
-            assert hk_find(ax_snap, "settings:hyperkey:note") is .Some(UiElement { label: "Needs Accessibility: allow Switchblade in Settings › Permissions", .. })
+            assert hk_find(ax_snap, "settings:hyperkey:note") is .Some(UiElement { label: "Needs Accessibility: allow Switchblade in Settings › General › Permissions", .. })
             hk_back_click(mut st, mut vs, host, 250)
             assert st.panel.settings.page is SettingsPage.None && st.selected == at
         }

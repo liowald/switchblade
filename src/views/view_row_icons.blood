@@ -11,11 +11,32 @@ priv fn view_emit_screenshot_icon(mut vs: LauncherViewState, row: DisplayRow, li
     }
 }
 
-priv fn view_emit_entry_icon(mut vs: LauncherViewState, entry: FileEntry, rect: ui.Rect, clip: ui.Rect, ov: u8) {
+/// True when `ext_low` (lowercase, no leading dot) is a raster image format whose thumbnail
+/// Windows extracts asynchronously via `ICON_FILE_PATH` (matching `sbw_wide_is_image`).
+@budget(max_heap_allocs: 0)
+priv fn entry_is_win_thumb_ext(ext_low: str) -> bool {
+    match ext_low {
+        "png" | "jpg" | "jpeg" | "jpe" | "gif" | "bmp" | "dib"
+        | "tif" | "tiff" | "ico" | "webp" | "heic" | "heif" | "avif" | "jxl" => true
+        _ => false
+    }
+}
+
+/// True when `ext_low` (lowercase, no leading dot) carries a per-file icon or thumbnail that
+/// Windows extracts asynchronously via `ICON_FILE_PATH` (raster images and `.lnk` shortcuts).
+/// Kept separate from `entry_is_win_thumb_ext`, which clipboard image previews also call.
+@budget(max_heap_allocs: 0)
+priv fn entry_is_win_path_icon_ext(ext_low: str) -> bool {
+    entry_is_win_thumb_ext(ext_low) || ext_low == "lnk"
+}
+
+priv fn view_emit_entry_icon(mut vs: LauncherViewState, entry: FileEntry, win_thumbs: bool, rect: ui.Rect, clip: ui.Rect, ov: u8) {
     if entry.kind is EntryKind.App {
         view_emit_icon(mut vs, rect, clip, entry.path, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)
     } else if entry.kind is EntryKind.Dir {
         view_emit_icon(mut vs, rect, clip, "", ICON_FOLDER | ov, 0, 0.0, IconTint.Native)
+    } else if win_thumbs && entry.path.len() > 0 && !is_win_unc_path(entry.path) && !entry.path.starts_with("//") && entry_is_win_path_icon_ext(entry.ext) {
+        view_emit_icon(mut vs, rect, clip, entry.path, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)
     } else {
         view_emit_icon(mut vs, rect, clip, entry.ext, ICON_EXT | ov, 0, 0.0, IconTint.Native)
     }
@@ -137,6 +158,9 @@ priv fn row_jewel_ink(row: DisplayRow) -> Ink {
         | DisplayRowKind.Script
         | DisplayRowKind.Pane
         | DisplayRowKind.BrowserTab
+        | DisplayRowKind.Bookmark
+        | DisplayRowKind.SshHost
+        | DisplayRowKind.RecentProject
         | DisplayRowKind.Quicklink
         | DisplayRowKind.App
         | DisplayRowKind.Entry
@@ -165,7 +189,7 @@ priv fn sb_custom_icon_for_row(row: DisplayRow) -> str {
     if row.uri_key == "cmd:emoji" { return "sb.emoji" }
     if row.uri_key == "cmd:tabs" || (row.kind is DisplayRowKind.BrowserTab) { return "sb.tabs" }
     if row.uri_key == "cmd:windows" { return "sb.windows" }
-    if row.uri_key == "cmd:settings" || row.uri_key == "cmd:glass_settings" || (row.setting_row is .Some) { return "sb.settings" }
+    if row.uri_key == "cmd:glass_settings" { return "sb.settings" }
     if row.kind is DisplayRowKind.Calc { return "sb.calculator" }
     if row.uri_key == "cmd:pick_color" { return "sb.color-picker" }
     if row.uri_key == "cmd:search_files" { return "sb.files" }
@@ -201,7 +225,7 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
         view_contact_avatar(mut vs, rect, clip, st.live.contacts.items[row.contact_idx.to_u64()].photo, is_sel, layer)
     } else if row.kind is DisplayRowKind.Entry {
         if row.entry_id.raw.to_u64() < st.idx.entries.len() {
-            view_emit_entry_icon(mut vs, st.idx.entries[row.entry_id.raw.to_u64()], rect, clip, ov)
+            view_emit_entry_icon(mut vs, st.idx.entries[row.entry_id.raw.to_u64()], st.platform.is_windows() && st.is_live(), rect, clip, ov)
         } else {
             view_emit_screenshot_icon(mut vs, row, st.is_live(), rect, is_sel, clip, layer, ov)
         }
@@ -209,16 +233,6 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
         view_emit_ext_icon(mut vs, rect, clip, row.copy_text, row.sf_symbol, row.ext_tint, selected: is_sel, layer: layer)
     } else if row.kind is DisplayRowKind.PluginInline {
         view_emit_ext_icon(mut vs, rect, clip, "", row.sf_symbol, row.ext_tint, selected: is_sel, layer: layer)
-    } else if (row.kind is DisplayRowKind.Command && row.uri_key == cmd_slug(SystemAction.OpenSettings)) || (row.kind is DisplayRowKind.Pane && (row.setting_row is .Some)) {
-        let path = active_app_icon_thumb(st.panel.app_icon_paths, st.overrides.app_icon, st.overrides.app_icon_blood)
-        if path.len() > 0 {
-            view_emit_icon(mut vs, rect, clip, path, ICON_APP_THUMB | ov, 0, 1.0, IconTint.Role { ink: Ink.Title, state: State.Rest })
-            if rect.w > 20.0 && (row.setting_row is .Some) && row.sf_symbol.len() > 0 {
-                view_emit_ext_sub_badge(mut vs, rect, clip, row.sf_symbol, vs.th.accent, Ink.Accent, layer)
-            }
-        } else {
-            view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), glyph, is_sel, layer)
-        }
     } else if row.kind is DisplayRowKind.Emoji {
         let pt: f32 = if rect.w > 20.0 { rect.w - 7.0 } else { 13.0 }
         view_emit_icon(mut vs, rect, clip, row.emoji_glyph, ICON_EMOJI | ov, 0, pt, IconTint.Native)
@@ -231,6 +245,15 @@ priv fn view_emit_row_icon(mut vs: LauncherViewState, row: DisplayRow, st: Launc
             view_layer_box(mut vs, inner, clip, layer, r_rad * 0.5, 0.5, color_from_srgb_u8(row.color_r, row.color_g, row.color_b, 1.0), vs.th.border(Border.Strong, State.Rest))
         } else {
             view_layer_box(mut vs, tile, clip, layer, r_rad, RULE_W, color_from_srgb_u8(row.color_r, row.color_g, row.color_b, row.color_a.to_f32() / 255.0), vs.th.border(Border.Strong, State.Rest))
+        }
+    } else if row.kind is DisplayRowKind.Script {
+        let icon_path = script_row_icon_path(row, st.catalog.scripts, vs.th.mode == Theme.Dark)
+        if icon_path.len() > 0 {
+            let tile = cmd_icon_tile_rect(rect)
+            let r_rad: f32 = if rect.w > 20.0 { RADIUS_ICON } else { 4.0 }
+            view_emit_icon(mut vs, tile, clip, icon_path, ICON_THUMB | ov, 0, r_rad, IconTint.Native)
+        } else {
+            view_emit_jewel_tile(mut vs, rect, clip, row_jewel_ink(row), glyph, is_sel, layer)
         }
     } else if row.kind is DisplayRowKind.Process && row.url.len() > 0 {
         view_emit_icon(mut vs, rect, clip, row.url, ICON_FILE_PATH | ov, 0, 0.0, IconTint.Native)

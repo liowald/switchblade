@@ -15,6 +15,8 @@ priv struct ExtV2Seen {
     wasm_line: u32 = 1
     has_budget: bool = false
     budget_line: u32 = 1
+    has_hooks: bool = false
+    hooks_line: u32 = 1
     v2_caps: Vec<(u32, str)> = []
     widget_diags: Vec<ExtDiagnostic> = []
 }
@@ -30,7 +32,7 @@ priv fn ext_wasm_rel_valid(rel: str) -> bool {
         if b == 0 || b == '\\' || b == ':' { return false }
     }
     for seg in std.text.split(rel, "/") {
-        if seg.len() == 0 || seg == ".." { return false }
+        if seg.len() == 0 || seg == ".." || ext_is_win_reserved_segment(seg) { return false }
     }
     true
 }
@@ -119,6 +121,24 @@ priv fn ext_apply_budget_kv(
         }
     } else {
         ext_push_unknown_key(mut diags, strict, line, "[budget]", key)
+    }
+}
+
+/// Apply a key inside the `schema = 2` `[hooks]` table.
+priv fn ext_apply_hooks_kv(
+    mut hooks: ExtHooks,
+    key: str,
+    val: TomlVal,
+    line: u32,
+    strict: bool,
+    mut diags: Vec<ExtDiagnostic>,
+) {
+    if key == "on_show" {
+        if ext_expect_bool(val, line, key, mut diags) is .Some(b) { hooks.on_show = b }
+    } else if key == "on_hide" {
+        if ext_expect_bool(val, line, key, mut diags) is .Some(b) { hooks.on_hide = b }
+    } else {
+        ext_push_unknown_key(mut diags, strict, line, "[hooks]", key)
     }
 }
 
@@ -251,6 +271,7 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
     if m.schema != 2 {
         // `schema = 1` ignores `[[widgets]]` tables completely for compatibility.
         m.widgets.clear()
+        m.hooks = ExtHooks {}
         if seen.has_wasm {
             ext_push_err(mut diags, seen.wasm_line, "ext.manifest.schema_v2_only", "'wasm' requires schema = 2")
         }
@@ -259,6 +280,9 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
         }
         if seen.has_budget {
             ext_push_unknown_key(mut diags, strict, seen.budget_line, "manifest", "[budget]")
+        }
+        if seen.has_hooks {
+            ext_push_unknown_key(mut diags, strict, seen.hooks_line, "manifest", "[hooks]")
         }
         for (ln, k) in seen.v2_caps {
             ext_push_unknown_key(mut diags, strict, ln, "[capabilities]", k)
@@ -276,7 +300,10 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
         if key == "selection_edits" { ext_validate_selection_edits(m, ln, mut diags) }
     }
     if seen.has_wasm && !ext_wasm_rel_valid(m.wasm) {
-        ext_push_err(mut diags, seen.wasm_line, "ext.manifest.invalid_wasm", "invalid wasm path '${m.wasm}' (expected a relative .wasm path without '..')")
+        ext_push_err(mut diags, seen.wasm_line, "ext.manifest.invalid_wasm", "invalid wasm path '${m.wasm}' (expected a relative .wasm path without '..' or reserved Windows device names)")
+    }
+    if m.hooks.any() && m.wasm.len() == 0 {
+        ext_push_err(mut diags, seen.hooks_line, "ext.manifest.hooks_requires_wasm", "[hooks] requires a top-level 'wasm' module")
     }
     for d in seen.widget_diags {
         diags.push(d.clone())
@@ -292,7 +319,7 @@ priv fn ext_validate_v2(mut m: ExtManifest, seen: ExtV2Seen, strict: bool, mut d
             if name.len() == 0 {
                 ext_push_err(mut diags, ln, "ext.manifest.missing_widget_name", "[[widgets]] entry is missing 'name'")
             } else if !ext_slug_valid(name) {
-                ext_push_err(mut diags, ln, "ext.manifest.invalid_widget_name", "widget name '$name' must match [a-z0-9][a-z0-9_-]*")
+                ext_push_err(mut diags, ln, "ext.manifest.invalid_widget_name", ext_slug_invalid_msg("widget name", name))
             } else if seen_widgets.contains(name) {
                 ext_push_err(mut diags, ln, "ext.manifest.duplicate_widget", "duplicate widget name '$name'")
             } else {

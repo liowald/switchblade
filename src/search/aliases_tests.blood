@@ -78,10 +78,10 @@ test "a draft saves, clears, stays unchanged or is refused when another item ans
     assert OverrideStore.get_alias(o, "app:/Applications/Ghostty.app") == "gt"
     assert OverrideStore.get_alias(o, "app:/Applications/Safari.app") == ""
     assert OverrideStore.alias_owner(o, "repo") == "ql:gh"
-    assert alias_verdict(o, "app:/Applications/Safari.app", " SF ") is AliasVerdict.Save { alias: "sf" }
+    assert alias_verdict(o, "app:/Applications/Safari.app", " SF ") is AliasVerdict.Save { aliases } && aliases == ["sf"]
     assert alias_verdict(o, "app:/Applications/Safari.app", "   ") is AliasVerdict.Clear
     assert alias_verdict(o, "app:/Applications/Ghostty.app", "GT") is AliasVerdict.Unchanged
-    assert alias_verdict(o, "app:/Applications/Safari.app", "gt") is AliasVerdict.Taken { owner: "app:/Applications/Ghostty.app" }
+    assert alias_verdict(o, "app:/Applications/Safari.app", "gt") is AliasVerdict.Taken { alias: "gt", owner: "app:/Applications/Ghostty.app" }
     let sorted = alias_pairs_sorted(o)
     assert sorted.len() == 5 && sorted[0].alias == "bye" && sorted[4].alias == "repo"
     assert aliases_count_label(0) == "None" && aliases_count_label(1) == "1 alias" && aliases_count_label(5) == "5 aliases"
@@ -291,7 +291,7 @@ test "Settings › General › Aliases lists every alias with its item; ↵ edit
 
 test "Linux shows Search with Aliases right before Fallback Commands, and the empty Aliases page names Ctrl+K" {
     let rows = settings_active_rows(SettingsSection.Search, "", Platform.Linux)
-    assert rows.len() == 7 && rows[5] == SettingRow.Aliases && rows[6] == SettingRow.FallbackCommands
+    assert rows.len() == 6 && rows[3] == SettingRow.Aliases && rows[4] == SettingRow.FallbackCommands
     provide { TextMeasure.Proportional } {
         let vs = LauncherViewState.new()
         vs.linux_keys = true
@@ -471,7 +471,7 @@ test "Editing in the middle respects UTF-8 selection and leaves room for the suf
     provide { TextMeasure.Proportional } {
         let lay = PopLayout.of(actions_popover_rect(ActionsMenuState { open: true, alias_ed: AliasEditorState { active: true } }))
         let x = alias_input_rect(lay).x + SETTINGS_FIELD_PAD_X
-        assert alias_cursor_at("aéz", lay, x + view_text_w("aé", TYPE_LABEL, 0)) == 3
+        assert alias_cursor_at("aéz", 0, lay, x + view_text_w("aé", TYPE_LABEL, 0)) == 3
     }
 }
 
@@ -576,9 +576,9 @@ test "prefix, fallback and Ask AI actions remove only their owner's alias withou
         provide { AppTest } {
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
-            for q in ["gh project", "unknown query", "ask this"] {
+            for q in ["gh project", "unknown query", "ask this", "find note"] {
                 let st = al_launcher()
-                let owner = if q == "ask this" { fallback_ask_ai_key() } else { "ql:gh" }
+                let owner = if q == "ask this" { fallback_ask_ai_key() } else if q == "find note" { fallback_search_files_key() } else { "ql:gh" }
                 OverrideStore.set_fallback_keys(mut st.overrides, [owner.clone()])
                 OverrideStore.set_alias(mut st.overrides, "zz", owner)
                 OverrideStore.set_alias(mut st.overrides, "gg", "ql:g")
@@ -607,8 +607,7 @@ test "Settings Aliases and Hotkeys manage both bindings and keep each list in ra
             st.overrides = OverrideStore.demo()
             let key = "cmd:clipboard"
             OverrideStore.set_alias(mut st.overrides, "cb", key)
-            st.panel.settings.tab = SettingsSection.Hotkeys
-            st.selected = 3
+            app_settings_select_hotkey(mut st, key)
             app_open_actions(mut st, host)
             assert filter_actions(st.overlay.actions.all_items, "delete").len() == 2
             app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 100)

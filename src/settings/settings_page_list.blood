@@ -37,19 +37,20 @@ priv fn view_emit_slot_scrollbar(mut vs: LauncherViewState, lv: ListViewport, sc
 /// The list `page` shows and how far it is scrolled, or None for a page without one.
 priv fn settings_page_list(page: SettingsPage) -> Option<(ListViewport, f32)> {
     match page {
-        SettingsPage.IgnoredApps { items, scroll, .. } | SettingsPage.IgnoredPatterns { items, scroll, .. } => .Some((ignored_list_viewport(items.len()), scroll))
+        SettingsPage.IgnoredApps { items, scroll, .. } | SettingsPage.IgnoredPatterns { items, scroll, .. } | SettingsPage.FileIncludeFolders { items, scroll, .. } | SettingsPage.FileIgnorePatterns { items, scroll, .. } => .Some((ignored_list_viewport(items.len()), scroll))
         SettingsPage.AiModel { editor } => if editor.has_catalog { .Some((settings_model_viewport(editor.items.len()), editor.scroll)) } else { .None }
         SettingsPage.Aliases { items, scroll, .. } => .Some((aliases_page_viewport(items.len()), scroll))
         SettingsPage.Fallbacks { items, scroll, .. } => .Some((fallbacks_page_viewport(items.len()), scroll))
         SettingsPage.Applications { items, scroll, .. } => .Some((apps_page_viewport(items.len()), scroll))
         SettingsPage.Currency { query, scroll, extra, .. } => .Some((currency_page_viewport(currency_matches(query, extra).len()), scroll))
+        SettingsPage.Group { group, scroll, platform, .. } => .Some((settings_group_viewport(settings_group_rows(group, platform).len()), scroll))
         SettingsPage.None | SettingsPage.OpenCodeUrl { .. } | SettingsPage.OpenCodePassword { .. } | SettingsPage.Hyperkey { .. } => .None
     }
 }
 
 /// The row under the pointer in `page`'s list. The ignore lists and the model picker light their own controls.
 priv fn settings_page_hit_row(page: SettingsPage, px: f32, py: f32) -> Option<u64> {
-    if page is SettingsPage.IgnoredApps { .. } || page is SettingsPage.IgnoredPatterns { .. } || page is SettingsPage.AiModel { .. } { return .None }
+    if page is SettingsPage.IgnoredApps { .. } || page is SettingsPage.IgnoredPatterns { .. } || page is SettingsPage.FileIncludeFolders { .. } || page is SettingsPage.FileIgnorePatterns { .. } || page is SettingsPage.AiModel { .. } { return .None }
     let (lv, y) = settings_page_list(page) ?? return .None
     hit_test_list_row(lv, px, py, y)
 }
@@ -59,6 +60,8 @@ priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage 
     match move page {
         SettingsPage.IgnoredApps { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.IgnoredApps { draft, note, items, scroll: y, undo, caret, anchor }
         SettingsPage.IgnoredPatterns { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.IgnoredPatterns { draft, note, items, scroll: y, undo, caret, anchor }
+        SettingsPage.FileIncludeFolders { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.FileIncludeFolders { draft, note, items, scroll: y, undo, caret, anchor }
+        SettingsPage.FileIgnorePatterns { draft, note, items, scroll: _, undo, caret, anchor } => SettingsPage.FileIgnorePatterns { draft, note, items, scroll: y, undo, caret, anchor }
         SettingsPage.AiModel { editor } => {
             let ed = editor
             ed.scroll = y
@@ -68,6 +71,7 @@ priv fn settings_page_scrolled(move page: SettingsPage, y: f32) -> SettingsPage 
         SettingsPage.Fallbacks { items, sel, scroll: _ } => SettingsPage.Fallbacks { items, sel, scroll: y }
         SettingsPage.Applications { query, items, sel, scroll: _, hidden_n, caret, anchor } => SettingsPage.Applications { query, items, sel, scroll: y, hidden_n, caret, anchor }
         SettingsPage.Currency { query, sel, scroll: _, saved, extra, caret, anchor } => SettingsPage.Currency { query, sel, scroll: y, saved, extra, caret, anchor }
+        SettingsPage.Group { group, sel, scroll: _, platform } => SettingsPage.Group { group, sel, scroll: y, platform }
         other => other
     }
 }
@@ -196,5 +200,6 @@ priv fn view_emit_settings_search_header(mut vs: LauncherViewState, query: str, 
         vs.query_sel_x0 = 0.0
         vs.query_sel_x1 = 0.0
     }
+    vs.query_preedit = QueryPreedit {}
     view_emit_mode_header(mut vs, query, w, placeholder, reserved, SearchInputOptions {}, clip)
 }

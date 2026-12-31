@@ -154,7 +154,7 @@ priv fn onb_eval_memo(query: str, emojis: Vec<EmojiEntry>, usage: UsageStore, no
         .None => ()
     }
     match eval_calc(q) {
-        .Some(a) => return OnbAnswer { kind: "Calculator", title: a.formatted, detail: a.expr },
+        .Some(a) => return OnbAnswer { kind: "Calculator", title: calc_display_in(a.formatted, LocaleFormat {}), detail: a.expr },
         .None => ()
     }
     match eval_convert(q) {
@@ -229,10 +229,10 @@ priv fn app_onboarding_finish(mut st: LauncherState, mut vs: LauncherViewState, 
         app_watch_start(mut st, host)
     }
     if completed {
-        let msg = if st.platform.is_linux() || !st.panel.active_hotkey_registered {
-            "All set"
+        let msg = if !st.panel.active_hotkey_registered {
+            if st.platform.is_linux() { "All set — bind switchblade --toggle to open" } else { "All set" }
         } else {
-            "All set — ${summon_hotkey_display_label(st.platform, st.panel.active_summon_hotkey)} opens Switchblade"
+            "All set — ${summon_hotkey_settings_label(st)} opens Switchblade"
         }
         app_set_toast(mut st, msg, now_ns)
     }
@@ -247,12 +247,13 @@ priv fn app_onboarding_next(mut st: LauncherState, mut vs: LauncherViewState, ho
     }
 }
 
-/// Choose `⌘ Space` (`cmd`) or `⌥ Space` to summon Switchblade, handing ⌘ Space over from Spotlight
-/// when needed.
+/// Choose the primary (`⌘ Space` / `Ctrl+Space`) or alternate (`⌥ Space` / `Alt+Space`) summon
+/// shortcut, handing ⌘ Space over from Spotlight on macOS when needed.
 priv fn app_onboarding_pick_hotkey(mut st: LauncherState, host: HostHandle, cmd: bool, now_ns: u64) needs { AppServices } {
-    if st.platform.is_linux() { return () }
     let want = if cmd { SummonHotkey.CmdSpace } else { SummonHotkey.OptSpace }
-    if st.panel.active_summon_hotkey != want { app_set_summon_hotkey(mut st, host, want, now_ns) }
+    if st.panel.active_summon_hotkey != want || (st.platform.is_linux() && !st.panel.active_hotkey_registered) {
+        app_set_summon_hotkey(mut st, host, want, now_ns)
+    }
     host_haptic(host, HapticKind.Alignment)
     st.dirty = true
 }
@@ -389,7 +390,7 @@ priv fn app_onboarding_click(mut st: LauncherState, mut vs: LauncherViewState, h
         return true
     }
     match st.onb_step() {
-        OnbStep.Deploy => if hit_test_onb_hotkey(px, py, st.platform.is_linux()) is .Some(hi) {
+        OnbStep.Deploy => if hit_test_onb_hotkey(px, py) is .Some(hi) {
             app_onboarding_pick_hotkey(mut st, host, hi == 0, now_ns)
             true
         } else {
@@ -429,7 +430,7 @@ priv fn app_onboarding_personalize_click(mut st: LauncherState, mut vs: Launcher
         return true
     }
     match hit_test_onb_feel(px, py, st.platform.is_linux()) {
-        .Some(OnbFeelHit.Accent { ix }) => { app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix)); true }
+        .Some(OnbFeelHit.Accent { ix }) => { app_settings_set_accent(mut st, host, AccentPreset.from_ix(ix), now_ns); true }
         .Some(OnbFeelHit.Size { ix }) => { app_onboarding_set_scale(mut st, host, ui_scale_slug(ix)); true }
         .Some(OnbFeelHit.Panel { compact }) => { app_onboarding_set_compact(mut st, host, compact); true }
         .Some(OnbFeelHit.Finish { ix }) => { app_settings_set_app_icon(mut st, host, app_icon_slug(ix), now_ns); true }

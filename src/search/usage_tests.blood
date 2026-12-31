@@ -41,18 +41,54 @@ test "50-launch veteran survives 1 misclick and always flips on 2nd deliberate o
     assert b_latched
 }
 
-test "10 launches of runbook never poison r or ru and stay minimal on run" {
+test "10 launches of runbook never poison r and stay minimal and unlatched on ru and run" {
     let u = UsageStore.new()
     let now = 1_800_000_000
     for i: i64 in 0..10 {
         UsageStore.record_launch(mut u, "file:/Users/alex/runbook.md", "runbook", now + i * 60)
     }
     assert UsageStore.query_affinity_eff(u, "file:/Users/alex/runbook.md", "r", now + 700) == 0.0
-    assert UsageStore.query_affinity_eff(u, "file:/Users/alex/runbook.md", "ru", now + 700) == 0.0
+    let ru_eff = UsageStore.query_affinity_eff(u, "file:/Users/alex/runbook.md", "ru", now + 700)
+    assert ru_eff > 0.0 && ru_eff <= 0.13
+    let (ru_cb, ru_latched) = UsageStore.affinity_cb_and_latch(u, "file:/Users/alex/runbook.md", "ru", now + 700)
+    assert !ru_latched && ru_cb <= 100
     let run_eff = UsageStore.query_affinity_eff(u, "file:/Users/alex/runbook.md", "run", now + 700)
-    assert run_eff <= 0.26
+    assert run_eff > ru_eff && run_eff <= 0.26
     let (run_cb, latched) = UsageStore.affinity_cb_and_latch(u, "file:/Users/alex/runbook.md", "run", now + 700)
     assert !latched && run_cb <= 185
+}
+
+test "2-char prefix affinity learns from longer queries, excludes 1-char Unicode, and ignores mismatches (#1553)" {
+    let u = UsageStore.new()
+    let now = 1_800_000_000
+    for i: i64 in 0..3 {
+        UsageStore.record_launch(mut u, "cmd:empty_trash", "empty", now + i * 10)
+    }
+    assert UsageStore.query_affinity_eff(u, "cmd:empty_trash", "e", now + 30) == 0.0
+    assert UsageStore.query_affinity_eff(u, "cmd:empty_trash", "me", now + 30) == 0.0
+    assert UsageStore.query_affinity_eff(u, "cmd:empty_trash", "re", now + 30) == 0.0
+    let em_eff = UsageStore.query_affinity_eff(u, "cmd:empty_trash", "em", now + 30)
+    let emp_eff = UsageStore.query_affinity_eff(u, "cmd:empty_trash", "emp", now + 30)
+    assert em_eff > 0.18 && em_eff < 0.20
+    assert emp_eff > em_eff
+    let (em_cb, em_latched) = UsageStore.affinity_cb_and_latch(u, "cmd:empty_trash", "em", now + 30)
+    assert em_cb > 0 && !em_latched
+
+    // Multi-word queries retain a small, bounded, non-latching prefix signal on 2-char prefixes.
+    let um = UsageStore.new()
+    for i: i64 in 0..3 {
+        UsageStore.record_launch(mut um, "cmd:empty_trash", "empty trash", now + i * 10)
+    }
+    let (mw_cb, mw_latched) = UsageStore.affinity_cb_and_latch(um, "cmd:empty_trash", "em", now + 30)
+    assert mw_cb > 0 && mw_cb < em_cb && !mw_latched
+
+    // Single multi-byte UTF-8 character counts as 1 char (excluded), not 2 bytes.
+    let uu = UsageStore.new()
+    UsageStore.record_launch(mut uu, "cmd:emoji", "é", now)
+    assert uu.affs.len() == 0
+    UsageStore.record_launch(mut uu, "cmd:emoji", "émo", now + 5)
+    assert UsageStore.query_affinity_eff(uu, "cmd:emoji", "é", now + 5) == 0.0
+    assert UsageStore.query_affinity_eff(uu, "cmd:emoji", "ém", now + 5) == 0.25
 }
 
 test "reset_query preserves global frecency, reset_item clears one item, and reset_all wipes usage" {
@@ -134,4 +170,33 @@ test "encode_tsv keeps highest-scoring stats and affinities when above row caps"
     assert UsageStore.has_query_affinity(back_a, "file:/a", last_q, now_end)
     assert UsageStore.has_query_affinity(back_a, "file:/a", "qq_10008", now_end)
     assert !UsageStore.has_query_affinity(back_a, "file:/a", "qq_10000", now_end)
+}
+
+test "record_launch bounds in-memory stats and affinities and keeps indices consistent" {
+    let u = UsageStore.new()
+    let total_u = USAGE_PRUNE_GLOBAL_ROWS + 5
+    for i: u64 in 0..total_u {
+        UsageStore.record_launch(mut u, "file:/mem_${i}", "", 1000 + i.to_i64() * 10)
+        assert u.stats.len() <= USAGE_PRUNE_GLOBAL_ROWS
+    }
+    // Pruned to USAGE_MAX_GLOBAL_ROWS at USAGE_PRUNE_GLOBAL_ROWS + 1, then 4 more inserted.
+    assert u.stats.len() == USAGE_MAX_GLOBAL_ROWS + 4
+    assert !UsageStore.has_item(u, "file:/mem_0")
+    assert !UsageStore.has_item(u, "file:/mem_${USAGE_MAX_GLOBAL_ROWS}")
+    assert UsageStore.has_item(u, "file:/mem_${USAGE_MAX_GLOBAL_ROWS + 1}")
+    let last_u_ts = 1000 + (total_u - 1).to_i64() * 10
+    assert UsageStore.global_score(u, "file:/mem_${total_u - 1}", last_u_ts) == 1.0
+
+    let ua = UsageStore.new()
+    let total_a = USAGE_PRUNE_AFF_ROWS + 3
+    for i: u64 in 0..total_a {
+        UsageStore.record_launch(mut ua, "file:/a", "qm_${10000 + i}", 1000 + i.to_i64() * 10)
+        assert ua.affs.len() <= USAGE_PRUNE_AFF_ROWS
+    }
+    assert ua.affs.len() == USAGE_MAX_AFF_ROWS + 2
+    let last_a_ts = 1000 + (total_a - 1).to_i64() * 10
+    assert !UsageStore.has_query_affinity(ua, "file:/a", "qm_10000", last_a_ts)
+    assert !UsageStore.has_query_affinity(ua, "file:/a", "qm_${10000 + USAGE_MAX_AFF_ROWS}", last_a_ts)
+    assert UsageStore.has_query_affinity(ua, "file:/a", "qm_${10000 + USAGE_MAX_AFF_ROWS + 1}", last_a_ts)
+    assert UsageStore.has_query_affinity(ua, "file:/a", "qm_${10000 + total_a - 1}", last_a_ts)
 }

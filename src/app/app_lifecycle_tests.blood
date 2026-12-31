@@ -354,3 +354,303 @@ test "Windows self-protection, renamed explorer.lnk Quit All guard, and uninstal
         assert !(r.app_lifecycle is .Some(AppLifecycleVerb.Uninstall))
     }
 }
+
+priv layer RefuseLifecycleApps: Apps {
+    fn scan_catalog_raw(cache_path: str) -> str { let _ = cache_path; "" }
+    fn request_rescan(host: HostHandle, discard_cache: bool) -> bool { let _ = host; let _ = discard_cache; false }
+    fn drain_watch_raw(host: HostHandle) -> str { let _ = host; "" }
+    fn running_raw() -> str { "" }
+    fn open_url(path: str) -> bool { let _ = path; true }
+    fn quit_status(target: str, request: Option<AppLifecycleVerb>) -> QuitStatus { let _ = target; let _ = request; .Refused }
+    fn lifecycle(path_or_bid: str, verb: AppLifecycleVerb) -> bool { let _ = path_or_bid; let _ = verb; false }
+    fn unhide(path_or_bid: str) -> bool { let _ = path_or_bid; false }
+    fn apps_for_file_raw(path: str) -> str { let _ = path; "" }
+    fn open_file_with(file_path: str, app_path: str) -> bool { let _ = file_path; let _ = app_path; true }
+    fn watch_start(host: HostHandle, store_home: str, user_home: str, custom_root: str) -> bool { let _ = host; let _ = store_home; let _ = user_home; let _ = custom_root; false }
+    fn watch_stop(host: HostHandle) { let _ = host }
+    fn watch_drain_files(host: HostHandle) -> str { let _ = host; "" }
+}
+
+priv fn live_safari_fixture(platform: Platform) -> LauncherState {
+    let st = test_launcher(ViewMode.Root, false)
+    st.platform = platform
+    st.visible = true
+    st.rt.synthetic_catalog = true
+    st.catalog.cat = alt_fixture_catalog()
+    st.catalog.cmds = builtin_commands_for(platform)
+    st.rows = [row_from_app(st.catalog.cat.apps[0], 0, true, RankReceipt {})]
+    st.selected = 0
+    st
+}
+
+test "refused Hide, Restart, and Restart Frontmost App report failure without hiding the panel" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        provide { RefuseLifecycleApps } {
+            for plat in [Platform.MacOS, Platform.Windows] {
+                let vs = LauncherViewState.new()
+                let st_h = live_safari_fixture(plat)
+                app_handle_key(mut st_h, mut vs, host, 'h', MOD_CMD, 100)
+                assert st_h.overlay.toast == "Couldn’t hide Safari"
+                assert st_h.overlay.feedback.phase is ToastPhase.Failure
+                assert st_h.visible
+
+                let st_r = live_safari_fixture(plat)
+                app_handle_key(mut st_r, mut vs, host, 'r', MOD_CMD, 200)
+                assert st_r.overlay.toast == "Couldn’t restart Safari"
+                assert st_r.overlay.feedback.phase is ToastPhase.Failure
+                assert st_r.visible && !st_r.panel.reset_to_root_on_show
+            }
+
+            let vs = LauncherViewState.new()
+            let st_front = live_safari_fixture(Platform.MacOS)
+            st_front.chat.ctx.app_name = "Safari"
+            app_run_system_action(mut st_front, mut vs, host, SystemAction.RestartFrontmostApp, 300)
+            assert st_front.overlay.toast == "Couldn’t restart Safari"
+            assert st_front.overlay.feedback.phase is ToastPhase.Failure
+            assert st_front.visible && !st_front.panel.reset_to_root_on_show
+
+            let st_q = live_safari_fixture(Platform.MacOS)
+            st_q.chat.ctx.app_name = "Safari"
+            app_run_system_action(mut st_q, mut vs, host, SystemAction.QuitFrontmostApp, 350)
+            assert st_q.overlay.toast == "Couldn’t quit Safari"
+            assert st_q.overlay.feedback.phase is ToastPhase.Failure
+            assert st_q.visible && !st_q.panel.reset_to_root_on_show
+
+            let st_lh = live_safari_fixture(Platform.Linux)
+            app_handle_key(mut st_lh, mut vs, host, 'h', MOD_CMD, 400)
+            assert st_lh.overlay.toast == "Unavailable on Linux"
+            assert st_lh.overlay.feedback.phase is ToastPhase.Failure
+            assert st_lh.visible
+
+            let st_lr = live_safari_fixture(Platform.Linux)
+            app_handle_key(mut st_lr, mut vs, host, 'r', MOD_CMD, 500)
+            assert st_lr.overlay.toast == "Couldn’t restart Safari"
+            assert st_lr.overlay.feedback.phase is ToastPhase.Failure
+            assert st_lr.visible && !st_lr.panel.reset_to_root_on_show
+        }
+
+        // Accepted live requests on macOS still report success and hide the panel on Restart.
+        let vs = LauncherViewState.new()
+        let st_ok_h = live_safari_fixture(Platform.MacOS)
+        app_handle_key(mut st_ok_h, mut vs, host, 'h', MOD_CMD, 600)
+        assert st_ok_h.overlay.toast == "Hid Safari" && st_ok_h.visible
+
+        let st_ok_r = live_safari_fixture(Platform.MacOS)
+        app_handle_key(mut st_ok_r, mut vs, host, 'r', MOD_CMD, 700)
+        assert st_ok_r.overlay.toast == "Restarting Safari…" && !st_ok_r.visible && st_ok_r.panel.reset_to_root_on_show
+    }
+}
+
+test "Linux omits Hide from inline lifecycle rows and app action menus" {
+    let cat = alt_fixture_catalog()
+    let idx = SearchIndex.from_entries([])
+    let usage = UsageStore.new()
+    let ov = OverrideStore.new()
+    let lin_cmds = builtin_commands_for(Platform.Linux)
+    let lin_ctx = RootQueryContext { platform: Platform.Linux, now_s: 1795800000, tz_offset_s: 0, limit: 20 }
+
+    for q in ["hide", "hide mail"] {
+        let rows = build_root_rows(cat, idx, lin_cmds, [], [], [], [], [], usage, ov, q, SearchScope.Root, lin_ctx)
+        for r in rows {
+            assert !(r.app_lifecycle is .Some(AppLifecycleVerb.Hide))
+        }
+    }
+
+    let app_row = row_from_app(cat.apps[0], 0, true, RankReceipt {})
+    let lin_acts = build_actions_for_row(app_row, idx, usage, ov, "safari", 1000, Platform.Linux)
+    assert lin_acts[1].kind is RowActionKind.RestartApp && lin_acts[1].divider_before
+    assert lin_acts[2].kind is RowActionKind.QuitApp && !lin_acts[2].divider_before
+    assert lin_acts[3].kind is RowActionKind.ForceQuitApp && !lin_acts[3].divider_before
+    for a in lin_acts { assert !(a.kind is RowActionKind.HideApp) }
+
+    let lin_quit = build_app_lifecycle_row_actions(AppLifecycleVerb.Quit, false)
+    assert lin_quit[0].kind is RowActionKind.QuitApp && lin_quit[1].kind is RowActionKind.ForceQuitApp
+    assert lin_quit[2].kind is RowActionKind.RestartApp && lin_quit[2].divider_before
+    for a in lin_quit { assert !(a.kind is RowActionKind.HideApp) }
+
+    let lin_restart = build_app_lifecycle_row_actions(AppLifecycleVerb.Restart, false)
+    assert lin_restart[0].kind is RowActionKind.RestartApp
+    assert lin_restart[1].kind is RowActionKind.QuitApp && lin_restart[2].kind is RowActionKind.ForceQuitApp
+    for a in lin_restart { assert !(a.kind is RowActionKind.HideApp) }
+
+    let win_acts = build_actions_for_row(app_row, idx, usage, ov, "safari", 1000, Platform.Windows)
+    assert win_acts[1].kind is RowActionKind.HideApp && win_acts[1].divider_before
+}
+
+test "Quit Frontmost App dispatches graceful quit and guards self, protected shells, and missing targets" {
+    provide { std.sys.Host, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+
+        // macOS: missing, whitespace, uncataloged name-only, self, and protected shell apps never dispatch.
+        let mac_blocked = [
+            "",
+            "9\t1\t   \t   \t\t\t0\n",
+            "9\t2\tUnknownApp\t\t\t\t0\n",
+            "9\t3\tSwitchblade\tanomaly.switchblade\t\t\t0\n",
+            "9\t4\tSwitchblade Dev\tcom.anomaly.switchblade.dev\t\t\t0\n",
+            "9\t5\tFinder\tcom.apple.finder\t\t\t0\n",
+            "9\t6\tFinder\t\t\t\t0\n",
+            "9\t7\tDock\tcom.apple.dock\t\t\t0\n",
+            "9\t8\tSystemUIServer\tcom.apple.systemuiserver\t\t\t0\n",
+            "9\t9\tControl Center\tcom.apple.controlcenter\t\t\t0\n",
+            "9\t10\tSpotlight\tcom.apple.Spotlight\t\t\t0\n",
+            "9\t11\tloginwindow\tcom.apple.loginwindow\t\t\t0\n",
+        ]
+        for wire in mac_blocked {
+            provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: wire.clone() }) } {
+                let st = live_safari_fixture(Platform.MacOS)
+                app_run_system_action(mut st, mut vs, host, SystemAction.QuitFrontmostApp, 100)
+                assert st.overlay.toast == "No frontmost app detected"
+                assert st.visible && !st.panel.reset_to_root_on_show
+            }
+        }
+        assert AppsSimControl.ops().len() == 0
+
+        // macOS: cataloged nested helper matched by name is also blocked via app_is_protected_from_quit_all.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t12\tHelper\tcom.example.helper\t\t\t0\n" }) } {
+            let st = live_safari_fixture(Platform.MacOS)
+            st.catalog.cat = CatalogIndex.parse_tsv(
+                "/Applications/Foo.app/Contents/Helpers/Helper.app\t/Applications/Foo.app/Contents/Helpers/Helper.app\t/Applications\tcom.example.helper\tHelper\t\t\t3\t1\t1\t0",
+                "/Users/demo",
+            )
+            app_run_system_action(mut st, mut vs, host, SystemAction.QuitFrontmostApp, 150)
+            assert st.overlay.toast == "No frontmost app detected" && st.visible
+        }
+        assert AppsSimControl.ops().len() == 0
+
+        // Windows: missing, self, Explorer (full path, bare exe, name-only), and shell hosts never dispatch.
+        let win_blocked = [
+            "",
+            "3\t20\tSwitchblade\tc:\\program files\\switchblade\\switchblade.exe\t\t\t0\n",
+            "3\t21\tFile Explorer\tc:\\windows\\explorer.exe\t\t\t0\n",
+            "3\t22\t\texplorer.exe\t\t\t0\n",
+            "3\t23\tFile Explorer\t\t\t\t0\n",
+            "3\t24\tSearch\tc:\\windows\\systemapps\\microsoft.windows.search\\searchhost.exe\t\t\t0\n",
+            "3\t25\tStartMenuExperienceHost\t\t\t\t0\n",
+        ]
+        for wire in win_blocked {
+            provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: wire.clone() }) } {
+                let st = live_safari_fixture(Platform.Windows)
+                st.catalog.cat = sys_test_windows_catalog()
+                app_run_system_action(mut st, mut vs, host, SystemAction.QuitFrontmostApp, 200)
+                assert st.overlay.toast == "No frontmost app detected"
+                assert st.visible && !st.panel.reset_to_root_on_show
+            }
+        }
+        assert AppsSimControl.ops().len() == 0
+
+        // macOS: eligible cataloged app (from previous summon context) and uncataloged app ID quit gracefully.
+        provide { Apps.Sim } {
+            let st = live_safari_fixture(Platform.MacOS)
+            st.chat.ctx = ContextAttachment.parse_wire("9\t30\tSafari\tcom.apple.Safari\t\t\t0\n")
+            app_run_system_action(mut st, mut vs, host, SystemAction.QuitFrontmostApp, 300)
+            assert st.overlay.toast == "Safari quit" && !st.visible && st.panel.reset_to_root_on_show
+
+            let st_ext = live_safari_fixture(Platform.MacOS)
+            st_ext.chat.ctx = ContextAttachment.parse_wire("9\t31\tCustom\tcom.example.Custom\t\t\t0\n")
+            app_run_system_action(mut st_ext, mut vs, host, SystemAction.QuitFrontmostApp, 350)
+            assert st_ext.overlay.toast == "Custom quit" && !st_ext.visible && st_ext.panel.reset_to_root_on_show
+        }
+
+        // Windows: eligible app from live context quits gracefully via AppLifecycleVerb.Quit.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "3\t40\tNotepad\tc:\\program files\\notepad\\notepad.exe\t\t\t0\n" }) } {
+            let st_win = live_safari_fixture(Platform.Windows)
+            st_win.catalog.cat = sys_test_windows_catalog()
+            app_run_system_action(mut st_win, mut vs, host, SystemAction.QuitFrontmostApp, 400)
+            assert st_win.overlay.toast == "Notepad quit" && !st_win.visible && st_win.panel.reset_to_root_on_show
+        }
+
+        // Linux: unavailable and never dispatches.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "3\t50\tSafari\tcom.apple.Safari\t\t\t0\n" }) } {
+            let st_lin = live_safari_fixture(Platform.Linux)
+            app_run_system_action(mut st_lin, mut vs, host, SystemAction.QuitFrontmostApp, 500)
+            assert st_lin.overlay.toast == "Unavailable on Linux" && st_lin.visible
+        }
+
+        assert AppsSimControl.ops() == [
+            "quit:/Applications/Safari.app",
+            "quit:com.example.Custom",
+            "quit:C:\\Program Files\\Notepad\\notepad.exe",
+        ]
+    }
+}
+
+test "Quit Frontmost App global hotkey quits the live frontmost app without opening the launcher" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.MacOS
+        st.visible = false
+        st.rt.synthetic_catalog = true
+        st.catalog.cat = alt_fixture_catalog()
+        st.catalog.cmds = builtin_commands_for(Platform.MacOS)
+        // Stale cached context must be overridden by the live frontmost snapshot.
+        st.chat.ctx = ContextAttachment.parse_wire("9\t10\tSlack\tcom.tinyspeck.slackmacgap\t\t\t0\n")
+        assert system_action_view(SystemAction.QuitFrontmostApp) is .None
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:quit_frontmost_app", 12, MOD_CTRL | MOD_ALT | MOD_CMD, "⌃⌥⌘Q")
+
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t42\tSafari\tcom.apple.Safari\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "Safari quit"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+
+        // Protected frontmost app (Finder) is a no-op and stays hidden.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t99\tFinder\tcom.apple.finder\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "No frontmost app detected"
+            assert AppsSimControl.ops() == ["quit:/Applications/Safari.app"]
+        }
+    }
+}
+
+test "Windows hidden hotkey for Quit and Restart Frontmost App uses live context and never falls back to stale app" {
+    provide { std.sys.Host, std.os.Libc, AppsSimStore, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.platform = Platform.Windows
+        st.visible = false
+        st.rt.synthetic_catalog = true
+        st.catalog.cat = sys_test_windows_catalog()
+        st.catalog.cmds = builtin_commands_for(Platform.Windows)
+        // Stale cached summon context pointing at Slack must never be targeted while hidden.
+        st.chat.ctx = ContextAttachment.parse_wire("3\t10\tSlack\tc:\\program files\\slack\\slack.exe\t\t\t0\n")
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:quit_frontmost_app", 12, MOD_CTRL | MOD_ALT, "Ctrl+Alt+Q")
+        OverrideStore.set_hotkey(mut st.overrides, "cmd:restart_frontmost_app", 15, MOD_CTRL | MOD_ALT, "Ctrl+Alt+R")
+
+        // Empty live read (NULL foreground, Switchblade window, or headless) fails closed for both commands.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            hk_fire_custom(mut st, mut vs, host, 1)
+            assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            assert AppsSimControl.ops().len() == 0
+        }
+
+        // Protected Windows shell windows (Explorer and packaged SearchHost AUMID) never quit.
+        for wire in [
+            "9\t41\texplorer\tC:\\Windows\\explorer.exe\t\t\t0\n",
+            "9\t42\tSearchHost\tMicrosoft.Windows.Search_cw5n1h2txyewy!CortanaUI\t\t\t0\n",
+        ] {
+            provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: wire.clone() }) } {
+                hk_fire_custom(mut st, mut vs, host, 0)
+                assert !st.visible && st.overlay.toast == "No frontmost app detected"
+            }
+        }
+        assert AppsSimControl.ops().len() == 0
+
+        // Live status-9 metadata from switchblade_mac_ax_read_context targets Notepad, not stale Slack.
+        provide { Apps.Sim, Input.Stub(InputStubConfig { ax_context: "9\t40\tnotepad\tC:\\Program Files\\Notepad\\notepad.exe\t\t\t0\n" }) } {
+            hk_fire_custom(mut st, mut vs, host, 0)
+            assert !st.visible && !st.panel.pending_show
+            assert st.overlay.toast == "Notepad quit"
+            assert AppsSimControl.ops() == ["quit:C:\\Program Files\\Notepad\\notepad.exe"]
+        }
+    }
+}

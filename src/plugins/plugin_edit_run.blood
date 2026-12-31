@@ -168,7 +168,7 @@ priv fn app_plugin_edit_wake(mut st: LauncherState, mut vs: LauncherViewState, h
     match st.live.plugin_edit.stage {
         .Idle => return false
         .Capturing => {
-            let ctx = ContextAttachment.parse_wire(host_ax_read_context(host))
+            let ctx = ContextAttachment.parse_wire(Input.ai_edit_context(host))
             app_plugin_edit_captured(mut st, mut vs, host, ctx, now_ns)
         }
         .Replacing => {

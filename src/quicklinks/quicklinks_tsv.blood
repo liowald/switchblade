@@ -8,6 +8,7 @@ priv struct QuicklinkTsvRow {
     url: str
     symbol: str
     app: str
+    label: str
 }
 
 /// One TSV line as a row; `#` comments, blanks, unsafe schemes, and short rows give None.
@@ -21,7 +22,7 @@ priv fn quicklink_parse_line(line: str) -> Option<QuicklinkTsvRow> {
         return if keyword.len() == 0 {
             .None
         } else {
-            .Some(QuicklinkTsvRow { remove: true, keyword, name: "", url: "", symbol: "", app: "" })
+            .Some(QuicklinkTsvRow { remove: true, keyword, name: "", url: "", symbol: "", app: "", label: "" })
         }
     }
     if fields.len() < 3 { return .None }
@@ -33,10 +34,11 @@ priv fn quicklink_parse_line(line: str) -> Option<QuicklinkTsvRow> {
         QUICKLINK_DEFAULT_SYMBOL
     }
     let app: str = if fields.len() >= 5 && quicklink_app_allowed(std.text.trim(fields[4])) { std.text.trim(fields[4]) } else { "" }
+    let label: str = if fields.len() >= 6 { std.text.trim(fields[5]) } else { "" }
     if raw_key.len() == 0 || name.len() == 0 || !quicklink_url_allowed(url) {
         .None
     } else {
-        .Some(QuicklinkTsvRow { remove: false, keyword: raw_key, name, url, symbol, app })
+        .Some(QuicklinkTsvRow { remove: false, keyword: raw_key, name, url, symbol, app, label })
     }
 }
 
@@ -58,12 +60,12 @@ priv fn merge_quicklinks_tsv(raw: str) -> Vec<Quicklink> {
                     if row.remove {
                         let _ = (try links.remove(at)).ok()
                     } else {
-                        links[at] = quicklink_make(links[at].id.raw, QuicklinkInput { keyword: row.keyword.clone(), name: row.name.clone(), url: row.url.clone(), symbol: row.symbol.clone(), app: row.app.clone() })
+                        links[at] = quicklink_make(links[at].id.raw, QuicklinkInput { keyword: row.keyword.clone(), name: row.name.clone(), url: row.url.clone(), symbol: row.symbol.clone(), app: row.app.clone(), label: row.label.clone() })
                     }
                 }
                 .None => {
                     if !row.remove {
-                        links.push(quicklink_make(links.len().to_u32(), QuicklinkInput { keyword: row.keyword.clone(), name: row.name.clone(), url: row.url.clone(), symbol: row.symbol.clone(), app: row.app.clone() }))
+                        links.push(quicklink_make(links.len().to_u32(), QuicklinkInput { keyword: row.keyword.clone(), name: row.name.clone(), url: row.url.clone(), symbol: row.symbol.clone(), app: row.app.clone(), label: row.label.clone() }))
                     }
                 }
             }
@@ -91,6 +93,66 @@ priv fn quicklink_tsv_clean(s: str) -> str {
     std.text.trim(bytes_into_str(out))
 }
 
+/// True when `scheme` is a known URI scheme that stays a scheme even when followed by digits in `1..=65535`.
+@budget(max_heap_allocs: 0)
+priv fn quicklink_is_reserved_scheme(scheme: str) -> bool {
+    std.text.eq_ignore_ascii_case(scheme, "tel")
+        || std.text.eq_ignore_ascii_case(scheme, "sms")
+        || std.text.eq_ignore_ascii_case(scheme, "fax")
+        || std.text.eq_ignore_ascii_case(scheme, "callto")
+        || std.text.eq_ignore_ascii_case(scheme, "sip")
+        || std.text.eq_ignore_ascii_case(scheme, "sips")
+        || std.text.eq_ignore_ascii_case(scheme, "facetime")
+        || std.text.eq_ignore_ascii_case(scheme, "facetime-audio")
+        || std.text.eq_ignore_ascii_case(scheme, "http")
+        || std.text.eq_ignore_ascii_case(scheme, "https")
+        || std.text.eq_ignore_ascii_case(scheme, "file")
+        || std.text.eq_ignore_ascii_case(scheme, "javascript")
+        || std.text.eq_ignore_ascii_case(scheme, "data")
+        || std.text.eq_ignore_ascii_case(scheme, "vbscript")
+        || std.text.eq_ignore_ascii_case(scheme, "about")
+        || std.text.eq_ignore_ascii_case(scheme, "blob")
+        || std.text.eq_ignore_ascii_case(scheme, "mailto")
+}
+
+/// True when `s` starts with a bare `host:port` (TCP port `1..=65535`, no leading zero),
+/// such as `localhost:3000`, `nas:5000/docs`, `127.0.0.1:8080`, or `example.com:8080/x`.
+@budget(max_heap_allocs: 0)
+priv fn quicklink_is_bare_host_port(s: str) -> bool {
+    if s.len() < 4 || !std.text.is_ascii_alnum(s.byte(0)) { return false }
+    let colon: u64 = 0
+    let has_alpha = std.text.is_ascii_alpha(s.byte(0))
+    let has_dot = false
+    for i: u64 in 1..s.len() {
+        let b = s.byte(i)
+        if b == ':' { colon = i; break () }
+        if std.text.is_ascii_alpha(b) {
+            has_alpha = true
+        } else if b == '.' {
+            has_dot = true
+        } else if !std.text.is_ascii_digit(b) && b != '-' {
+            return false
+        }
+    }
+    if colon < 2 || (!has_alpha && !has_dot) || !std.text.is_ascii_alnum(s.byte(colon - 1)) {
+        return false
+    }
+    if !has_dot && quicklink_is_reserved_scheme(s[0..colon]) { return false }
+    let p = colon + 1
+    if p >= s.len() || s.byte(p) == '0' { return false }
+    let port: u64 = 0
+    let digits: u64 = 0
+    while p < s.len() {
+        let b = s.byte(p)
+        if b == '/' || b == '?' || b == '#' { break () }
+        if !std.text.is_ascii_digit(b) || digits >= 5 { return false }
+        port = port * 10 + (b - '0').to_u64()
+        digits = digits + 1
+        p = p + 1
+    }
+    digits > 0 && port >= 1 && port <= 65535
+}
+
 /// True when `s` starts with an RFC 3986 `scheme:` rather than a bare `host:port`.
 @budget(max_heap_allocs: 0)
 priv fn quicklink_has_uri_scheme(s: str) -> bool {
@@ -105,35 +167,48 @@ priv fn quicklink_has_uri_scheme(s: str) -> bool {
         if !ok { return false }
     }
     if colon == 0 { return false }
-    // Keep bare host:port (e.g. example.com:8080/x, localhost:3000/a.b) eligible for https://.
-    let p = colon + 1
-    let digits: u64 = 0
-    while p < s.len() {
-        let b = s.byte(p)
-        if b == '/' || b == '?' || b == '#' { break () }
-        if b < '0' || b > '9' { return true }
-        digits = digits + 1
-        p = p + 1
-    }
-    digits == 0
+    // Keep bare host:port (e.g. localhost:3000, nas:5000, example.com:8080/x) eligible for https://.
+    !quicklink_is_bare_host_port(s)
 }
 
-/// Normalize a user-entered quicklink URL: auto-prefixes `https://` for bare `host.tld/...` inputs.
+/// True when `s` contains `://` before any `/`, `?`, or `#` (unlike `web.archive.org/web/https://...`).
+@budget(max_heap_allocs: 0)
+priv fn quicklink_has_scheme_sep(s: str) -> bool {
+    for i: u64 in 0..s.len() {
+        let b = s.byte(i)
+        if b == '/' || b == '?' || b == '#' { return false }
+        if b == ':' && i + 2 < s.len() && s.byte(i + 1) == '/' && s.byte(i + 2) == '/' {
+            return true
+        }
+    }
+    false
+}
+
+/// Normalize a user-entered quicklink target: auto-prefixes `https://` for bare `host.tld/...`
+/// and `host:port` inputs while leaving paths, path-like prefixes, and explicit URI schemes untouched.
 priv fn quicklinks_normalize_url(raw: str) -> str {
     let trimmed = quicklink_tsv_clean(raw)
-    if trimmed.len() == 0 || quicklink_url_allowed(trimmed) || std.text.contains(trimmed, "://") || quicklink_has_uri_scheme(trimmed) {
-        trimmed
-    } else if std.text.contains(trimmed, ".") && !std.text.contains(trimmed, " ") {
+    if trimmed.len() == 0 || quicklink_is_path(trimmed) { return trimmed }
+    let probe = quicklink_probe_template(trimmed)
+    if quicklink_has_scheme_sep(probe) || quicklink_has_uri_scheme(probe) {
+        return trimmed
+    }
+    let b0 = probe.byte(0)
+    let path_like = b0 == '/' || b0 == '\\' || b0 == '~' || b0 == '.'
+    let auth_end = std.text.skip_bytes(probe, 0, |b: u8| -> bool { b != '/' && b != '?' && b != '#' })
+    let has_host = std.text.contains(probe[0..auth_end], ".") || quicklink_is_bare_host_port(probe)
+    if !path_like && has_host && !std.text.contains(probe, " ") {
         "https://$trimmed"
     } else {
         trimmed
     }
 }
 
-/// Validate a quicklink's keyword, name, and URL; returns "" when valid or a concise error message.
+/// Validate a quicklink's keyword, name, and target; returns "" when valid or a concise error message.
 priv fn quicklink_validate(input: QuicklinkInput) -> str {
     let kw = quicklink_tsv_clean(input.keyword)
     let nm = quicklink_tsv_clean(input.name)
+    let raw_url = std.text.trim(input.url)
     let url = quicklinks_normalize_url(input.url)
     if kw.len() == 0 {
         "Enter a keyword (e.g. docs)"
@@ -143,8 +218,8 @@ priv fn quicklink_validate(input: QuicklinkInput) -> str {
         "Keyword cannot start with - or #"
     } else if nm.len() == 0 {
         "Enter a name"
-    } else if !quicklink_url_allowed(url) {
-        "URL must start with https:// or http://"
+    } else if quicklink_has_ctrl(raw_url) || !quicklink_url_allowed(url) {
+        QUICKLINK_INVALID_TARGET_ERR
     } else if !quicklink_app_allowed(quicklink_tsv_clean(input.app)) {
         "App name cannot start with -"
     } else {
@@ -169,6 +244,7 @@ priv fn quicklinks_upsert(links: Vec<Quicklink>, orig_keyword: str, input: Quick
     let sym_clean = quicklink_tsv_clean(input.symbol)
     let sym = if sym_clean.len() > 0 { sym_clean } else { QUICKLINK_DEFAULT_SYMBOL }
     let app_clean = quicklink_tsv_clean(input.app)
+    let label_clean = quicklink_tsv_clean(input.label)
     let out = links.clone()
     if orig_low.len() > 0 && orig_low != kw_low {
         if quicklink_find_idx(out, orig_low) is .Some(oi) {
@@ -176,9 +252,9 @@ priv fn quicklinks_upsert(links: Vec<Quicklink>, orig_keyword: str, input: Quick
         }
     }
     if quicklink_find_idx(out, kw_low) is .Some(ki) {
-        out[ki] = quicklink_make(0, QuicklinkInput { keyword: kw, name: nm, url, symbol: sym, app: app_clean })
+        out[ki] = quicklink_make(0, QuicklinkInput { keyword: kw, name: nm, url, symbol: sym, app: app_clean, label: label_clean })
     } else {
-        out.push(quicklink_make(0, QuicklinkInput { keyword: kw, name: nm, url, symbol: sym, app: app_clean }))
+        out.push(quicklink_make(0, QuicklinkInput { keyword: kw, name: nm, url, symbol: sym, app: app_clean, label: label_clean }))
     }
     quicklink_reindex(mut out)
     (out, "")
@@ -194,12 +270,20 @@ priv fn quicklinks_delete(links: Vec<Quicklink>, keyword: str) -> Vec<Quicklink>
 }
 
 priv fn quicklink_row_text(link: Quicklink) -> str {
-    let app = if link.app.len() > 0 { "\t${link.app}" } else { "" }
-    "${link.keyword}\t${link.name}\t${link.url}\t${link.symbol}$app"
+    let base = "${quicklink_tsv_clean(link.keyword)}\t${quicklink_tsv_clean(link.name)}\t${quicklink_tsv_clean(link.url)}\t${quicklink_tsv_clean(link.symbol)}"
+    let app = quicklink_tsv_clean(link.app)
+    let label = quicklink_tsv_clean(link.label)
+    if label.len() > 0 {
+        "$base\t$app\t$label"
+    } else if app.len() > 0 {
+        "$base\t$app"
+    } else {
+        base
+    }
 }
 
 priv fn same_quicklink(a: Quicklink, b: Quicklink) -> bool {
-    a.keyword == b.keyword && a.url == b.url && a.name == b.name && a.app == b.app && a.symbol == b.symbol
+    a.keyword == b.keyword && a.url == b.url && a.name == b.name && a.app == b.app && a.symbol == b.symbol && a.label == b.label
 }
 
 /// Keep other rows and comments byte-for-byte. Rewrite an edit in place so that its
@@ -270,7 +354,7 @@ priv fn quicklinks_changed_tsv(raw: str, before: Vec<Quicklink>, next: Vec<Quick
 priv fn quicklinks_encode_tsv(links: Vec<Quicklink>) -> str {
     let builtins = builtin_quicklinks()
     let out = std.bytes.Bytes.with_capacity(512)
-    out.push_str("# Switchblade quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app, one per line.\n")
+    out.push_str("# Switchblade quicklinks: keyword<TAB>name<TAB>url<TAB>optional SF Symbol<TAB>optional app<TAB>optional label, one per line.\n")
     out.push_str("# {query} in a URL takes what you type after the keyword; a line \"-keyword\" removes a built-in.\n")
     out.push_str("# The app (e.g. Safari, Firefox, Arc) opens the link instead of the default browser.\n")
     for b in builtins {
@@ -282,14 +366,12 @@ priv fn quicklinks_encode_tsv(links: Vec<Quicklink>) -> str {
         let same_builtin = match quicklink_find_idx(builtins, link.keyword_lower) {
             .Some(bi) => {
                 let b = builtins[bi]
-                b.keyword == link.keyword && b.name == link.name && b.url == link.url && b.symbol == link.symbol && link.app.len() == 0
+                b.keyword == link.keyword && b.name == link.name && b.url == link.url && b.symbol == link.symbol && link.app.len() == 0 && link.label.len() == 0
             }
             .None => false
         }
         if !same_builtin {
-            out.push_str("${quicklink_tsv_clean(link.keyword)}\t${quicklink_tsv_clean(link.name)}\t${quicklink_tsv_clean(link.url)}\t${quicklink_tsv_clean(link.symbol)}")
-            let app = quicklink_tsv_clean(link.app)
-            if app.len() > 0 { out.push_str("\t$app") }
+            out.push_str(quicklink_row_text(link))
             out.push_str("\n")
         }
     }

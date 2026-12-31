@@ -17,6 +17,10 @@ pub struct AppListItem {
 pub fn OverrideStore.unhide(mut o: OverrideStore, key: str) -> bool {
     if o.hidden_keys.remove(key) is .None { return false }
     o.hidden.retain(|h: str| -> bool { h != key })
+    if std.text.starts_with(key, "file:") && key.len() > 5 {
+        let p = key[5..key.len()].clone()
+        o.hidden_file_paths.retain(|hp: str| -> bool { hp != p })
+    }
     true
 }
 
@@ -34,7 +38,7 @@ priv fn apps_hidden_label(n: u64) -> str { if n == 0 { "All shown" } else { "$n 
 /// Whether every search term is in the app's name, other names or alias, or starts the word Hidden its row shows.
 priv fn settings_app_matches(a: AppRecord, alias: str, hidden: bool, terms: Vec<str>) -> bool {
     for t in terms {
-        if a.title_lower.contains(t) || alias.contains(t) || (hidden && "hidden".starts_with(t)) { continue }
+        if a.title_lower.contains(t) || idx_lower(alias).contains(t) || (hidden && "hidden".starts_with(t)) { continue }
         let other = for alt in a.alts_lower { if alt.contains(t) { break true } } else { false }
         if !other { return false }
     }

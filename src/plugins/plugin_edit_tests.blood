@@ -33,7 +33,9 @@ pub layer Store.EditFixture: Store {
     }
     fn write_config(_home: str, _name: str, _text: str) -> bool { false }
     fn read_private(_path: str) -> str { "" }
+    fn read_private_bytes(_path: str) -> BytesRead { .Missing }
     fn write_private(_path: str, _text: str) -> bool { false }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
     fn unlink(_path: str) {}
 }
 

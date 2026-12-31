@@ -14,9 +14,17 @@ pub struct ImportUndo {
     pub file: str = ""
     pub before: str = ""
     pub after: str = ""
+    /// Cached clip image/preview paths evicted by a clipboard import, kept until undo runs or expires.
+    pub deferred_unlinks: Vec<str> = []
 }
 
 priv fn import_items(raw: str) -> MigrationBatch {
+    if raw.starts_with(LAUNCHER_IMPORT_ERR_TAG) {
+        return MigrationBatch { issue: raw[LAUNCHER_IMPORT_ERR_TAG.len()..raw.len()].clone() }
+    }
+    if raw.starts_with(LAUNCHER_IMPORT_RAY_TAG) {
+        return import_rayconfig_decode_json(raw[LAUNCHER_IMPORT_RAY_TAG.len()..raw.len()])
+    }
     if raw.starts_with(LAUNCHER_IMPORT_CSV_TAG) {
         return import_decode_text(raw[LAUNCHER_IMPORT_CSV_TAG.len()..raw.len()], "import.csv", ImportFormat.Csv).1
     }
@@ -85,7 +93,7 @@ priv fn import_link(mut links: Vec<Quicklink>, item: MigrationItem, kw: str, mut
     }
     links.push(Quicklink {
         id: QuicklinkId { raw: links.len().to_u32() }, keyword: kw.clone(), keyword_lower: low,
-        name: item.name.clone(), name_lower: std.text.lower(item.name), symbol: "globe", url: item.value.clone(), app: item.app.clone(),
+        name: item.name.clone(), name_lower: idx_lower(item.name), symbol: "globe", url: item.value.clone(), app: item.app.clone(),
     })
     buf.push_str("$kw\t${item.name}\t${item.value}\tglobe")
     if item.app.len() > 0 { buf.push_str("\t${item.app}") }

@@ -4,6 +4,12 @@ namespace switchblade
 
 priv const EMOJI_SCORE_NAME_EXACT: u64 = 10000
 priv const EMOJI_SCORE_NAME_PREFIX: u64 = 6000
+priv const EMOJI_REGIONAL_A: u32 = 0x1F1E6
+priv const EMOJI_REGIONAL_Z: u32 = 0x1F1FF
+/// Exact two-letter ISO flag code (plus `uk` for `🇬🇧`), above name-word hits (4000 + 350) so `:us:`
+/// and `:uk:` beat `Flag Of The US Virgin Islands` and `Flag Of Ukraine`, and below name-prefix
+/// hits (5800+) so `fi` still ranks `Fire` first.
+priv const EMOJI_SCORE_FLAG_CODE: u64 = 5000
 priv const EMOJI_SCORE_NAME_WORD: u64 = 4000
 priv const EMOJI_SCORE_NAME_SUB: u64 = 2400
 priv const EMOJI_SCORE_FULL_NAME_BONUS: u64 = 2000
@@ -22,10 +28,11 @@ priv const EMOJI_FUZZY_MIN_TERM: u64 = 3
 priv const EMOJI_FUZZY_MAX_TERM: u64 = 32
 priv const EMOJI_TYPO_MIN_TERM: u64 = 4
 priv const EMOJI_TYPO_TOKEN_MAX: u64 = 24
+/// An empty query lists recently used emoji and combos above unused saved combos (`2`) and the
+/// rest of the catalog (`1`), and below `EMOJI_FAV_EMPTY_BASE`.
 priv const EMOJI_RECENT_BASE: u64 = 10000
 priv const EMOJI_CURATED_BONUS: u64 = 350
-/// An empty query lists saved combos first, above every recent pick.
-priv const EMOJI_COMBO_EMPTY_BASE: u64 = 1 << 40
+priv const EMOJI_COMBO_EMPTY_BASE: u64 = 2
 
 @derive(Eq, Copy)
 pub struct EmojiId {
@@ -118,7 +125,7 @@ priv fn emoji_usage_key(glyph: str) -> str {
 }
 
 priv fn emoji_is_shortcode_byte(b: u8) -> bool {
-    std.text.is_ascii_alnum(b) || b == '_' || b == '-'
+    std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '+'
 }
 
 priv fn emoji_is_word_sep(b: u8) -> bool {
@@ -129,7 +136,7 @@ priv fn emoji_is_query_sep(b: u8) -> bool {
     std.text.is_ascii_space(b) || b == '_' || b == '-'
 }
 
-/// True for `:word` or `:word:` queries (leading `:`, optional trailing `:`, ASCII alnum/`_`/`-`).
+/// True for `:word` or `:word:` queries (leading `:`, optional trailing `:`, ASCII alnum/`_`/`-`/`+`).
 priv fn is_emoji_shortcode_query(query: str) -> bool {
     if query.len() < 2 || query.byte(0) != ':' {
         false
@@ -323,9 +330,34 @@ priv fn emoji_score_vibes(vibes: str, term: str) -> u64 {
     }
 }
 
+/// Lowercase two-letter ISO code when `glyph` is a pair of Unicode regional indicator symbols.
+priv fn emoji_flag_code_bytes(glyph: str) -> Option<(u8, u8)> {
+    if glyph.len() != 8 { return .None }
+    let d0 = std.text.decode_char(glyph, 0)
+    if d0.len != 4 { return .None }
+    let d1 = std.text.decode_char(glyph, 4)
+    if d1.len != 4 { return .None }
+    let c0: u32 = d0.c
+    let c1: u32 = d1.c
+    if c0 < EMOJI_REGIONAL_A || c0 > EMOJI_REGIONAL_Z || c1 < EMOJI_REGIONAL_A || c1 > EMOJI_REGIONAL_Z {
+        return .None
+    }
+    .Some(((c0 - EMOJI_REGIONAL_A).to_u8() + 'a', (c1 - EMOJI_REGIONAL_A).to_u8() + 'a'))
+}
+
+priv fn emoji_matches_flag_code(glyph: str, term: str) -> bool {
+    if term.len() != 2 { return false }
+    let (a, b) = emoji_flag_code_bytes(glyph) ?? return false
+    let t0 = term.byte(0)
+    let t1 = term.byte(1)
+    (t0 == a && t1 == b) || (a == 'g' && b == 'b' && t0 == 'u' && t1 == 'k')
+}
+
 priv fn emoji_score_term(e: EmojiEntry, term: str) -> u64 {
     if e.glyph == term {
         EMOJI_SCORE_NAME_EXACT
+    } else if emoji_matches_flag_code(e.glyph, term) {
+        EMOJI_SCORE_FLAG_CODE
     } else {
         let name_score = emoji_score_name(e.name_lower, term)
         if name_score > 0 {
@@ -430,6 +462,8 @@ priv fn emoji_fuzzy_score_term(e: EmojiEntry, term: str, char_ok: bool, typo_ok:
 priv fn emoji_score_single_survivor(e: EmojiEntry, term: str, glyph_hit: bool) -> u64 {
     let strict: u64 = if glyph_hit || e.name_compact == term {
         EMOJI_SCORE_NAME_EXACT
+    } else if emoji_matches_flag_code(e.glyph, term) {
+        EMOJI_SCORE_FLAG_CODE
     } else {
         let sc = emoji_score_name(e.name_lower, term)
         if sc > 0 {
@@ -513,6 +547,12 @@ priv fn emoji_usage_boost(
     if raw_lower == clean { clean_boost } else { std.num.max(UsageStore.boost_for(usage, key, raw_lower, now_s), clean_boost) }
 }
 
+@derive(Copy)
+priv struct EmojiRecent {
+    emoji_idx: u64
+    weight: f64
+}
+
 priv fn emoji_rank_empty(
     catalog: Vec<EmojiEntry>,
     usage: UsageStore,
@@ -523,18 +563,49 @@ priv fn emoji_rank_empty(
     if usage.stats.len() == 0 {
         let hits: Vec<EmojiHit> = Vec.with_capacity(cap)
         for i: u64 in 0..catalog.len() {
-            if hits.len() < cap && catalog[i].category == EmojiCategory.Combos { hits.push(EmojiHit { emoji_idx: i, score: 2 }) }
+            if hits.len() < cap && catalog[i].category == EmojiCategory.Combos {
+                hits.push(EmojiHit { emoji_idx: i, score: EMOJI_COMBO_EMPTY_BASE })
+            }
         }
         for i: u64 in 0..catalog.len() {
-            if hits.len() < cap && catalog[i].category != EmojiCategory.Combos { hits.push(EmojiHit { emoji_idx: i, score: 1 }) }
+            if hits.len() < cap && catalog[i].category != EmojiCategory.Combos {
+                hits.push(EmojiHit { emoji_idx: i, score: 1 })
+            }
         }
         hits
     } else {
-        let hits: Vec<EmojiHit> = Vec.with_capacity(cap)
+        // Rank used emoji and combos together by exact decayed score so picks made seconds apart
+        // do not tie under `suggestion_score`'s milli-unit truncation (~20 min per step).
+        let recents: Vec<EmojiRecent> = Vec.new()
+        let unused_combos: Vec<u64> = Vec.new()
+        let unused_rest: Vec<u64> = Vec.with_capacity(cap)
         for i: u64 in 0..catalog.len() {
-            let sugg = UsageStore.suggestion_score(usage, catalog[i].usage_key, now_s)
-            let score = if catalog[i].category == EmojiCategory.Combos { EMOJI_COMBO_EMPTY_BASE + sugg } else if sugg > 0 { EMOJI_RECENT_BASE + sugg } else { 1 }
-            hits.insert_top_k(move EmojiHit { emoji_idx: i, score: score }, limit, |a: EmojiHit, b: EmojiHit| -> bool { a.score > b.score })
+            let w = UsageStore.global_score(usage, catalog[i].usage_key, now_s)
+            if w >= USAGE_RECENT_THRESHOLD {
+                recents.push(EmojiRecent { emoji_idx: i, weight: w })
+            } else if catalog[i].category == EmojiCategory.Combos {
+                if unused_combos.len() < cap { unused_combos.push(i) }
+            } else if unused_rest.len() < cap {
+                unused_rest.push(i)
+            }
+        }
+        recents.sort_by(|a: EmojiRecent, b: EmojiRecent| -> std.Ordering {
+            if a.weight > b.weight { std.Ordering.Less }
+            else if a.weight < b.weight { std.Ordering.Greater }
+            else { std.Ord.cmp(a.emoji_idx, b.emoji_idx) }
+        })
+        let hits: Vec<EmojiHit> = Vec.with_capacity(cap)
+        let recent_n = recents.len()
+        for r: u64 in 0..std.num.min(recent_n, cap) {
+            hits.push(EmojiHit { emoji_idx: recents[r].emoji_idx, score: EMOJI_RECENT_BASE + (recent_n - r) })
+        }
+        for i in unused_combos {
+            if hits.len() >= cap { break }
+            hits.push(EmojiHit { emoji_idx: i, score: EMOJI_COMBO_EMPTY_BASE })
+        }
+        for i in unused_rest {
+            if hits.len() >= cap { break }
+            hits.push(EmojiHit { emoji_idx: i, score: 1 })
         }
         hits
     }

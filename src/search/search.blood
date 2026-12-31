@@ -19,9 +19,9 @@ priv fn find_sub_from(hay: str, needle: str, start: u64) -> Option<u64> {
     std.text.find_sub_in(hay, start, hay.len(), needle)
 }
 
-/// Split and lowercase whitespace-separated query terms.
+/// Split, lowercase, and NFC-normalize whitespace-separated query terms.
 priv fn split_query_terms(query: str) -> Vec<str> {
-    std.text.split_whitespace(std.text.lower(query))
+    std.text.split_whitespace(idx_lower(query))
 }
 
 @derive(Copy)
@@ -69,8 +69,52 @@ priv fn f2p_word_start_has_byte_hi(low: str, ws_hi: u64, c: u8) -> bool {
     false
 }
 
-priv fn f2p_is_hidden(hidden_keys: Map<str, bool>, path: str) -> bool {
-    hidden_keys.len() > 0 && hidden_keys.contains_str("file:$path")
+priv fn f2p_is_excluded(hidden_paths: Vec<str>, ignore_patterns: Vec<str>, platform: Platform, entry: FileEntry) -> bool {
+    (hidden_paths.len() > 0 || ignore_patterns.len() > 0) && file_is_excluded(hidden_paths, ignore_patterns, entry.path, entry.kind is EntryKind.Dir, platform)
+}
+
+@inline
+priv fn f2p_skip_entry(hidden_paths: Vec<str>, ignore_patterns: Vec<str>, platform: Platform, files_only: bool, entry: FileEntry) -> bool {
+    (files_only && (entry.kind is EntryKind.Dir || entry.path.len() == 0))
+        || f2p_is_excluded(hidden_paths, ignore_patterns, platform, entry)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn f2p_term_matches_home(t: str, home_lower: str, win: bool) -> bool {
+    let hlen = home_lower.len()
+    if hlen == 0 || home_lower.byte(0) == '~' || t.len() < hlen { return false }
+    let pref = if win { path_starts_with_win(t, home_lower) } else { t.starts_with(home_lower) }
+    pref && (t.len() == hlen || is_path_sep_on(t.byte(hlen), win))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn f2p_needs_term_norm(terms: Vec<str>, home_lower: str, win: bool) -> bool {
+    for t in terms {
+        if f2p_term_matches_home(t, home_lower, win) { return true }
+        if win && t.contains("\\") { return true }
+    }
+    false
+}
+
+/// Rewrite query terms starting with the indexed home folder to `~` and, on Windows, fold `\` to
+/// `/` so pasted absolute, `~`-prefixed, and relative paths match `FileEntry.path_lower`.
+priv fn f2p_normalize_terms(terms: Vec<str>, home_lower: str, win: bool) -> Vec<str> {
+    let hlen = home_lower.len()
+    let out: Vec<str> = Vec.with_capacity(terms.len())
+    for t in terms {
+        let s = if f2p_term_matches_home(t, home_lower, win) {
+            if t.len() == hlen {
+                "~"
+            } else {
+                let tail = t[hlen..t.len()]
+                "~$tail"
+            }
+        } else {
+            t.clone()
+        }
+        out.push(if win && s.contains("\\") { s.replace("\\", "/") } else { s })
+    }
+    out
 }
 
 /// Phase 5b verified two-phase bounded FileIndex search:
@@ -84,24 +128,48 @@ priv fn search_files_two_phase(
     catalog_strong_hits: u64,
     limit: u64,
 ) -> FileSearchTwoPhase {
-    search_files_two_phase_visible(idx, terms, in_files_scope, catalog_strong_hits, limit, Map.new())
+    search_files_two_phase_visible(idx, terms, in_files_scope, catalog_strong_hits, limit, [], [], Platform.MacOS)
 }
 
-/// Same as `search_files_two_phase`, skipping entries whose `file:<path>` key is in `hidden_keys`
-/// before capping so excluded files never consume result slots or suppress Stage 2.
+/// Same as `search_files_two_phase`, skipping entries excluded by hidden `file:` paths (including
+/// descendants of hidden folders) or `ignore_patterns` before capping so excluded files never
+/// consume result slots or suppress Stage 2.
 priv fn search_files_two_phase_visible(
     idx: SearchIndex,
     terms: Vec<str>,
     in_files_scope: bool,
     catalog_strong_hits: u64,
     limit: u64,
-    hidden_keys: Map<str, bool>,
+    hidden_paths: Vec<str>,
+    ignore_patterns: Vec<str>,
+    platform: Platform,
+) -> FileSearchTwoPhase {
+    search_files_two_phase_filtered(idx, terms, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform, false)
+}
+
+/// Same as `search_files_two_phase_visible`, optionally skipping directories and freed slots before
+/// capping so matching folders cannot crowd out files or suppress Stage 2.
+priv fn search_files_two_phase_filtered(
+    idx: SearchIndex,
+    terms: Vec<str>,
+    in_files_scope: bool,
+    catalog_strong_hits: u64,
+    limit: u64,
+    hidden_paths: Vec<str>,
+    ignore_patterns: Vec<str>,
+    platform: Platform,
+    files_only: bool,
 ) -> FileSearchTwoPhase {
     let hits: Vec<FileMatchHit> = Vec.with_capacity(limit)
     let n = idx.entries.len()
     let nt = terms.len()
     if nt == 0 || n == 0 || limit == 0 {
         return FileSearchTwoPhase { hits, stage1_survivors: 0, stage2_dp_rows: 0 }
+    }
+    let win_paths = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+    if (idx.home_lower.len() > 0 || win_paths) && f2p_needs_term_norm(terms, idx.home_lower, win_paths) {
+        let mapped = f2p_normalize_terms(terms, idx.home_lower, win_paths)
+        return search_files_two_phase_filtered(idx, mapped, in_files_scope, catalog_strong_hits, limit, hidden_paths, ignore_patterns, platform, files_only)
     }
     let t_cm: Vec<u64> = Vec.with_capacity(nt)
     let t_bm: Vec<u64> = Vec.with_capacity(nt)
@@ -142,7 +210,7 @@ priv fn search_files_two_phase_visible(
                     let mr = match_contiguous(idx.entries[i].name, idx.entries[i].name_lower, ws, t0)
                     if mr.lexical_cb >= min_lex {
                         matched_name = true
-                        if !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
+                        if !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                             let nlen = idx.entries[i].name.len()
                             let dep = idx.entries[i].depth
                             f2p_insert_top(mut hits, FileMatchHit {
@@ -159,7 +227,7 @@ priv fn search_files_two_phase_visible(
             if !matched_name && allow_path && (idx.path_masks[i] & cm0) == cm0 && (idx.path_bigrams[i] & bm0) == bm0 {
                 let can_enter = hits.len() < limit || hits[limit - 1].order_cb < max_path_sc
                 if can_enter {
-                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some && !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
+                    if find_sub_from(idx.entries[i].path_lower, t0, 0) is .Some && !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                         let nlen = idx.entries[i].name.len()
                         let dep = idx.entries[i].depth
                         f2p_insert_top(mut hits, FileMatchHit {
@@ -208,7 +276,7 @@ priv fn search_files_two_phase_visible(
                     break false
                 }
             } else { true }
-            if ok && tot >= min_lex && !f2p_is_hidden(hidden_keys, idx.entries[i].path) {
+            if ok && tot >= min_lex && !f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) {
                 let nlen = idx.entries[i].name.len()
                 let dep = idx.entries[i].depth
                 let prior = if best_cls is MatchClass.PathOnly { f2p_depth_prior(dep) - 600 } else { f2p_depth_prior(dep) }
@@ -242,7 +310,7 @@ priv fn search_files_two_phase_visible(
                 }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
-                if f2p_is_hidden(hidden_keys, idx.entries[i].path) { continue }
+                if f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         } else {
@@ -268,7 +336,7 @@ priv fn search_files_two_phase_visible(
                 if !all_ok || !name_ok { continue }
                 let k_val = (idx.entries[i].depth.to_u64() << 16) | std.num.min(idx.entries[i].name.len(), 65535)
                 if cands.len() == cap_m && k_val >= cands[cap_m - 1].1 { continue }
-                if f2p_is_hidden(hidden_keys, idx.entries[i].path) { continue }
+                if f2p_skip_entry(hidden_paths, ignore_patterns, platform, files_only, idx.entries[i]) { continue }
                 cands.insert_top_k(move (i, k_val), cap_m, |a: (u64, u64), b: (u64, u64)| -> bool { a.1 < b.1 })
             }
         }
@@ -312,12 +380,201 @@ priv fn search_files_two_phase_visible(
     FileSearchTwoPhase { hits, stage1_survivors: stage1_surv, stage2_dp_rows: stage2_dp }
 }
 
-/// Drop the final UTF-8 scalar from s without splitting multi-byte sequences.
+@budget(max_heap_allocs: 0)
+priv fn f2p_has_hit(hits: Vec<FileMatchHit>, raw: u32) -> bool {
+    for h in hits { if h.id.raw == raw { return true } }
+    false
+}
+
+/// Score one indexed non-app entry against `terms` without top-k pruning so learned files whose
+/// frecency or query affinity lifts them past shallower matches can still enter ranking.
+@budget(max_heap_allocs: 0)
+priv fn f2p_match_entry(
+    idx: SearchIndex,
+    slot: u64,
+    terms: Vec<str>,
+    t_cm: Vec<u64>,
+    t_bm: Vec<u64>,
+    all_cm: u64,
+    min_lex: i64,
+    in_files_scope: bool,
+    allow_fuzzy: bool,
+) -> Option<FileMatchHit> {
+    let nt = terms.len()
+    let nm = idx.name_masks[slot]
+    let nb = idx.name_bigrams[slot]
+    let pm = idx.path_masks[slot]
+    let pb = idx.path_bigrams[slot]
+    let ws = idx.word_starts[slot]
+    let dep = idx.entries[slot].depth
+    let id = EntryId { raw: slot.to_u32() }
+    if nt == 1 {
+        let t0 = terms[0]
+        let tl0 = t0.len()
+        let cm0 = t_cm[0]
+        let bm0 = t_bm[0]
+        if (nm & cm0) == cm0 && (nb & bm0) == bm0 {
+            let mr = match_contiguous(idx.entries[slot].name, idx.entries[slot].name_lower, ws, t0)
+            if mr.lexical_cb >= min_lex {
+                return .Some(FileMatchHit { id, lexical_cb: mr.lexical_cb, prior_cb: f2p_depth_prior(dep), hl_mask64: mr.hl_mask64, class: mr.class })
+            }
+        }
+        let allow_path = tl0 >= 4 || (in_files_scope && tl0 >= 3) || std.text.contains(t0, "/") || std.text.contains(t0, "\\")
+        if allow_path && (pm & cm0) == cm0 && (pb & bm0) == bm0 && find_sub_from(idx.entries[slot].path_lower, t0, 0) is .Some {
+            return .Some(FileMatchHit { id, lexical_cb: 210 * tl0.to_i64(), prior_cb: f2p_depth_prior(dep) - 600, hl_mask64: 0, class: MatchClass.PathOnly })
+        }
+        if allow_fuzzy && tl0 >= 2 && (nm & cm0) == cm0 {
+            let c0 = t0.byte(0)
+            let ws_hi = ws & ~1
+            if idx.first_bytes[slot] == c0 || (ws_hi != 0 && f2p_word_start_has_byte_hi(idx.entries[slot].name_lower, ws_hi, c0)) {
+                let mr = match_sw_full(idx.entries[slot].name, idx.entries[slot].name_lower, ws, t0, true)
+                if mr.lexical_cb >= min_lex {
+                    return .Some(FileMatchHit { id, lexical_cb: mr.lexical_cb, prior_cb: f2p_depth_prior(dep), hl_mask64: mr.hl_mask64, class: mr.class })
+                }
+            }
+        }
+        return .None
+    }
+    if (pm & all_cm) != all_cm { return .None }
+    let tot: i64 = 0
+    let hl: u64 = 0
+    let best_cls = MatchClass.PathOnly
+    let ok = for k: u64 in 0..nt {
+        let t = terms[k]
+        let cm = t_cm[k]
+        let bm = t_bm[k]
+        let mr = if (nm & cm) == cm && (nb & bm) == bm {
+            match_contiguous(idx.entries[slot].name, idx.entries[slot].name_lower, ws, t)
+        } else {
+            MatchReceipt {}
+        }
+        if mr.lexical_cb > 0 {
+            tot = tot + mr.lexical_cb
+            hl = hl | mr.hl_mask64
+            best_cls = mr.class
+        } else if (pb & bm) == bm && find_sub_from(idx.entries[slot].path_lower, t, 0) is .Some {
+            tot = tot + 210 * t.len().to_i64()
+        } else {
+            break false
+        }
+    } else { true }
+    if ok && tot >= min_lex {
+        let prior = if best_cls is MatchClass.PathOnly { f2p_depth_prior(dep) - 600 } else { f2p_depth_prior(dep) }
+        return .Some(FileMatchHit { id, lexical_cb: tot, prior_cb: prior, hl_mask64: hl, class: best_cls })
+    }
+    if !allow_fuzzy { return .None }
+    let fb = idx.first_bytes[slot]
+    let ws_hi = ws & ~1
+    let name_ok = false
+    let all_ok = for k: u64 in 0..nt {
+        let cm = t_cm[k]
+        let in_name = (nm & cm) == cm
+        if in_name && !name_ok && terms[k].len() >= 2 {
+            let ck = terms[k].byte(0)
+            if fb == ck || (ws_hi != 0 && f2p_word_start_has_byte_hi(idx.entries[slot].name_lower, ws_hi, ck)) {
+                name_ok = true
+            }
+        }
+        if !in_name && (pb & t_bm[k]) != t_bm[k] { break false }
+    } else { true }
+    if !all_ok || !name_ok { return .None }
+    let ftot: i64 = 0
+    let fhl: u64 = 0
+    let fcls = MatchClass.TightFuzzy
+    let fok = for k: u64 in 0..nt {
+        let t = terms[k]
+        let mr = match_sw_full(idx.entries[slot].name, idx.entries[slot].name_lower, ws, t, true)
+        if mr.lexical_cb > 0 {
+            ftot = ftot + mr.lexical_cb
+            fhl = fhl | mr.hl_mask64
+            fcls = mr.class
+        } else if find_sub_from(idx.entries[slot].path_lower, t, 0) is .Some {
+            ftot = ftot + 210 * t.len().to_i64()
+        } else {
+            break false
+        }
+    } else { true }
+    if fok && ftot >= min_lex {
+        .Some(FileMatchHit { id, lexical_cb: ftot, prior_cb: f2p_depth_prior(dep), hl_mask64: fhl, class: fcls })
+    } else {
+        .None
+    }
+}
+
+priv fn f2p_probe_learned_key(
+    mut extra: Vec<FileMatchHit>,
+    idx: SearchIndex,
+    base_hits: Vec<FileMatchHit>,
+    uk: str,
+    terms: Vec<str>,
+    t_cm: Vec<u64>,
+    t_bm: Vec<u64>,
+    all_cm: u64,
+    min_lex: i64,
+    in_files_scope: bool,
+    allow_fuzzy: bool,
+    hidden_paths: Vec<str>,
+    ignore_patterns: Vec<str>,
+    platform: Platform,
+) {
+    if !uk.starts_with("file:") { return () }
+    let id = SearchIndex.find_path(idx, uk[5..uk.len()]) ?? return ()
+    if f2p_has_hit(base_hits, id.raw) || f2p_has_hit(extra, id.raw) { return () }
+    let slot = id.raw.to_u64()
+    if (idx.name_masks[slot] & APP_MASK_BIT) != 0 { return () }
+    if f2p_is_excluded(hidden_paths, ignore_patterns, platform, idx.entries[slot]) { return () }
+    if f2p_match_entry(idx, slot, terms, t_cm, t_bm, all_cm, min_lex, in_files_scope, allow_fuzzy) is .Some(fh) {
+        extra.push(fh)
+    }
+}
+
+/// Probe indexed `file:` entries in `usage` that were cut by the lexical top-k cap (or Stage 2 cap)
+/// so ranking can apply frecency and query affinity without allocating in the 40k-entry scan loop.
+priv fn f2p_learned_file_hits(
+    idx: SearchIndex,
+    base_hits: Vec<FileMatchHit>,
+    terms: Vec<str>,
+    in_files_scope: bool,
+    allow_fuzzy: bool,
+    usage: UsageStore,
+    hidden_paths: Vec<str>,
+    ignore_patterns: Vec<str>,
+    platform: Platform,
+) -> Vec<FileMatchHit> {
+    let extra: Vec<FileMatchHit> = []
+    let nt = terms.len()
+    if nt == 0 || idx.entries.len() == 0 { return extra }
+    let win_paths = platform.is_windows() || is_win_drive_prefix(idx.home_lower) || is_win_unc_path(idx.home_lower)
+    if (idx.home_lower.len() > 0 || win_paths) && f2p_needs_term_norm(terms, idx.home_lower, win_paths) {
+        let mapped = f2p_normalize_terms(terms, idx.home_lower, win_paths)
+        return f2p_learned_file_hits(idx, base_hits, mapped, in_files_scope, allow_fuzzy, usage, hidden_paths, ignore_patterns, platform)
+    }
+    let t_cm: Vec<u64> = Vec.with_capacity(nt)
+    let t_bm: Vec<u64> = Vec.with_capacity(nt)
+    let all_cm: u64 = 0
+    let sum_len: u64 = 0
+    for t in terms {
+        let (cm, bm) = ascii_masks(t)
+        t_cm.push(cm)
+        t_bm.push(bm)
+        all_cm = all_cm | cm
+        sum_len = sum_len + t.len()
+    }
+    let min_lex = 210 * sum_len.to_i64()
+    for s in usage.stats {
+        f2p_probe_learned_key(mut extra, idx, base_hits, s.key, terms, t_cm, t_bm, all_cm, min_lex, in_files_scope, allow_fuzzy, hidden_paths, ignore_patterns, platform)
+    }
+    for a in usage.affs {
+        if !usage.stat_keys.contains_str(a.key) {
+            f2p_probe_learned_key(mut extra, idx, base_hits, a.key, terms, t_cm, t_bm, all_cm, min_lex, in_files_scope, allow_fuzzy, hidden_paths, ignore_patterns, platform)
+        }
+    }
+    extra
+}
+/// Drop the final extended grapheme cluster from `s` without splitting multi-byte or composed glyphs.
 priv fn pop_last_utf8_char(s: str) -> str {
     if s.len() == 0 { return "" }
-    let i = s.len() - 1
-    while i > 0 && (s.byte(i) & 0xc0) == 0x80 { i = i - 1 }
-    s[0..i].clone()
+    s[0..std.text.prev_grapheme(s, s.len())].clone()
 }
 
 /// True when `query` (trimmed) starts like an explicit filesystem path with no interior whitespace:

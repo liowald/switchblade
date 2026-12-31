@@ -162,6 +162,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // The system switched between Dark and Light Mode: b is 1 for Dark, 0 for Light.
 #define SWITCHBLADE_MENU_APPEARANCE_CHANGED 334
 #define SWITCHBLADE_MENU_AUDIO_READY        335
+// Async hotkey bind result (e.g. Wayland GlobalShortcuts portal): b is 1/0 for summon (id 1), or +id/-id for id >= 2.
+#define SWITCHBLADE_MENU_HOTKEY_STATUS      336
+// Async Eject All Disks finished with failures: b is the count of disks that could not be ejected.
+#define SWITCHBLADE_MENU_EJECT_FAILED       337
 #define SWITCHBLADE_MENU_CONTEXT_READY      401
 #define SWITCHBLADE_MENU_EMOJI_SEMANTIC_READY 411
 // A scheduled paste returns a ticket (>1). Event b is +ticket for dispatch or -ticket for cancellation.
@@ -169,6 +173,10 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // A negative ticket here means a prefix was sent before the inline paste stopped.
 #define SWITCHBLADE_MENU_PASTE_PARTIAL 413
 #define SWITCHBLADE_MENU_HTTP_READY 414
+// One or more file URLs were dropped onto the panel; drain via switchblade_mac_drop_read.
+#define SWITCHBLADE_MENU_FILES_DROPPED 415
+// Async Ask AI screen capture finished; read via switchblade_mac_screen_capture_read.
+#define SWITCHBLADE_MENU_SCREEN_CAPTURE_READY 416
 
 // HostEvent.a codes on a Tick event (SWITCHBLADE_EV_TICK == 1u).
 #define SWITCHBLADE_TICK_CAMERA_FRAME 2
@@ -196,6 +204,8 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 #define SWITCHBLADE_APP_OP_TRACK_QUIT 6u
 #define SWITCHBLADE_APP_OP_TRACK_FORCE_QUIT 7u
 #define SWITCHBLADE_APP_OP_QUIT_STATUS 8u
+// Hide the target app only when it is frontmost with an on-screen window (1 = hide sent, 0 = otherwise).
+#define SWITCHBLADE_APP_OP_HIDE_IF_FRONTMOST 9u
 
 // Window switcher operations for switchblade_mac_windows_action.
 #define SWITCHBLADE_WIN_OP_FOCUS      1u
@@ -218,6 +228,17 @@ _Static_assert(offsetof(ConfettiUniforms, field_dv) == 76, "ConfettiUniforms.fie
 // Bluetooth device operations for switchblade_mac_bluetooth_action.
 #define SWITCHBLADE_BT_OP_CONNECT      1u
 #define SWITCHBLADE_BT_OP_DISCONNECT   2u
+
+// OS secret store operations for switchblade_mac_secret_op.
+#define SWITCHBLADE_SECRET_OP_GET      1u
+#define SWITCHBLADE_SECRET_OP_SET      2u
+
+// In-memory encrypted clipboard image cache operations for switchblade_mac_clip_blob_op.
+#define SWITCHBLADE_BLOB_OP_SET_CAPTURE 1u
+#define SWITCHBLADE_BLOB_OP_PUT         2u
+#define SWITCHBLADE_BLOB_OP_GET         3u
+#define SWITCHBLADE_BLOB_OP_REMOVE      4u
+#define SWITCHBLADE_BLOB_OP_CLEAR       5u
 
 // Hyperkey config bits for switchblade_mac_hyperkey_set; bits 2-3 are the quick press (SkQuick).
 #define SWITCHBLADE_HYPERKEY_ON           1u
@@ -250,13 +271,17 @@ extern "C" {
 uint64_t switchblade_mac_attach_panel(uint64_t host, uint64_t corner_radius_q4, uint64_t start_hidden);
 uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible);
 uint64_t switchblade_mac_set_panel_height(uint64_t host, uint64_t h_pt, uint64_t sync_tx);
+uint64_t switchblade_mac_set_panel_resizable(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_detach_panel(uint64_t host);
 uint64_t switchblade_mac_should_suppress_blur(uint64_t host);
 // Orders a shown panel front and key again without activating the app; 1 when it is the key window after.
 uint64_t switchblade_mac_reassert_panel_key(uint64_t host);
 uint64_t switchblade_mac_start_drag(uint64_t host);
+uint64_t switchblade_mac_start_file_drag(uint64_t host, const uint8_t *path, uint64_t path_len);
+uint64_t switchblade_mac_reset_panel_position(uint64_t host);
 uint64_t switchblade_mac_headless_step(uint64_t host);
 uint64_t switchblade_mac_sync_frame(uint64_t host);
+uint64_t switchblade_mac_present_diag(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_set_glass_knobs(uint64_t host, const SwitchbladeGlassKnobs *knobs, uint64_t count);
 uint64_t switchblade_mac_read_glass_knobs(uint64_t host, SwitchbladeGlassKnobs *knobs, uint64_t cap);
 uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode);
@@ -268,18 +293,21 @@ uint64_t switchblade_mac_app_icon_path(const uint8_t *slug, uint64_t slug_len, u
 float    switchblade_mac_measure_text_active(const uint8_t *text, uint64_t text_len, float size_pt, uint64_t weight);
 uint64_t switchblade_mac_should_reduce_motion(void);
 
-// Thumbnail, favicon & clipboard preview image slots (1..256 in libs/ui via blood_ui_image).
+// Thumbnail, favicon & clipboard preview image slots (1..240 in libs/ui via blood_ui_image; 241..256 are reserved for animated GIFs).
 uint64_t switchblade_mac_resolve_thumb(uint64_t host, uint64_t kind, const uint8_t *spec, uint64_t spec_len, uint64_t w_pt_milli, uint64_t h_pt_milli, uint64_t radius_milli);
 uint64_t switchblade_mac_evict_thumb(uint64_t host, const uint8_t *path, uint64_t path_len);
 
 // Clipboard & Pasteboard.
 uint64_t switchblade_mac_read_clipboard(uint64_t host, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len);
 uint64_t switchblade_mac_clipboard_sync(uint64_t host);
 uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled);
 uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
+uint64_t switchblade_mac_read_clipboard_image(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_buf, uint64_t out_cap);
+uint64_t switchblade_mac_drop_read(uint64_t host, uint8_t *out_buf, uint64_t out_cap);
 uint64_t switchblade_mac_clipboard_source(uint64_t host, uint8_t *out_buf, uint64_t out_cap);
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len);
@@ -293,6 +321,9 @@ uint64_t switchblade_mac_ocr_worker(const uint8_t *path, uint64_t path_len, uint
 uint64_t switchblade_mac_ocr_drain(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_screen_ocr(uint64_t host);
 uint64_t switchblade_mac_screen_ocr_read(uint64_t host, uint8_t *buf, uint64_t cap);
+// Async screen capture to a private 0600 PNG in dir (mode: 0 = region, 1 = active window).
+uint64_t switchblade_mac_screen_capture(uint64_t host, uint64_t mode, const uint8_t *dir, uint64_t dir_len);
+uint64_t switchblade_mac_screen_capture_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_screenshots_search(uint64_t host, uint64_t seq, const uint8_t *query, uint64_t query_len);
 uint64_t switchblade_mac_screenshots_read(uint64_t host, uint8_t *buf, uint64_t cap);
 
@@ -311,6 +342,7 @@ uint64_t switchblade_mac_tabs_request(uint64_t host);
 uint64_t switchblade_mac_tabs_read(uint64_t host, uint8_t *buf, uint64_t cap);
 uint64_t switchblade_mac_tab_focus(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
 uint64_t switchblade_mac_tab_close(uint64_t host, const uint8_t *bundle, uint64_t bundle_len, uint64_t win_idx, uint64_t tab_idx);
+uint64_t switchblade_mac_firefox_bookmarks_read(const uint8_t *db_path, uint64_t db_path_len, uint8_t *buf, uint64_t cap);
 
 // Media transport & Now Playing.
 uint64_t switchblade_mac_media_request(uint64_t host, const uint8_t *art_dir, uint64_t art_dir_len);
@@ -320,6 +352,8 @@ uint64_t switchblade_mac_media_command(uint64_t host, uint64_t cmd);
 // Filesystem, timezone, Quick Look, color picker.
 uint64_t switchblade_mac_write_private_file(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len);
 uint64_t switchblade_mac_unlink_file(const uint8_t *path, uint64_t path_len);
+int64_t  switchblade_mac_secret_op(uint64_t op, const uint8_t *service, uint64_t service_len, const uint8_t *account, uint64_t account_len, const uint8_t *val, uint64_t val_len, uint8_t *out, uint64_t out_cap);
+int64_t  switchblade_mac_clip_blob_op(uint64_t op, const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len, uint8_t *out, uint64_t out_cap);
 int64_t  switchblade_mac_tz_offset_s(void);
 uint64_t switchblade_mac_quicklook(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_pick_color(uint64_t host);
@@ -423,6 +457,7 @@ uint64_t switchblade_mac_ax_read_context(uint64_t host, uint8_t *buf, uint64_t c
 uint64_t switchblade_mac_ax_paste_back(uint64_t host, const uint8_t *buf, uint64_t len, uint64_t cursor_back);
 uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf, uint64_t len);
 uint64_t switchblade_mac_ax_paste_back_image(uint64_t host, const uint8_t *path, uint64_t path_len);
+uint64_t switchblade_mac_ax_paste_back_file(uint64_t host, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_open_dialog_status(uint64_t host);
 uint64_t switchblade_mac_open_dialog_use(uint64_t host, uint64_t expected_seq, const uint8_t *path, uint64_t path_len);
 uint64_t switchblade_mac_snippets_sync(uint64_t host, const uint8_t *tsv, uint64_t tsv_len);
@@ -432,7 +467,13 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
 // Holds keys typed right after the summon hotkey (`key_code` + exactly `mods`, UI_MOD_* bits) until
 // the panel takes them; key_code >= 128 disarms. 1 while the event tap is live.
 uint64_t switchblade_mac_set_summon_keys(uint64_t host, uint64_t key_code, uint64_t mods);
+// Bind `hotkey_id` to a single double-tap modifier bit (`mods`), or unbind when `mods == 0`.
+uint64_t switchblade_mac_set_double_tap_hotkey(uint64_t host, uint64_t hotkey_id, uint64_t mods);
 uint64_t switchblade_mac_set_hotkey_recorder(uint64_t host, uint64_t enabled);
+// Desktop-assigned summon hotkey label (e.g. Wayland GlobalShortcuts trigger_description); bytes written, 0 when none.
+uint64_t switchblade_mac_read_summon_hotkey(uint64_t host, uint8_t *buf, uint64_t cap);
+// Desktop-assigned hotkey label for `id` (1 = summon, >= 100 = custom); bytes written, 0 when none.
+uint64_t switchblade_mac_read_hotkey_trigger(uint64_t host, uint64_t id, uint8_t *buf, uint64_t cap);
 // Opt-in Cmd+Tab / Cmd+` window switcher interception on the same HID tap; 0 disables, 1 enables.
 uint64_t switchblade_mac_set_cmd_tab_switcher(uint64_t host, uint64_t enabled);
 // Submit a macOS remap asynchronously. Empty documents request a baseline or
@@ -447,7 +488,8 @@ uint64_t switchblade_mac_windows_read(uint64_t host, uint8_t *buf, uint64_t cap)
 uint64_t switchblade_mac_windows_action(uint64_t host, uint64_t wid, uint64_t pid, uint64_t op);
 // Storage: a scan supersedes its predecessor, and an empty path cancels it.
 uint64_t switchblade_mac_import_review(uint64_t host, const uint8_t *text, uint64_t len, uint64_t ready, uint64_t skipped, uint64_t expanding);
-uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len);
+int64_t  switchblade_mac_import_password(uint64_t host, uint64_t retry, uint8_t *buf, uint64_t cap);
+uint64_t switchblade_mac_storage_scan(uint64_t host, const uint8_t *path, uint64_t len, uint64_t refresh);
 uint64_t switchblade_mac_storage_trash(uint64_t host, const uint8_t *bytes, uint64_t len);
 uint64_t switchblade_mac_storage_read(uint64_t host, uint8_t *buf, uint64_t cap);
 // Clean App Uninstaller: scan removable .app + allowlisted ~/Library data and move checked items to Trash.
@@ -474,6 +516,8 @@ uint64_t switchblade_mac_ai_capture_selection(uint64_t host);
 // Linux only. Start a metadata probe (0), seal before showing (UINT64_MAX)
 // or capture against the exact pre-show token (any other nonzero value).
 uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor);
+uint64_t switchblade_mac_ai_edit_capture(uint64_t host);
+uint64_t switchblade_mac_ai_edit_context(uint64_t host, uint8_t *buf, uint64_t cap);
 // A targeted, one-shot edit of an unchanged command capture, never a generic paste.
 uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const uint8_t *src, uint64_t src_len, const uint8_t *dst, uint64_t dst_len);
 uint64_t switchblade_mac_ai_replace_status(uint64_t host, uint64_t seq);

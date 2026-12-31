@@ -9,6 +9,7 @@ pub struct PriceState {
     pub symbol: str = ""
     pub currency: str = ""
     pub cents: i64 = 0
+    pub decimals: u8 = 2
     pub fetched_s: i64 = 0
     pub attempt_s: i64 = 0
     pub loading: bool = false
@@ -39,26 +40,37 @@ priv fn widgets_follow_stock(config: WidgetConfig) -> bool {
 }
 
 priv fn price_encode_cache(p: PriceState) -> str {
-    "PRICE1\t${p.symbol}\t${p.currency}\t${p.cents}\t${p.fetched_s}\n"
+    if p.decimals == 2 {
+        "PRICE1\t${p.symbol}\t${p.currency}\t${p.cents}\t${p.fetched_s}\n"
+    } else {
+        "PRICE1\t${p.symbol}\t${p.currency}\t${p.cents}\t${p.fetched_s}\t${p.decimals}\n"
+    }
 }
 
 priv fn price_decode_cache(raw: str, symbol: str) -> PriceState {
     let cols = std.text.split(std.text.trim(raw), "\t")
-    if cols.len() != 5 || cols[0] != "PRICE1" || cols[1] != symbol || cols[2].len() != 3 { return PriceState {} }
+    if (cols.len() != 5 && cols.len() != 6) || cols[0] != "PRICE1" || cols[1] != symbol || cols[2].len() != 3 { return PriceState {} }
     for i: u64 in 0..3 {
         if !std.text.is_ascii_alpha(cols[2].byte(i)) { return PriceState {} }
     }
     let cents = std.num.parse_i64(cols[3]) ?? 0
     let fetched_s = std.num.parse_i64(cols[4]) ?? 0
+    let decimals: u8 = if cols.len() == 6 {
+        let d = std.num.parse_u64(cols[5]) ?? 0
+        if d < 2 || d > STOCK_MAX_DECIMALS.to_u64() { return PriceState {} }
+        d.to_u8()
+    } else {
+        2
+    }
     if cents <= 0 || fetched_s <= 0 { return PriceState {} }
-    PriceState { symbol: symbol.clone(), currency: cols[2].clone(), cents, fetched_s }
+    PriceState { symbol: symbol.clone(), currency: cols[2].clone(), cents, decimals, fetched_s }
 }
 
 priv fn price_apply_stock(mut p: PriceState, sym: str, q: StockQuote) -> bool {
     if q.symbol != sym || !(q.range is StockRange.D1) { return false }
     p.loading = false
     if !(q.status is StockStatus.Ready) || q.price_cents <= 0 || q.currency.len() == 0 { return false }
-    p = PriceState { symbol: sym.clone(), cents: q.price_cents, currency: q.currency.clone(), fetched_s: q.fetched_s }
+    p = PriceState { symbol: sym.clone(), cents: q.price_cents, decimals: q.decimals, currency: q.currency.clone(), fetched_s: q.fetched_s }
     true
 }
 
@@ -92,7 +104,7 @@ priv fn price_widget(live: LiveWidgetsState, now_s: i64) -> ActiveWidget {
         ttl = RATES_CRYPTO_TTL_S
     } else if sym == p.symbol {
         if p.cents > 0 {
-            price = "${conv_money_symbol(p.currency)}${stock_fmt_amount(p.cents)} ${p.currency}"
+            price = "${conv_money_symbol(p.currency)}${stock_fmt_amount(p.cents, p.decimals)} ${p.currency}"
         }
         fetched = p.fetched_s
         loading = p.loading
@@ -111,7 +123,7 @@ priv fn price_widget(live: LiveWidgetsState, now_s: i64) -> ActiveWidget {
 
 /// The widget never issues requests for hidden slots, typed drafts, or synthetic sessions.
 priv fn price_visible(st: LauncherState) -> bool {
-    st.visible && (root_is_empty(st) || st.mode is ViewMode.Widgets)
+    st.visible && root_widgets_visible(st)
         && st.live.widgets_cfg.is_enabled(WidgetKind.Price) && root_widgets_shows(st.live.root_widgets, WidgetKind.Price)
 }
 
@@ -172,8 +184,13 @@ priv fn app_price_accept_stock(mut st: LauncherState, q: StockQuote, now_s: i64)
 
 /// A draft replaces the switches with one local follow action, or validation help.
 priv fn widget_row_count(st: LauncherState) -> u64 {
-    if st.query.len() == 0 { st.live.widgets_cfg.slots.len() }
-    else if price_symbol(st.query) is .Some { 1 } else { 0 }
+    if st.query.len() == 0 {
+        let n: u64 = 0
+        for slot in st.live.widgets_cfg.slots {
+            if widget_slot_visible(slot, st.live.plugin_root.plugin_widgets, st.overrides) { n = n + 1 }
+        }
+        n
+    } else if price_symbol(st.query) is .Some { 1 } else { 0 }
 }
 
 priv fn price_follow_labels(sym: str) -> (str, str) {
@@ -187,23 +204,50 @@ pub struct WidgetRow {
     pub kind: WidgetKind
     pub title: str
     pub desc: str
+    pub symbol: str
+    pub uri_key: str
+    pub plugin_key: str = ""
     pub enabled: bool
 }
 
 priv fn widget_display_row(st: LauncherState, i: u64) -> WidgetRow {
     if price_symbol(st.query) is .Some(sym) {
         let (title, desc) = price_follow_labels(sym)
-        return WidgetRow { kind: WidgetKind.Price, title, desc, enabled: true }
+        return WidgetRow { kind: WidgetKind.Price, title, desc, symbol: PRICE_ICON, uri_key: "widget:follow", enabled: true }
     }
-    let slot = st.live.widgets_cfg.slots[i]
-    let title = if slot.kind is WidgetKind.Price { "Price · ${st.live.widgets_cfg.price_symbol}" } else { widget_kind_title(slot.kind) }
-    WidgetRow { kind: slot.kind, title, desc: widget_kind_desc(slot.kind), enabled: slot.enabled }
+    let slot_i = widget_visible_slot_at(st, i) ?? return WidgetRow {
+        kind: WidgetKind.Plugin, title: "", desc: "", symbol: EXT_DEFAULT_SYMBOL, uri_key: "widget:plugin", enabled: false,
+    }
+    let slot = st.live.widgets_cfg.slots[slot_i]
+    let (title, base_desc, symbol, uri_key) = if slot.kind is WidgetKind.Plugin {
+        match plugin_widget_find_enabled(st.live.plugin_root.plugin_widgets, st.overrides, slot.plugin_key) {
+            .Some(ei) => {
+                let e = st.live.plugin_root.plugin_widgets[ei]
+                let t = plugin_widget_row_title(e)
+                let d = if e.pack_title.len() > 0 && e.pack_title != t {
+                    "${e.pack_title} plugin"
+                } else {
+                    widget_kind_desc(WidgetKind.Plugin)
+                }
+                let sym = if e.symbol.len() > 0 { e.symbol.clone() } else { EXT_DEFAULT_SYMBOL }
+                (t, d, sym, "widget:plugin:${e.key}")
+            }
+            .None => (widget_kind_title(slot.kind), widget_kind_desc(slot.kind), EXT_DEFAULT_SYMBOL, "widget:plugin:${slot.plugin_key}")
+        }
+    } else {
+        let t = if slot.kind is WidgetKind.Price { "Price · ${st.live.widgets_cfg.price_symbol}" } else { widget_kind_title(slot.kind) }
+        (t, widget_kind_desc(slot.kind), widget_kind_symbol(slot.kind), "widget:${widget_kind_slug(slot.kind)}")
+    }
+    let desc = if widget_slot_overflowed(st, slot_i) { "$base_desc · Move up to show" } else { base_desc }
+    WidgetRow { kind: slot.kind, title, desc, symbol, uri_key, plugin_key: slot.plugin_key.clone(), enabled: slot.enabled }
 }
 
 priv fn price_focused(st: LauncherState) -> bool {
     if !price_visible(st) { return false }
     if st.mode is ViewMode.Widgets {
-        return st.query.len() == 0 && st.selected < st.live.widgets_cfg.slots.len() && st.live.widgets_cfg.slots[st.selected].kind is WidgetKind.Price
+        if st.query.len() > 0 { return false }
+        let slot_i = widget_visible_slot_at(st, st.selected) ?? return false
+        return st.live.widgets_cfg.slots[slot_i].kind is WidgetKind.Price
     }
     let i = st.live.strip_sel ?? return false
     i < st.live.root_widgets.len() && st.live.root_widgets[i].kind is WidgetKind.Price
@@ -278,7 +322,10 @@ priv fn app_follow_price(mut st: LauncherState, mut vs: LauncherViewState, host:
     }
     app_set_query_plain(mut st, "")
     app_refresh_results(mut st, mut vs, host)
-    if st.mode is ViewMode.Widgets { st.selected = idx }
+    if st.mode is ViewMode.Widgets {
+        st.selected = widget_visible_row_for_slot(st, idx) ?? 0
+        st.scroll_y = widgets_list_viewport(widget_row_count(st)).reveal(st.scroll_y, st.selected)
+    }
     let msg = if root_widgets_shows(st.live.root_widgets, WidgetKind.Price) { "Following $sym" } else { "Following $sym · Move Price up in Widgets to show it" }
     app_set_toast(mut st, msg, now_ns)
 }

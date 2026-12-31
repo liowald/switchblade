@@ -27,22 +27,50 @@ typedef struct {
     bool     has_png;
     bool     has_text;
     char     text_type[64];
-    char     png_type[sizeof("image/png")];
+    char     png_type[16];
 } ClipTypesSnap;
+
+static inline unsigned char clip_ascii_lower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static inline bool clip_ascii_eq_ci(const char *a, size_t n, const char *b) {
+    for (size_t i = 0; i < n; i++) {
+        if (b[i] == '\0' || clip_ascii_lower((unsigned char)a[i]) != clip_ascii_lower((unsigned char)b[i])) {
+            return false;
+        }
+    }
+    return b[n] == '\0';
+}
+
+static inline bool clip_ascii_contains_ci(const char *hay, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0u) return true;
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               clip_ascii_lower((unsigned char)p[i]) == clip_ascii_lower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
 
 // Lower rank wins; 0 means not a plain-text target (so text/html and text/uri-list are ignored).
 static inline int clip_plain_text_rank(const char *t, size_t n) {
-    if ((n == 24u && strncasecmp(t, "text/plain;charset=utf-8", n) == 0) ||
-        (n == 25u && strncasecmp(t, "text/plain; charset=utf-8", n) == 0)) return 1;
+    if (clip_ascii_eq_ci(t, n, "text/plain;charset=utf-8") ||
+        clip_ascii_eq_ci(t, n, "text/plain; charset=utf-8")) return 1;
     if (n == 11u && memcmp(t, "UTF8_STRING", n) == 0) return 2;
-    if (n == 10u && strncasecmp(t, "text/plain", n) == 0) return 3;
+    if (clip_ascii_eq_ci(t, n, "text/plain")) return 3;
     if (n == 6u && memcmp(t, "STRING", n) == 0) return 4;
     if (n == 4u && memcmp(t, "TEXT", n) == 0) return 5;
     return 0;
 }
 
 // Classifies a newline-separated MIME/TARGETS list and checks password-manager concealment
-// markers by presence (including x-kde-passwordManagerHint and application/x-kde-passwordManagerHint).
+// markers ASCII case-insensitively (including x-kde-passwordManagerHint and
+// application/x-kde-passwordManagerHint). Preserves the exact offered MIME spelling for receive.
 static inline void clip_parse_types(const char *lbuf, ClipTypesSnap *snap) {
     static const char *const kConcealedMarkers[] = {
         "x-kde-passwordManagerHint",
@@ -58,7 +86,7 @@ static inline void clip_parse_types(const char *lbuf, ClipTypesSnap *snap) {
         NULL
     };
     for (int i = 0; kConcealedMarkers[i]; i++) {
-        if (strcasestr(lbuf, kConcealedMarkers[i]) != NULL) {
+        if (clip_ascii_contains_ci(lbuf, kConcealedMarkers[i])) {
             snap->concealed = true;
             break;
         }
@@ -72,7 +100,8 @@ static inline void clip_parse_types(const char *lbuf, ClipTypesSnap *snap) {
         while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
         while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) end--;
         size_t tlen = (size_t)(end - p);
-        if (tlen == 9u && strncasecmp(p, "image/png", tlen) == 0) {
+        if (clip_ascii_eq_ci(p, tlen, "image/png") &&
+            (!snap->has_png || memcmp(p, "image/png", 9u) == 0)) {
             snap->has_png = true;
             memcpy(snap->png_type, p, tlen);
             snap->png_type[tlen] = '\0';
@@ -90,7 +119,7 @@ static inline void clip_parse_types(const char *lbuf, ClipTypesSnap *snap) {
 }
 
 typedef struct {
-    uint64_t gen;       // 0 = no selection event received yet; >0 = monotonic per selection event
+    uint64_t gen;       // 0 = no active focused offer (startup or blur); >0 = monotonic per selection
     bool     has_offer; // false when selection(NULL) cleared the clipboard (or gen == 0)
     bool     overflow;  // true when offered MIME types exceeded OS_LIN_WL_OFFER_MIMES_CAP
     char     mimes[OS_LIN_WL_OFFER_MIMES_CAP];
@@ -359,19 +388,6 @@ static const struct wl_data_device_listener kSbWlClipDevListener = {
     .selection  = sb_sh_wl_clip_on_selection,
 };
 
-// The compositor may leave the last offer alive when a client loses focus. Do not
-// let a deferred retry read it later, including after destroying the panel surface.
-static inline void sb_sh_wl_clip_forget_selection(LinuxShell *s) {
-    SbWlClipState *st = s->wl_clip;
-    if (!st) return;
-    if (st->sel) wl_data_offer_destroy(st->sel);
-    st->sel = NULL;
-    st->sel_mimes[0] = '\0';
-    st->sel_mimes_len = 0;
-    st->sel_overflow = false;
-    st->gen = 0;
-}
-
 static inline bool sb_sh_wl_clip_focused(const SbWlClipState *st) {
     return st && st->shell && st->shell->visible && st->shell->focus.has_focus;
 }
@@ -422,7 +438,7 @@ static inline void sb_sh_wl_clip_maybe_create(LinuxShell *s) {
 static inline void sb_sh_wl_clip_bind_mgr(
     LinuxShell *s, struct wl_registry *reg, uint32_t name, uint32_t ver
 ) {
-    if (!s || !reg || ver == 0u || s->wl_clip || s->wl_has_data_control) return;
+    if (!s || !reg || ver == 0u || s->wl_clip) return;
     SbWlClipState *st = (SbWlClipState *)calloc(1u, sizeof(SbWlClipState));
     if (!st) return;
     uint32_t bind_ver = ver < 3u ? ver : 3u;
@@ -433,6 +449,23 @@ static inline void sb_sh_wl_clip_bind_mgr(
     st->dpy = s->wl_dpy;
     s->wl_clip = st;
     sb_sh_wl_clip_maybe_create(s);
+}
+
+// Drops any stored offer on keyboard blur or hide so unfocused polls never read a stale proxy.
+// Resets gen to 0 (keeping g_sb_wl_clip_seq monotonic) rather than emitting selection(NULL),
+// so dedup hashes survive blur and re-summoning with an unchanged clipboard does not duplicate.
+static inline void sb_sh_wl_clip_on_blur(LinuxShell *s) {
+    if (!s || !s->wl_clip) return;
+    SbWlClipState *st = s->wl_clip;
+    if (st->pending && st->pending != st->sel) wl_data_offer_destroy(st->pending);
+    sb_sh_wl_clip_clear_pending_meta(st);
+    if (!st->sel) return;
+    wl_data_offer_destroy(st->sel);
+    st->sel = NULL;
+    st->sel_mimes[0] = '\0';
+    st->sel_mimes_len = 0u;
+    st->sel_overflow = false;
+    st->gen = 0u;
 }
 
 static inline void sb_sh_wl_clip_destroy(LinuxShell *s) {
@@ -471,10 +504,17 @@ void os_lin_wl_offer_register(const OsLinWlOfferOps *ops, void *ctx) {
     g_wl_offer_backoff_until_ns = 0;
 }
 
-// Only the Wayland shell without data-control registers this provider. No helper
-// executable or second connection to probe the compositor is needed for history.
-static inline bool linux_clip_offer_active(void) {
-    return g_wl_offer_ops && g_wl_offer_ops->snapshot && !os_lin_clip_wl_paste_poll_forced();
+static inline bool linux_clip_offer_active(bool probe) {
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if (!wl || !wl[0] || !g_wl_offer_ops || !g_wl_offer_ops->snapshot ||
+        os_lin_clip_wl_paste_poll_forced()) {
+        return false;
+    }
+    if (probe && !os_lin_clip_wl_lacks_data_control()) {
+        bool exact = false;
+        (void)os_lin_clip_selection_gen(true, false, &exact);
+    }
+    return os_lin_clip_wl_lacks_data_control();
 }
 
 static bool linux_clip_offer_still_valid(uint64_t expected_gen, bool *out_changed) {
@@ -509,21 +549,19 @@ static bool linux_clip_offer_read_text(
         g_wl_offer_ops, g_wl_offer_ctx, gen, mime, raw, max_out,
         OS_LIN_WL_OFFER_TEXT_TIMEOUT_MS, &got, &oversize, &timed_out);
     if (!linux_clip_offer_still_valid(gen, out_changed)) { free(raw); return false; }
-    if (oversize) {
-        free(raw);
-        *out_truncated = true;
-        return true;
-    }
-    if (!ok || timed_out) { free(raw); return false; }
+    if (oversize) got = max_out + 1u;
+    else if (!ok || timed_out) { free(raw); return false; }
 
-    bool truncated = false;
+    bool truncated = oversize;
     size_t n = 0;
     if (strcmp(mime, "STRING") == 0) {
-        n = clip_latin1_to_utf8(raw, got, buf, max_out, &truncated);
+        bool conv_trunc = false;
+        n = clip_latin1_to_utf8(raw, got, buf, max_out, &conv_trunc);
+        truncated = oversize || conv_trunc;
     } else {
         n = gui2_linux_utf8_floor(raw, got, max_out);
         if (n > 0) memcpy(buf, raw, n);
-        truncated = (n < got);
+        truncated = oversize || (n < got);
     }
     buf[n] = '\0';
     free(raw);
@@ -543,9 +581,10 @@ static uint8_t *linux_clip_offer_read_png(
     *out_changed = false;
     uint8_t *img = (uint8_t *)malloc(OS_LIN_CLIP_IMG_MAX_BYTES + 1u);
     if (!img) return NULL;
+    const char *req_mime = (mime && mime[0]) ? mime : "image/png";
     size_t n = 0;
     bool ok = os_lin_wl_offer_read_bytes(
-        g_wl_offer_ops, g_wl_offer_ctx, gen, mime, img, OS_LIN_CLIP_IMG_MAX_BYTES,
+        g_wl_offer_ops, g_wl_offer_ctx, gen, req_mime, img, OS_LIN_CLIP_IMG_MAX_BYTES,
         OS_LIN_WL_OFFER_IMG_TIMEOUT_MS, &n, out_oversize, out_timeout);
     if (!linux_clip_offer_still_valid(gen, out_changed)) {
         *out_oversize = false;
@@ -577,6 +616,7 @@ static bool linux_clip_offer_begin(bool is_img, OsLinWlOfferSnap *osnap, ClipTyp
         g_wl_offer_gate = (OsLinClipGenGate){ .last_gen = osnap->gen };
         g_wl_offer_backoff_until_ns = 0;
         g_img_backoff_until_ns = 0;
+        g_last_clip_oversize = false;
         g_img_oversize_logged = false;
     }
     uint64_t done = is_img ? g_wl_offer_gate.img_done_gen : g_wl_offer_gate.text_done_gen;
@@ -613,8 +653,7 @@ static bool linux_clip_sync_from_offer(void) {
     clip_parse_types(osnap.mimes, &snap);
     if (snap.valid && !snap.concealed) {
         if (snap.has_text && snap.text_type[0]) {
-            // Match CLIP_POLL_CAP so re-enabling history also skips long paused copies.
-            const size_t sync_cap = 256u * 1024u + 1u;
+            const size_t sync_cap = OS_LIN_CLIP_SYNC_CAP;
             uint8_t *tmp = (uint8_t *)malloc(sync_cap);
             if (tmp) {
                 uint64_t n = 0;
@@ -662,6 +701,7 @@ static uint64_t linux_clip_poll_offer_text(uint64_t host, uint8_t *buf, uint64_t
     if (truncated) {
         buf[0] = '\0';
         g_last_clip_hash = 0;
+        g_last_img_hash = 0;
         g_last_clip_oversize = true;
         os_lin_clip_gate_done(&g_wl_offer_gate, osnap.gen, true, true);
         return 0;
@@ -699,6 +739,8 @@ static uint64_t linux_clip_poll_offer_image(
     if (!snap.has_text) {
         g_last_clip_hash = 0;
         g_last_clip_oversize = false;
+    } else if (g_wl_offer_gate.text_done_gen != osnap.gen) {
+        return 0;
     } else if (g_last_clip_hash != 0 || g_last_clip_oversize) {
         os_lin_clip_gate_done(&g_wl_offer_gate, osnap.gen, false, true);
         return 0;
@@ -708,9 +750,9 @@ static uint64_t linux_clip_poll_offer_image(
 
     size_t n = 0;
     bool oversize = false, timed_out = false, bad_png = false, changed = false;
-    uint8_t *img = linux_clip_offer_read_png(osnap.gen, snap.png_type, &n, &oversize, &timed_out,
-                                             &bad_png, &changed);
+    uint8_t *img = linux_clip_offer_read_png(osnap.gen, snap.png_type, &n, &oversize, &timed_out, &bad_png, &changed);
     if (oversize) {
+        g_last_img_hash = 0;
         g_img_backoff_until_ns = os_lin_mono_ns() + OS_LIN_CLIP_IMG_BACKOFF_NS;
         os_lin_clip_gate_done(&g_wl_offer_gate, osnap.gen, false, true);
         if (!g_img_oversize_logged || os_lin_debug_on()) {
