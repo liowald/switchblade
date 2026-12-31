@@ -146,6 +146,22 @@ priv fn app_plugin_edit_review(mut st: LauncherState, host: HostHandle, msg: str
 }
 
 priv fn app_plugin_resume_edit(mut st: LauncherState, host: HostHandle, now_ns: u64) -> bool needs { Http, Store, Input, Notify } {
+    // A summon can race the native acknowledgement. Cancel a queued edit
+    // normally. Once GTK owns the write, give the user the existing result
+    // and original immediately. A late wake has no further edit authority.
+    if st.platform.is_linux() && st.live.plugin_edit.stage is .Replacing && st.live.plugin_edit.seq != 0 &&
+        plugin_edit_owns(st) && st.live.plugin.inst is .Some {
+        let seq = st.live.plugin_edit.seq
+        st.live.plugin_edit.seq = 0
+        if !Input.ai_cancel_selection(host, seq) {
+            let status = Input.ai_replace_status(host, seq)
+            st.live.plugin_edit = PluginEdit {}
+            if status != 2 && status != 6 {
+                app_set_toast(mut st, "Check the editor. The change may have applied.", now_ns)
+            }
+            return true
+        }
+    }
     if st.live.plugin_edit.stage is .Review && now_ns < st.live.plugin_edit.deadline_ns &&
         plugin_edit_owns(st) && st.live.plugin.inst is .Some {
         st.live.plugin_edit = PluginEdit {}

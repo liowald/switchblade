@@ -309,7 +309,7 @@ static bool lin_ax_gtk4_actions(LinAxRequest *r, LinAxObject field, LinAxActions
         if (!strcmp(name, "selection.delete")) selection = true;
         if (!strcmp(name, "spelling.enabled")) out->spelling = true;
         // GTK exposes enabled, parameterless widget actions. SetTextContents
-        // clears the text buffer's undo stack. Never splice across history.
+        // clears the text buffer's undo stack even for a full selection.
         if (strcasestr(name, "undo") || strcasestr(name, "redo")) out->history = true;
     }
     return false;
@@ -513,7 +513,7 @@ static int lin_ax_snapshot(LinAxRequest *r, LinAxSelection *s, int task, const L
             !lin_ax_gtk4_actions(r, field, &actions)) return LIN_AX_UNSUPPORTED;
         // Even when a safe write isn't possible the selected span can be
         // reviewed. No text outside that span is requested on this path.
-        if (lin_ax_partial(s) && (actions.history || s->total > LIN_AX_GTK4_MAX_CHARS)) s->writable = false;
+        if (actions.history || s->total > LIN_AX_GTK4_MAX_CHARS) s->writable = false;
         if (task == LIN_AX_REPLACE && !s->writable) return LIN_AX_CHANGED;
         if (!lin_ax_gtk4_plain(r, field, s, s->writable ? 0 : s->start,
                                 s->writable ? s->total : s->end, s->total, actions)) return LIN_AX_UNSUPPORTED;
@@ -563,7 +563,7 @@ static bool lin_ax_text_matches(LinAxRequest *r, LinAxObject field, int32_t end,
 
 static bool lin_ax_gtk4_stable(LinAxRequest *r, LinAxObject field, const LinAxSelection *s, int32_t len) {
     LinAxActions actions = {0};
-    return lin_ax_gtk4_actions(r, field, &actions) && (!lin_ax_partial(s) || !actions.history) &&
+    return lin_ax_gtk4_actions(r, field, &actions) && !actions.history &&
            lin_ax_gtk4_plain(r, field, s, 0, len, len, actions);
 }
 
@@ -597,7 +597,7 @@ static bool lin_ax_still_selected(LinAxRequest *r, const LinAxSelection *s) {
     return s->writable && *expected && lin_ax_text_matches(r, field, s->total, expected) &&
            lin_ax_editor_focused(r, s, s->total, &state) &&
            lin_ax_text_matches(r, field, s->total, expected) &&
-           (!lin_ax_partial(s) || (lin_ax_gtk4_actions(r, field, &actions) && !actions.history)) &&
+           (!s->gtk4_view || (lin_ax_gtk4_actions(r, field, &actions) && !actions.history)) &&
            lin_ax_range_matches(r, field, s) &&
            lin_ax_state_matches(r, s, state);
 }

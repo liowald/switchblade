@@ -19,7 +19,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
     } else {
         app_plugin_resume_edit(mut st, host, now_ns)
     }
-    if !was_visible { st.live.plugin_anchor = plugin_edit_anchor(st, host) }
+    if !was_visible && !review { st.live.plugin_anchor = plugin_edit_anchor(st, host) }
     app_clear_root_back(mut st)
     st.rt.tz_offset_s = host_tz_offset_s()
     app_refresh_reduced_motion(mut st)
@@ -38,7 +38,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
         st.live.translator.pending_open_seq = 0
         st.live.translator.pending_open_direct = false
         st.input.context_sel = ""
-        if (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
+        if !review && (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }
     }
     st.panel.blur_deferred = false

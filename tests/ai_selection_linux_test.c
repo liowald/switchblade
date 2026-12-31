@@ -44,7 +44,7 @@ enum Scenario {
     GTK_VIEW, VIEW_TAG, VIEW_SHORT, VIEW_SENTINEL, VIEW_HIDDEN, VIEW_LOCKED, VIEW_UNKNOWN, VIEW_REVISED,
     VIEW_NO_TEXT, VIEW_PARTIAL, VIEW_NO_ENABLED, VIEW_LATE_TAG, VIEW_BAD_CARET,
     GTK4_VIEW, GTK4_ENTRY_ACTION, GTK4_INNER_TAG, GTK4_LATE_TAG, GTK4_SHORT_RUN, GTK4_LAST_BLUR,
-    GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_INSENSITIVE,
+    GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_INSENSITIVE, GTK4_UNDO, GTK4_REDO, GTK4_LATE_HISTORY,
     SLICE, SLICE_START, SLICE_END, SLICE_CARET_DENIED, SLICE_CARET_MOVED, SLICE_NEW_SELECTION,
     SLICE_HISTORY, SLICE_REDO, SLICE_LONG, SLICE_HIDDEN, SLICE_DISAGREE,
     SLICE_SHORT, SLICE_MOVE, SLICE_PREFIX, SLICE_SUFFIX, SLICE_LATE_UNDO, SLICE_LATE_TAG,
@@ -190,6 +190,9 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         return sd_bus_reply_method_return(m, "u", s == PASSWORD ? 40u : s == TERMINAL ? 60u : s == SWITCH_ROLE ? 61u : 79u);
     }
     if (!strcmp(method, "GetActions")) {
+        if (s == GTK4_UNDO || s == GTK4_REDO || (s == GTK4_LATE_HISTORY && fixture->source_reads == 4))
+            return sd_bus_reply_method_return(m, "a(sss)", 3u, "text.clear", "", "", "selection.delete", "", "",
+                                              s == GTK4_REDO ? "text.redo" : "text.undo", "", "");
         assert(!fixture->anchored && (!text_view(s) || gtk4_view(s)));
         if (gtk4_view(s) && s != GTK4_ENTRY_ACTION)
             return sd_bus_reply_method_return(m, "a(sss)", 2u, "text.clear", "", "", "selection.delete", "", "");
@@ -470,7 +473,8 @@ static void check_handoff_scans(int initial, int focus, int status, bool gap, in
         assert(!replace(token, src, dst));
         assert(replace(seq, src, dst) == 1);
         await_wake();
-        assert(switchblade_mac_ai_replace_status(HOST, seq) == 2 && fixture->writes == writes + 1);
+        assert(switchblade_mac_ai_replace_status(HOST, seq) == (initial == GTK4_VIEW ? 6u : 2u));
+        assert(fixture->writes == writes + 1);
     } else {
         assert(switchblade_mac_ai_cancel_selection(HOST, seq));
     }
@@ -526,7 +530,7 @@ static void check_text_view(void) {
                         GTK4_ENTRY_ACTION, GTK4_INNER_TAG, GTK4_SHORT_RUN, GTK4_INSENSITIVE};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); i++) capture(unreadable[i], 8);
     assert(fixture->reads == reads);
-    int blocked[] = {VIEW_TAG, VIEW_SENTINEL, VIEW_NO_TEXT, VIEW_PARTIAL};
+    int blocked[] = {VIEW_TAG, VIEW_SENTINEL, VIEW_NO_TEXT, VIEW_PARTIAL, GTK4_UNDO, GTK4_REDO};
     for (size_t i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++)
         assert(!replace(capture(blocked[i], 2), VIEW_SRC, VIEW_DST));
     check_handoff(GTK_TEXT, GTK_VIEW, 9);
@@ -552,7 +556,7 @@ static void check_text_view(void) {
     assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);
     await_wake();
     assert(fixture->last_text && !switchblade_mac_ai_replace_status(HOST, seq) && fixture->writes == writes + 2);
-    int drift[] = {VIEW_REVISED, GTK4_LAST_BLUR, GTK4_LAST_SWITCH, GTK4_LAST_SECRET};
+    int drift[] = {VIEW_REVISED, GTK4_LAST_BLUR, GTK4_LAST_SWITCH, GTK4_LAST_SECRET, GTK4_LATE_HISTORY};
     for (size_t i = 0; i < sizeof(drift) / sizeof(drift[0]); i++) {
         seq = capture(drift[i], 2);
         assert(replace(seq, VIEW_SRC, VIEW_DST) == 1);

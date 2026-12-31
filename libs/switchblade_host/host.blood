@@ -432,7 +432,7 @@ pub extern service DesktopHost {
     fn ai_edit_capture(host: u64) -> u64 = "switchblade_mac_ai_edit_capture"
     fn ai_edit_context(host: u64, mut buf: [u8]) -> u64 = "switchblade_mac_ai_edit_context"
     /// One targeted edit. 0 refused, 1 pending, 2 verified, 3 uncertain,
-    /// 5 clipboard recovery pending on macOS, 6 verified partial GTK edit
+    /// 5 clipboard recovery pending on macOS, 6 verified GTK 4 edit
     /// with the original available for comparison. Never retry a write.
     fn ai_replace_selection(host: u64, seq: u64, source: [u8], text: [u8]) -> u64 = "switchblade_mac_ai_replace_selection"
     fn ai_replace_status(host: u64, seq: u64) -> u64 = "switchblade_mac_ai_replace_status"

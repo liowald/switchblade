@@ -47,14 +47,16 @@ pub layer Input.EditFlow: Input {
     fn ai_replace_status(host: HostHandle, seq: u64) -> u64 {
         if host.raw == 4 { return 3 }
         if host.raw == 6 { return 5 }
-        if host.raw == 7 && seq == 41 { return 6 }
+        if host.raw == 8 && seq == 41 { return 1 }
+        if host.raw == 9 && seq == 41 { return 3 }
+        if (host.raw == 7 || host.raw == 10) && seq == 41 { return 6 }
         if seq == 41 { 2 } else { 0 }
     }
-    fn ai_cancel_selection(_host: HostHandle, seq: u64) -> bool {
+    fn ai_cancel_selection(host: HostHandle, seq: u64) -> bool {
         // The successful panel handoff consumes token 40. Closing the panel
         // must not cancel it first.
         assert seq != 40
-        true
+        !(seq == 41 && host.raw >= 8 && host.raw <= 10)
     }
     fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
     fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
@@ -247,8 +249,10 @@ test "compiled guest edits from search, AI Text Tools or direct shortcut on both
                 } else if route == "picker" {
                     app_run_ext_hotkey(mut st, mut vs, host, FLOW_TOOLS, 1)
                     assert st.mode is .Plugin && st.live.plugin.view is .List
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 2)
+                    assert st.visible && st.live.plugin_edit.stage is .Idle && st.live.plugin.view is .List
                     assert HttpSimControl.requests().is_empty()
-                    app_plugin_activate_primary(mut st, host, 2)
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 3)
                 } else if route == "shortcut" {
                     st.visible = false
                     app_run_ext_hotkey(mut st, mut vs, host, FLOW_OPT, 1)
@@ -280,7 +284,7 @@ test "compiled guest edits from search, AI Text Tools or direct shortcut on both
     } }
 }
 
-test "a partial GTK edit offers the original on one explicit summon and drops it after a minute" {
+test "a GTK edit offers the original on one explicit summon and drops it after a minute" {
     provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
         for expired in [false, true] {
             HttpSimControl.reset()
@@ -308,7 +312,41 @@ test "a partial GTK edit offers the original on one explicit summon and drops it
                 assert st.live.plugin.view is .Detail(d) && d.markdown.contains("Teh cat.") && d.markdown.contains("The cat.")
                 app_plugin_trigger_action(mut st, host, "edit", "", "", 7)
                 assert st.live.plugin.view is .Form && plugin_form_submission(st.live.plugin)[0].value == .Text("Teh cat.")
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 8)
+                assert st.live.plugin.view is .Form
             }
+            assert HttpSimControl.requests().len() == 1
+        }
+    } }
+}
+
+test "summoning across a GTK write keeps its original if the write can no longer be cancelled" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        // A cancellable request, a committed write, an uncertain receipt and a verified one.
+        for h: u64 in 7..11 {
+            HttpSimControl.reset()
+            let st = flow_state(.Linux)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: h }
+            st.visible = false
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_FIX, 1)
+            assert app_plugin_edit_wake(mut st, mut vs, host, 2)
+            let sent = HttpSimControl.requests()
+            assert sent.len() == 1
+            HttpSimControl.push_event(flow_reply(sent[0].req_id, "The cat."), true)
+            app_http_on_ready(mut st, mut vs, host, 3)
+            assert st.live.plugin_edit.stage is .Replacing
+            let reply = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("toggle"), 4)
+            assert ctl_response_is_ok(reply) && st.visible
+            assert st.live.plugin_edit.stage is .Idle && st.live.plugin_edit.seq == 0
+            if h == 7 {
+                assert st.live.plugin.inst is .None && st.mode is .Root
+                continue
+            }
+            assert st.mode is .Plugin && st.live.plugin.view is .Detail(d) && d.markdown == "The cat."
+            assert !app_plugin_edit_wake(mut st, mut vs, host, 5)
+            app_plugin_trigger_action(mut st, host, "compare", "", "", 6)
+            assert st.live.plugin.view is .Detail(d) && d.markdown.contains("Teh cat.") && d.markdown.contains("The cat.")
             assert HttpSimControl.requests().len() == 1
         }
     } }

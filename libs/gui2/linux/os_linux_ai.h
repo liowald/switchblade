@@ -4,7 +4,7 @@
 #pragma once
 #include "os_linux_ai_atspi.h"
 
-enum { LIN_AX_REFUSED = 0, LIN_AX_QUEUED = 1, LIN_AX_DONE = 2, LIN_AX_UNCERTAIN = 3, LIN_AX_PARTIAL_DONE = 6 };
+enum { LIN_AX_REFUSED = 0, LIN_AX_QUEUED = 1, LIN_AX_DONE = 2, LIN_AX_UNCERTAIN = 3, LIN_AX_KEEP_ORIGINAL = 6 };
 
 typedef struct {
     uint64_t host, seq, expires, not_before, progress;
@@ -55,7 +55,7 @@ static int lin_ax_replace(LinAxRequest *r, LinAxSlot *job) {
     if (!reply || lin_ax_api.read(reply, "b", &ok) <= 0) return LIN_AX_UNCERTAIN;
     if (!ok) return LIN_AX_REFUSED;
     if (!lin_ax_readback(r, &job->selection, job->dst, job->host)) return LIN_AX_UNCERTAIN;
-    return lin_ax_partial(&job->selection) ? LIN_AX_PARTIAL_DONE : LIN_AX_DONE;
+    return job->selection.gtk4_view ? LIN_AX_KEEP_ORIGINAL : LIN_AX_DONE;
 }
 
 static void lin_ax_run(LinAxSlot *job) {
@@ -182,15 +182,16 @@ uint64_t switchblade_mac_ai_edit_capture(uint64_t host) {
     return seq;
 }
 
-// Give an unscheduled worker 6 ms. Once replies arrive, allow a scheduling
-// gap between calls on deep GTK trees. Keep the same 48 ms hard limit on
-// panel presentation. The wait releases the lock, so recheck the generation.
+// Allow a worker one 120 Hz frame to start. A deep GTK tree can span several
+// frames under load. Wait only while it makes progress, never a bus timeout
+// or a scan after the panel opens. The wait releases the lock, so recheck
+// the generation before consuming or discarding the anchor.
 static uint64_t lin_ax_seal_locked(LinAxSlot *s) {
     uint64_t seq = s->seq, start = lin_ax_now();
     while (s->seq == seq && s->status == LIN_AX_PENDING) {
-        uint64_t deadline = start + 6000;
-        if (s->progress + 12000 > deadline) deadline = s->progress + 12000;
-        if (deadline > start + 48000) deadline = start + 48000;
+        uint64_t deadline = start + 8000;
+        if (s->progress + 18000 > deadline) deadline = s->progress + 18000;
+        if (deadline > start + 72000) deadline = start + 72000;
         if (lin_ax_now() >= deadline) break;
         int rc = lin_ax_wait_until(deadline);
         if (rc && rc != ETIMEDOUT) break;

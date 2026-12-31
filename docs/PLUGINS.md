@@ -198,7 +198,7 @@ ordinary clipboard-paste gesture rules are unchanged.
 
 The guest receives only the selected span. For a partial edit in a supported
 plain GTK 4 text area the native host also verifies the surrounding text
-locally. A completed partial edit keeps the result view available for a
+locally. A completed GTK 4 edit keeps the result view available for a
 minute because GTK cannot undo that operation. Offer a way to compare or
 recover the original input. See [editor support and limits](../plugins/text-tools/README.md#which-editors-can-apply-an-edit).
 
