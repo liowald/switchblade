@@ -33,6 +33,98 @@ test "an unavailable shortcut target cannot fall through to fuzzy search or show
     }
 }
 
+test "a failed extension lookup refreshes displayed Root IDs and retires stale actions" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, false)
+        st.home = resolve_store_home("/fixture", "/fixture/empty-extensions")
+        st.visible = true
+        st.catalog.exts = ExtRegistry.demo()
+        app_set_query_plain(mut st, "Explain")
+        app_refresh_results(mut st, mut vs, host)
+        let key = "ext:ai/explain"
+        assert !st.rows.is_empty() && st.rows[0].uri_key == key
+        let old_id = st.rows[0].ext_id
+        st.overlay.actions.open = true
+        // The test host has no installed app packs, so the bundled AI commands move up.
+        let req = "{\"op\":\"run\",\"command\":\"ext:missing/notes\",\"reveal\":true}"
+        let reply = ctl_dispatch_live(mut st, mut vs, host, req, 105)
+        assert !ctl_response_is_ok(reply) && reply.contains("Unknown or disabled command")
+        let .Some(id) = st.catalog.exts.find_id(key) else { assert false; return }
+        assert id != old_id && st.visible && st.mode is .Root && st.query == "Explain"
+        assert st.rows[st.selected].uri_key == key && st.rows[st.selected].ext_id == id
+        assert !st.overlay.actions.open && st.rt.stale_actions_in_batch
+    }
+}
+
+test "Return and Tab reject a reused extension slot instead of launching its new owner" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for key in [KEY_RETURN, KEY_TAB] {
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, true)
+            st.visible = true
+            st.catalog.exts = ExtRegistry.demo()
+            app_set_query_plain(mut st, "rec")
+            app_refresh_results(mut st, mut vs, host)
+            assert st.rows[0].uri_key == "ext:hex/record-meeting"
+            let old_id = st.rows[0].ext_id
+            app_replace_extensions(mut st, host, ext_demo_registry(.MacOS, true))
+            let other = "ext:hex/toggle-dictation"
+            assert st.catalog.exts.find_id(other) == .Some(old_id)
+            app_handle_key(mut st, mut vs, host, key, 0, 1000)
+            assert !UsageStore.has_item(st.catalog.usage, other) && !root_has_staged_ext(st)
+            assert st.rows[0].uri_key == "ext:hex/record-meeting" && st.rows[0].ext_id != old_id
+            app_handle_key(mut st, mut vs, host, key, 0, 2000)
+            if key == KEY_TAB { assert root_has_staged_ext(st) }
+            else { assert UsageStore.has_item(st.catalog.usage, "ext:hex/record-meeting") }
+        }
+    }
+}
+
+test "an extension hotkey cannot submit another command's draft after its slot is reused" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        st.catalog.exts = ExtRegistry.demo()
+        let key = "ext:hex/record-meeting"
+        let .Some(cmd) = st.catalog.exts.find_uri(key) else { assert false; return }
+        let old_id = cmd.id
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd })
+        app_set_query_plain(mut st, "Planning")
+        app_replace_extensions(mut st, host, ext_demo_registry(.MacOS, true))
+        let other = "ext:hex/toggle-dictation"
+        assert st.catalog.exts.find_id(other) == .Some(old_id)
+        app_run_ext_hotkey(mut st, mut vs, host, other, 1000)
+        assert !UsageStore.has_item(st.catalog.usage, key)
+        assert UsageStore.has_item(st.catalog.usage, other)
+    }
+}
+
+test "a staged extension uses current sensitivity after its manifest reloads in place" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.visible = true
+        st.catalog.exts = ExtRegistry.demo()
+        let key = "ext:hex/record-meeting"
+        let .Some(cmd) = st.catalog.exts.find_uri(key) else { assert false; return }
+        assert !cmd.sensitive
+        let i = cmd.id.raw.to_u64()
+        app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd })
+        app_set_query_plain(mut st, "Planning")
+        let fresh = ExtRegistry.demo()
+        fresh.items[i].sensitive = true
+        app_replace_extensions(mut st, host, fresh)
+        app_run_ext_hotkey(mut st, mut vs, host, key, 1000)
+        assert !root_has_staged_ext(st) && !UsageStore.has_item(st.catalog.usage, key)
+    }
+}
+
 test "sensitive plugin snapshots hide private input, messages and action labels" {
     provide { std.sys.Host, std.os.Libc, AppTest } {
         let host = HostHandle { raw: 0 }

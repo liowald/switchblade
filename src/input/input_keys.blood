@@ -49,11 +49,7 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
                 }
             }
             RootTabTarget.ExtSubmit => app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.RunExtension, now_ns)
-            RootTabTarget.ExtEnterArg { id } => {
-                if id < st.catalog.exts.items.len() {
-                    app_run_ext_cmd(mut st, mut vs, host, ExtCmdId { raw: id.to_u32() }, true, now_ns)
-                }
-            }
+            RootTabTarget.ExtEnterArg { .. } => app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.StageExtArg, now_ns)
             RootTabTarget.PluginComplete => {
                 if st.selected < st.rows.len() && st.rows[st.selected].plugin_completion.len() > 0 {
                     let comp = st.rows[st.selected].plugin_completion.clone()

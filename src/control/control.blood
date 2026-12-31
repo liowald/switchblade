@@ -534,8 +534,9 @@ priv fn ctl_dispatch_live(
                     app_refresh_root_selection(mut st, host, keep_uri)
                 }
             }
-            if low.starts_with("ext:") && ExtRegistry.find_uri(st.catalog.exts, q_target) is .None {
+            if low.starts_with("ext:") && st.catalog.exts.find_id(q_target) is .None && st.is_live() && !st.rt.synthetic_catalog {
                 app_reload_extensions(mut st, host)
+                if st.visible && st.mode is .Root { app_rebuild_root_keeping_selection(mut st, host) }
             }
             let resolved: Option<(DisplayRow, str)> = if ctl_find_exact_cmd(st.catalog.cmds, q_target) is .Some((cid, by_slug)) {
                 let c = st.catalog.cmds[cid.raw.to_u64()]

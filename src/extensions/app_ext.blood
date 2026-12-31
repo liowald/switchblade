@@ -205,17 +205,21 @@ priv fn app_run_ext_cmd(
     force_stage_arg: bool,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
-    if !force_stage_arg && st.input.active_arg is .Some(StagedRootArg.Ext { cmd: staged }) && staged.id.raw == id.raw {
-        let cmd_owned = staged.clone()
+    let i = id.raw.to_u64()
+    if i >= st.catalog.exts.items.len() { return () }
+    // The draft identifies the command. Only the current registry can supply
+    // its execution target, pack index and privacy settings after a refresh.
+    let cmd = ext_at(st.catalog.exts, id)
+    if !force_stage_arg && st.input.active_arg is .Some(StagedRootArg.Ext { cmd: staged }) && staged.id == id && staged.uri_key == cmd.uri_key {
+        if !cmd.has_arg { return app_set_toast(mut st, "This command no longer takes an argument.", now_ns) }
         let arg = std.text.trim(st.query)
-        if arg.len() == 0 && !cmd_owned.arg_optional {
-            let ph = if cmd_owned.arg_placeholder.len() > 0 { cmd_owned.arg_placeholder.clone() } else { "an argument" }
+        if arg.len() == 0 && !cmd.arg_optional {
+            let ph = if cmd.arg_placeholder.len() > 0 { cmd.arg_placeholder.clone() } else { "an argument" }
             app_set_toast(mut st, "Enter $ph first", now_ns)
         } else {
-            app_launch_ext_cmd(mut st, mut vs, host, cmd_owned, arg, now_ns)
+            app_launch_ext_cmd(mut st, mut vs, host, cmd, arg, now_ns)
         }
-    } else if id.raw.to_u64() < st.catalog.exts.items.len() {
-        let cmd = ext_at(st.catalog.exts, id)
+    } else {
         if cmd.has_arg && (force_stage_arg || !cmd.arg_optional) {
             app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd })
         } else if force_stage_arg || !app_plugin_begin_edit(mut st, host, cmd, now_ns) {

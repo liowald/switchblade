@@ -71,6 +71,15 @@ priv fn app_exec_root_action(mut st: LauncherState, mut vs: LauncherViewState, h
             return app_set_toast(mut st, "Quicklinks changed. Choose a link again.", now_ns)
         }
     }
+    if rkind is DisplayRowKind.Extension {
+        // Registry slots can be reused between drawing a row and pressing Return or Tab.
+        let row = st.rows[row_idx]
+        let i = row.ext_id.raw.to_u64()
+        if i >= st.catalog.exts.items.len() || st.catalog.exts.items[i].uri_key != row.uri_key || !OverrideStore.ext_allows(st.overrides, row.uri_key) {
+            app_refresh_results(mut st, mut vs, host)
+            return app_set_toast(mut st, "Extensions changed. Choose a command again.", now_ns)
+        }
+    }
     if rkind is DisplayRowKind.Contact && !contact_row_matches(st.rows[row_idx], st.live.contacts) { return () }
     let live_io = st.is_live()
     match action {
