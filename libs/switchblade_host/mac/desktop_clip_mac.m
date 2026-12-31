@@ -63,7 +63,7 @@ uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, u
 
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !text || text_len == 0 || d->headless) return 0;
+    if (!d || !text || text_len == 0 || d->headless || ax_edit_paste_busy()) return 0;
     @autoreleasepool {
         NSString *str = g2_ns_from_utf8(text, text_len);
         if (!str) return 0;
@@ -86,7 +86,7 @@ static bool desktop_write_secret_pb(NSPasteboard *pb, NSString *str) {
 
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len) {
     SwitchbladeDesktop *d = desktop_current();
-    if (!d || !text || text_len == 0 || d->headless) return 0;
+    if (!d || !text || text_len == 0 || d->headless || ax_edit_paste_busy()) return 0;
     @autoreleasepool {
         NSString *str = g2_ns_from_utf8(text, text_len);
         if (!str) return 0;
@@ -217,7 +217,7 @@ uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) {
 
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || d->headless) return 0;
+    if (!d || d->headless || ax_edit_paste_busy()) return 0;
     uint64_t ok = gui2_sys_write_pasteboard_image(path, path_len);
     if (ok) {
         @autoreleasepool { d->pb_last_change_count = [NSPasteboard generalPasteboard].changeCount; }
@@ -239,7 +239,7 @@ static bool desktop_write_file_pb(NSPasteboard *pb, NSURL *url) {
 
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !path || path_len == 0 || d->headless) return 0uLL;
+    if (!d || !path || path_len == 0 || d->headless || ax_edit_paste_busy()) return 0uLL;
     @autoreleasepool {
         NSURL *url = desktop_existing_file_url(path, path_len);
         if (!url) return 0uLL;

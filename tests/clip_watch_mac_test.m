@@ -18,6 +18,7 @@ static bool g_on_console = true;
 static bool g_post_succeeds = true;
 static unsigned g_wakes = 0;
 static unsigned g_edit_checks = 0;
+static bool g_explicit_write = false;
 static bool g_overlap_on_string_read = false;
 static bool g_overlap_return_nil = true;
 static NSString *g_overlap_text = nil;
@@ -183,7 +184,7 @@ bool ax_is_password_manager_bundle(NSString *bid) {
     return g_fake_front_is_pm && bid != nil && [bid isEqualToString:g_fake_front_bundle];
 }
 bool ax_edit_paste_busy(void) {
-    assert(!g_forbid_content_reads);
+    assert(!g_forbid_content_reads || g_explicit_write);
     g_edit_checks++;
     return false;
 }
@@ -342,7 +343,11 @@ int main(void) {
 
         // 8. Self-write advances pb_last_change_count and does not trigger a wake.
         const uint8_t self_txt[] = "self";
+        unsigned checks = g_edit_checks;
+        g_explicit_write = true;
         assert(switchblade_mac_write_clipboard(7u, self_txt, sizeof(self_txt) - 1) == 1u);
+        g_explicit_write = false;
+        assert(g_edit_checks == checks + 1 && g_content_reads == 0);
         reset_counters();
         clip_watch_tick(7u);
         assert(g_cc_reads == 1 && g_content_reads == 0 && g_wakes == 0);

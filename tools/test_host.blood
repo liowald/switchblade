@@ -482,6 +482,8 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "ax_edit_paste_mac", objc, ["Cocoa", "ApplicationServices"], ["tests/ax_edit_paste_mac.m"])?
     run_mac_suite(cc, mut counts, "ax_edit_dispatch_mac", cc.cflags,
         ["Cocoa", "ApplicationServices", "Carbon", "QuartzCore"], ["tests/ax_edit_dispatch_mac.m"])?
+    run_mac_suite(cc, mut counts, "ax_edit_clipboard_mac", cc.cflags,
+        ["Cocoa", "ApplicationServices", "Carbon", "QuartzCore"], ["-Wl,-dead_strip", "tests/ax_edit_clipboard_mac.m"])?
 
     println("=== calendar_mac_test ===")
     let cal_bin = join_path(work, "calendar_mac_test")

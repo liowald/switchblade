@@ -61,6 +61,9 @@ static AxPasteEnd ax_edit_release(AxPasteProof proof) {
 }
 
 bool ax_edit_paste_busy(void) {
+    // All Switchblade writers, including failed-paste copy fallbacks, must
+    // respect Wait. Only the main thread can check or release the reservation.
+    if (!NSThread.isMainThread) return true;
     return g_edit_restore && ax_edit_release(AxPasteInspect) != AxPasteDone;
 }
 
