@@ -596,6 +596,8 @@ static void replacement_fixtures(void) {
     puts("AX replacement fixtures: PASS");
 }
 
+#include "ax_replace_mac_cases.h"
+
 // #1282: Notification Center dismiss actions match localized Clear / Clear All / Close labels.
 static void notify_dismiss_checks(void) {
     NSDictionary *fixture = @{
@@ -654,6 +656,7 @@ static void notify_dismiss_checks(void) {
 int main(void) {
     @autoreleasepool {
         replacement_fixtures();
+        ax_receipt_fixtures();
         focus_recovery();
         activation_checks();
         readonly_selection_checks();

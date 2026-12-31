@@ -110,26 +110,36 @@ static AxRead ax_edit_reader(pid_t pid, double deadline, float timeout) {
 
 static void ax_post_edit(SwitchbladeDesktop *d, uint64_t seq, NSRunningApplication *app, SBAXSelection *pin,
                          AxEditMethod method, AxPasteCommit paste, bool (^valid)(void), bool (^claim)(void),
-                         AxReplaceResult (^confirm)(void)) {
+                         double deadline, dispatch_block_t refresh, AxReplaceResult (^confirm)(void)) {
     uint64_t host = d->host;
-    double checked = NSProcessInfo.processInfo.systemUptime;
+    double freshUntil = fmin(deadline, NSProcessInfo.processInfo.systemUptime + 0.05);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (desktop_for(host) != d) return;
         pid_t pid = app.processIdentifier;
+        bool (^focused)(void) = ^bool{
+            return !app.terminated && valid() && desktop_target_still_focused(pid);
+        };
         bool (^current)(void) = ^bool{
-            return !app.terminated && valid() && desktop_target_still_focused(pid) &&
-                   NSProcessInfo.processInfo.systemUptime - checked < 0.05;
+            return focused() && NSProcessInfo.processInfo.systemUptime < freshUntil;
         };
         CGEventFlags flags = ax_edit_flags(method);
-        if (flags && !ax_edit_paste_busy() && current() && ax_can_post_events() &&
+        if (flags && !ax_edit_paste_busy() && focused() && ax_can_post_events() &&
             ax_edit_preference(app.bundleIdentifier) == method) {
             CGKeyCode key = layout_cmd_keycode_for_char('v', kVK_ANSI_V);
             CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
             if (src) {
+                // AppKit may have been busy since the worker sampled the field.
+                // Before claiming the ticket or changing the board, allow one
+                // fresh AX check against the original pin and clipboard generation.
+                if (refresh && NSProcessInfo.processInfo.systemUptime >= freshUntil) {
+                    CFRelease(src);
+                    dispatch_async(ax_serial_queue(), refresh);
+                    return;
+                }
                 __block bool posted = false;
                 g_edit_restore = paste(^bool{ return current() && claim(); }, ^bool{
-                    AxRead last = ax_edit_reader(pid, checked + 0.05, 0.01f);
-                    AxIsSettable writable = ax_live_settable(pid, checked + 0.05, 0.01f);
+                    AxRead last = ax_edit_reader(pid, freshUntil, 0.01f);
+                    AxIsSettable writable = ax_live_settable(pid, freshUntil, 0.01f);
                     return current() && ax_replace_writable(writable, pin.editor, method == AxEditPaste) &&
                            ax_replace_still_selected(last, pin) && current();
                 }, ^bool{
@@ -162,7 +172,8 @@ static void ax_post_edit(SwitchbladeDesktop *d, uint64_t seq, NSRunningApplicati
 }
 
 static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_t pid,
-                                        SBAXSelection *pin, NSString *answer, AxEditMethod method, AxPasteCommit paste) {
+                                        SBAXSelection *pin, NSString *answer, AxEditMethod method, AxPasteCommit paste,
+                                        double deadline, dispatch_block_t refresh) {
     bool (^valid)(void) = ^bool{
         return desktop_current() == d && atomic_load(&g_active_host) == d->host &&
                switchblade_session_on_console() && !atomic_load(&d->visible) &&
@@ -172,7 +183,7 @@ static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app || app.terminated || ax_replace_terminal(app.bundleIdentifier, app.localizedName) ||
         ax_is_password_manager_bundle(app.bundleIdentifier)) return AxReplaceRefused;
-    double deadline = NSProcessInfo.processInfo.systemUptime + (paste ? 1.5 : 1.0);
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) return AxReplaceRefused;
     AxRead read = ax_edit_reader(pid, deadline, 0.08f);
     AxIsSettable writable = ax_live_settable(pid, deadline, 0.08f);
     bool (^settable)(id) = ^bool(id editor) {
@@ -200,7 +211,7 @@ static AxReplaceResult ax_replace_live(SwitchbladeDesktop *d, uint64_t seq, pid_
         if (!ax_replace_ready(pin, answer, read, valid, settable, sample)) return AxReplaceRefused;
         CFIndex expectedLength = ax_replace_expected_length(read, pin, answer);
         if (expectedLength < 0) return AxReplaceRefused;
-        ax_post_edit(d, seq, app, pin, method, paste, valid, claim, ^AxReplaceResult{
+        ax_post_edit(d, seq, app, pin, method, paste, valid, claim, deadline, refresh, ^AxReplaceResult{
             return ax_replace_confirm(pin, answer, expectedLength, read, valid, pause);
         });
         return AxReplacePending;
@@ -247,11 +258,15 @@ uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const
         }
     }
     dispatch_async(ax_serial_queue(), ^{
-        @autoreleasepool {
-            if (desktop_for(host) != d) return;
-            AxReplaceResult result = ax_replace_live(d, seq, pid, pin, answer, method, paste);
-            if (result != AxReplacePending) ax_replace_complete(d, host, seq, result);
-        }
+        double deadline = NSProcessInfo.processInfo.systemUptime + (paste ? 1.5 : 1.0);
+        void (^check)(dispatch_block_t) = ^(dispatch_block_t refresh) {
+            @autoreleasepool {
+                if (desktop_for(host) != d) return;
+                AxReplaceResult result = ax_replace_live(d, seq, pid, pin, answer, method, paste, deadline, refresh);
+                if (result != AxReplacePending) ax_replace_complete(d, host, seq, result);
+            }
+        };
+        check(^{ check(nil); });
     });
     return AxReplacePending;
 }

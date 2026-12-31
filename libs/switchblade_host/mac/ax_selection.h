@@ -15,8 +15,10 @@ typedef AXError (^AxRead)(id node, CFStringRef attribute, id parameter, id *valu
 typedef AXError (^AxIsSettable)(id node, CFStringRef attribute, bool *settable);
 
 @interface SBAXSelection : NSObject
+@property(nonatomic, strong) id application;
 @property(nonatomic, strong) id window;
 @property(nonatomic, strong) id editor;
+@property(nonatomic, copy) NSString *fieldRole;
 @property(nonatomic, strong) id selectionOwner;
 @property(nonatomic, strong) id markers;
 @property(nonatomic) bool field;
@@ -250,6 +252,10 @@ static inline AxResult ax_resolve(AxRead read, id app, SBAXSelection *prior,
     if (owner && prior.window && !ax_equal(owner, prior.window)) return AxChanged;
     sample.window = owner ?: window;
     sample.editor = node;
+    if (sample.field) {
+        sample.application = app;
+        sample.fieldRole = role;
+    }
     return AxReady;
 }
 

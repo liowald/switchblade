@@ -87,11 +87,25 @@ static inline bool ax_replace_writable(AxIsSettable query, id editor, bool allow
 static inline bool ax_replace_editor(AxRead read, SBAXSelection *pin) {
     NSString *role = nil;
     id focused = nil, window = nil, enabled = nil;
-    if (ax_role(read, pin.editor, &role) != AxReady || !ax_field(role)) return false;
+    if (!pin.editor || !pin.window || ax_role(read, pin.editor, &role) != AxReady ||
+        !ax_field(role) || (pin.fieldRole && ![role isEqual:pin.fieldRole])) return false;
     AXError err = read(pin.editor, kAXEnabledAttribute, nil, &enabled);
     if (!ax_missing(err) && (err || ![enabled isEqual:@YES])) return false;
-    return !read(pin.editor, kAXWindowAttribute, nil, &window) && ax_equal(window, pin.window) &&
-           !read(pin.editor, kAXFocusedAttribute, nil, &focused) && [focused isEqual:@YES];
+    if (read(pin.editor, kAXWindowAttribute, nil, &window) || !ax_equal(window, pin.window)) return false;
+    err = read(pin.editor, kAXFocusedAttribute, nil, &focused);
+    if (!err) return [focused isEqual:@YES];
+    // Some fields omit AXFocused. Require both direct links from the original
+    // PID-checked app. Never override an explicit false, timeout or ambiguous leaf.
+    if (err != kAXErrorAttributeUnsupported || focused || !pin.application) return false;
+    id front = nil, field = nil;
+    return !read(pin.application, kAXFocusedWindowAttribute, nil, &front) && ax_equal(front, pin.window) &&
+           !read(pin.application, kAXFocusedUIElementAttribute, nil, &field) && ax_equal(field, pin.editor);
+}
+
+static inline bool ax_replace_at(AxRead read, SBAXSelection *pin, CFRange expected) {
+    CFRange current;
+    return ax_replace_editor(read, pin) && ax_selection_position(read, pin.editor, &current, NULL) == AxReady &&
+           current.location == expected.location && current.length == expected.length;
 }
 
 // The main queue can run after a different field in the same process took focus.
@@ -106,9 +120,7 @@ static inline bool ax_replace_still_selected(AxRead read, SBAXSelection *pin) {
         return false;
     // AXStringForRange reads the old span even if the user has selected
     // something else. Confirm the live focus and range after the byte read.
-    CFRange current;
-    return ax_replace_editor(read, pin) && ax_selection_position(read, pin.editor, &current, NULL) == AxReady &&
-           current.location == pin.range.location && current.length == pin.range.length;
+    return ax_replace_at(read, pin, pin.range);
 }
 
 // If one string is a prefix of the other, just moving the caret can make an
@@ -132,21 +144,40 @@ static inline CFIndex ax_replace_expected_length(AxRead read, SBAXSelection *pin
 
 // A successful setter alone is insufficient: some editors silently ignore it.
 // Only inspect the inserted span and only if its caret/selection agrees.
-static inline bool ax_replace_readback(AxRead read, SBAXSelection *pin, NSString *answer) {
+static inline AxReplaceResult ax_replace_readback(AxRead read, SBAXSelection *pin, NSString *answer,
+                                                  CFIndex expectedLength, bool (^valid)(void), bool *allowSelected) {
     id actual = nil;
     CFRange caret, inserted = CFRangeMake(pin.range.location, (CFIndex)answer.length);
-    if (ax_selection_position(read, pin.editor, &caret, NULL) != AxReady) return false;
-    if (!(caret.location == inserted.location + inserted.length && !caret.length) &&
-        !(caret.location == inserted.location && caret.length == inserted.length)) return false;
+    if (ax_selection_position(read, pin.editor, &caret, NULL) != AxReady) return AxReplaceUncertain;
+    bool retained = caret.location == inserted.location && caret.length == inserted.length;
+    if (!retained && !(caret.location == inserted.location + inserted.length && !caret.length))
+        return AxReplacePending;
     id range = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &inserted));
-    if (!range) return false;
+    if (!range) return AxReplaceUncertain;
     AXError result = read(pin.editor, kAXStringForRangeParameterizedAttribute, range, &actual);
-    if (ax_missing(result)) {
+    if (ax_missing(result) || (!result && !actual)) {
+        actual = nil;
         result = read(pin.editor, kAXAttributedStringForRangeParameterizedAttribute, range, &actual);
-        if ([actual isKindOfClass:NSAttributedString.class]) actual = [actual string];
     }
-    if (result) return false;
-    return [actual isKindOfClass:NSString.class] && [actual isEqualToString:answer];
+    if (ax_missing(result) || (!result && !actual)) {
+        // Without range readers, the editor must still select the exact inserted
+        // span. A stale AXSelectedText beside a collapsed caret proves nothing.
+        if (!retained || !*allowSelected) return AxReplacePending;
+        if (!valid() || !ax_replace_at(read, pin, inserted) || !valid()) return AxReplaceUncertain;
+        actual = nil;
+        result = read(pin.editor, kAXSelectedTextAttribute, nil, &actual);
+    }
+    if (result) return AxReplaceUncertain;
+    if ([actual isKindOfClass:NSAttributedString.class]) actual = [actual string];
+    if (![actual isKindOfClass:NSString.class]) return AxReplaceUncertain;
+    if (![actual isEqualToString:answer]) {
+        // A later exact range read can resolve a stale renderer. A selected
+        // string alone cannot override a conflicting reply from an earlier poll.
+        *allowSelected = false;
+        return AxReplacePending;
+    }
+    if (expectedLength && ax_replace_field_length(read, pin) != expectedLength) return AxReplacePending;
+    return valid() && ax_replace_at(read, pin, caret) && valid() ? AxReplaceVerified : AxReplaceUncertain;
 }
 
 // The injected boundary lets the fixtures move focus or revoke the grant
@@ -166,9 +197,10 @@ static inline AxReplaceResult ax_replace_confirm(
     SBAXSelection *pin, NSString *answer, CFIndex expectedLength, AxRead read,
     bool (^valid)(void), bool (^pause)(unsigned)) {
     const unsigned delays[] = {12, 24, 48, 80, 120, 160};
+    bool allowSelected = true;
     for (unsigned i = 0; valid() && ax_replace_editor(read, pin); ++i) {
-        if (ax_replace_readback(read, pin, answer) &&
-            (!expectedLength || ax_replace_field_length(read, pin) == expectedLength) && valid()) return AxReplaceVerified;
+        AxReplaceResult status = ax_replace_readback(read, pin, answer, expectedLength, valid, &allowSelected);
+        if (status != AxReplacePending) return status;
         if (!pause || i == sizeof(delays) / sizeof(*delays) || !valid() || !pause(delays[i])) break;
     }
     return AxReplaceUncertain;

@@ -274,19 +274,28 @@ static void editor_case(NSPasteboard *pb, NSString *scenario, AxReplaceResult ex
     assert(([doc isEqual:[NSString stringWithFormat:@"pre %@ post", expected == AxReplaceVerified ? answer : original]]));
 }
 
-// The editor and its Accessibility setters are real. Supply only the window
-// and focus metadata that a detached NSTextView cannot expose on its own.
-static void native_editor(bool rich) {
+// Use real AppKit text and setters. Supply the window and focus links that a
+// detached view lacks, and exercise both plain and attributed range readers.
+static void native_editor(bool rich, bool appFocus) {
     NSTextView *view = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 480, 180)];
     view.richText = rich;
     NSString *prefix = @"Keep 🥝. ", *suffix = @" End.";
     view.string = [NSString stringWithFormat:@"%@%@%@", prefix, original, suffix];
     view.selectedRange = NSMakeRange(prefix.length, original.length);
     id<NSAccessibility> ax = (id<NSAccessibility>)view;
+    __block int richReads = 0;
     AxRead read = ^AXError(id node, CFStringRef attr, id param, id *out) {
+        *out = nil;
+        if ([node isEqual:@"app"]) {
+            if (CFEqual(attr, kAXFocusedWindowAttribute)) *out = @"fixture";
+            else if (CFEqual(attr, kAXFocusedUIElementAttribute)) *out = view;
+            else return kAXErrorAttributeUnsupported;
+            return kAXErrorSuccess;
+        }
         assert(node == view && !CFEqual(attr, kAXValueAttribute));
         if (CFEqual(attr, kAXRoleAttribute)) *out = ax.accessibilityRole;
         else if (CFEqual(attr, kAXWindowAttribute)) *out = @"fixture";
+        else if (appFocus && CFEqual(attr, kAXFocusedAttribute)) return kAXErrorAttributeUnsupported;
         else if (CFEqual(attr, kAXFocusedAttribute)) *out = @YES;
         // NSTextView does not publish AXEnabled. Its accessibilityEnabled
         // scalar defaults to false even for a writable view.
@@ -297,16 +306,20 @@ static void native_editor(bool rich) {
             *out = position(r.location, r.length);
         } else if (CFEqual(attr, kAXStringForRangeParameterizedAttribute)) {
             assert(ax_equal(param, position(prefix.length, answer.length)));
-            *out = [ax accessibilityStringForRange:NSMakeRange(prefix.length, answer.length)];
+            if (!appFocus) *out = [ax accessibilityStringForRange:NSMakeRange(prefix.length, answer.length)];
+        } else if (CFEqual(attr, kAXAttributedStringForRangeParameterizedAttribute)) {
+            assert(appFocus && ax_equal(param, position(prefix.length, answer.length)));
+            *out = [ax accessibilityAttributedStringForRange:NSMakeRange(prefix.length, answer.length)];
+            ++richReads;
         } else return kAXErrorAttributeUnsupported;
         return kAXErrorSuccess;
     };
     SBAXSelection *(^capture)(void) = ^SBAXSelection *{
-        SBAXSelection *s = [SBAXSelection new];
-        s.field = true;
-        s.window = @"fixture";
-        s.editor = view;
-        assert(ax_read_node_selection(read, nil, s, 1024) == AxReady);
+        SBAXSelection *s = nil;
+        AxProbe probe = {0};
+        assert(ax_capture_selection(read, nil, @"app", nil, 1024, nil, ^bool(unsigned ms) {
+            return ms == 12;
+        }, &probe, &s) == AxReady);
         return s;
     };
     SBAXSelection *pin = capture();
@@ -319,7 +332,7 @@ static void native_editor(bool rich) {
         [ax setAccessibilitySelectedText:value];
         return kAXErrorSuccess;
     }, nil);
-    assert(result == AxReplaceVerified && writes == 1 && !view.window);
+    assert(result == AxReplaceVerified && writes == 1 && !view.window && richReads == appFocus);
     assert(([view.string isEqual:[NSString stringWithFormat:@"%@%@%@", prefix, answer, suffix]]));
 }
 
@@ -388,8 +401,10 @@ static void route_checks(void) {
 int main(void) {
     @autoreleasepool {
         [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
-        native_editor(false);
-        native_editor(true);
+        native_editor(false, false);
+        native_editor(true, false);
+        native_editor(false, true);
+        native_editor(true, true);
         NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
         NSString *bundle = @"org.example.Editor";
         assert(ax_paste_opted_in(@[bundle], bundle));
