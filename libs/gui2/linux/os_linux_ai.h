@@ -285,6 +285,9 @@ static bool lin_ax_prepare_value(LinAxSlot *slot, const uint8_t *dst, size_t byt
     memcpy(slot->dst + prefix, dst, bytes);
     memcpy(slot->dst + prefix + bytes, tail, suffix + 1);
     int32_t chars = lin_ax_text_chars(slot->dst, s->multiline);
+    // GtkEntry can report success after truncating a longer value. AT-SPI
+    // doesn't expose its maximum length, so the current count is all we know fits.
+    if (!s->multiline && chars > s->total) return false;
     return chars > 0 && (!s->gtk4_view || chars <= LIN_AX_GTK4_MAX_CHARS);
 }
 

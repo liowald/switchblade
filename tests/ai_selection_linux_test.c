@@ -23,7 +23,7 @@ uint64_t switchblade_mac_ai_replace_status(uint64_t, uint64_t);
 
 #define HOST 42u
 #define SRC "Crème 🦊"
-#define DST "Frisch 🌿"
+#define DST "Pêche🌿"
 #define VIEW_SRC "Crème\n🦊"
 #define VIEW_DST "Frisch\n🌿"
 #define ROOT "/org/a11y/atspi/accessible/root"
@@ -131,6 +131,8 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
     (void)data; (void)error;
     const char *method = sd_bus_message_get_member(m), *path = sd_bus_message_get_path(m);
     int s = fixture->scenario, applied = fixture->applied;
+    // Single-line edits shrink from seven to six characters. Text views grow to eight.
+    int written_chars = text_view(s) ? 8 : 6;
     if (s >= SLICE) {
         int rc = slice_reply(m, method, s, applied);
         if (rc) return rc;
@@ -210,7 +212,7 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         assert(text_view(s) && !fixture->anchored && !strcmp(sd_bus_message_get_interface(m), "org.a11y.atspi.Text"));
         int offset, defaults;
         assert(sd_bus_message_read(m, "ib", &offset, &defaults) > 0);
-        int len = s == VIEW_SHORT || s == GTK4_SHORT_RUN ? 3 : applied ? 8 : 7;
+        int len = s == VIEW_SHORT || s == GTK4_SHORT_RUN ? 3 : applied ? written_chars : 7;
         if (gtk4_view(s) && !defaults) {
             assert(offset >= 0 && offset < len);
             if (offset == 4 && (s == GTK4_INNER_TAG || (s == GTK4_LATE_TAG && fixture->last_text)))
@@ -237,7 +239,7 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
                     (s == LATE_MOVE && fixture->last_text) ? 2 : 0;
         fixture->ranges++;
         while (fixture->hold_range) usleep(50);
-        return sd_bus_reply_method_return(m, "ii", begin, begin + (s == LONG ? 17000 : s == LONG_BYTES ? 5000 : applied ? 8 : 7));
+        return sd_bus_reply_method_return(m, "ii", begin, begin + (s == LONG ? 17000 : s == LONG_BYTES ? 5000 : applied ? written_chars : 7));
     }
     if (!strcmp(method, "Get")) {
         const char *iface, *property;
@@ -249,12 +251,12 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         if (!strcmp(property, "ToolkitName")) return sd_bus_reply_method_return(m, "v", "s", s == NON_GTK ? "custom" : "GTK");
         if (!strcmp(property, "Version")) return sd_bus_reply_method_return(m, "v", "s", gtk4_view(s) ? "4.22.4" : "3.24.52");
         if (!strcmp(property, "CaretOffset")) {
-            int caret = s == GTK_TEXT || s == VIEW_BAD_CARET ? 0 : 8;
+            int caret = s == GTK_TEXT || s == VIEW_BAD_CARET ? 0 : written_chars;
             return sd_bus_reply_method_return(m, "v", "i", s == WRONG_CARET ? 1 : caret);
         }
         assert(!strcmp(property, "CharacterCount"));
         if (s == LATE_APPEND && fixture->last_text) return sd_bus_reply_method_return(m, "v", "i", 8);
-        return sd_bus_reply_method_return(m, "v", "i", s == NOT_FULL ? 11 : applied && s != WRONG_LENGTH ? 8 : 7);
+        return sd_bus_reply_method_return(m, "v", "i", s == NOT_FULL ? 11 : applied && s != WRONG_LENGTH ? written_chars : 7);
     }
     if (!strcmp(method, "GetInterfaces")) {
         if (s == RICH) return sd_bus_reply_method_return(m, "as", 2u, "org.a11y.atspi.EditableText", "org.a11y.atspi.Hypertext");
@@ -268,9 +270,9 @@ static int respond(sd_bus_message *m, void *data, sd_bus_error *error) {
         assert(sd_bus_message_read(m, "ii", &a, &b) > 0 && a == (s == PARTIAL || s == VIEW_PARTIAL ? 2 : 0));
         assert(s != SECRET && s != PASSWORD && s != MULTIPLE && s != EMPTY && s != LONG && s != TERMINAL);
         if (applied) {
-            assert(b == 8 && s != WRONG_CARET && s != WRONG_LENGTH && s != LOST_FOCUS && s != VIEW_BAD_CARET);
+            assert(b == written_chars && s != WRONG_CARET && s != WRONG_LENGTH && s != LOST_FOCUS && s != VIEW_BAD_CARET);
             fixture->post_reads++;
-            return sd_bus_reply_method_return(m, "s", s == WRONG_REPLY ? "87654321" : text_view(s) ? VIEW_DST : DST);
+            return sd_bus_reply_method_return(m, "s", s == WRONG_REPLY ? "654321" : text_view(s) ? VIEW_DST : DST);
         }
         if (s == LONG_BYTES) {
             assert(b == 5000);
@@ -406,6 +408,11 @@ static void check_replace(int scenario, int status, int writes) {
     assert(!replace(seq, SRC, "\xf0\x90"));
     assert(!replace(seq, SRC, "\xed\xa0\x80"));
     assert(!replace(seq, SRC, "two\nlines"));
+    assert(!replace(seq, SRC, "a\nb"));
+    // GTK doesn't expose the configured limit. Even a shorter byte string
+    // can exceed the number of characters the entry is known to accept.
+    assert(!replace(seq, SRC, "12345678"));
+    assert(!replace(seq, SRC, "Frisch 🌿"));
     assert(replace(seq, SRC, DST) == 1);
     assert(!replace(seq, SRC, DST));
     if (scenario == UNCERTAIN) {
@@ -471,6 +478,7 @@ static void check_handoff_scans(int initial, int focus, int status, bool gap, in
         int writes = fixture->writes;
         const char *src = text_view(initial) ? VIEW_SRC : SRC, *dst = text_view(initial) ? VIEW_DST : DST;
         assert(!replace(token, src, dst));
+        if (!text_view(initial)) assert(!replace(seq, src, "12345678"));
         assert(replace(seq, src, dst) == 1);
         await_wake();
         assert(switchblade_mac_ai_replace_status(HOST, seq) == (initial == GTK4_VIEW ? 6u : 2u));
