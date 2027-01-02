@@ -156,7 +156,10 @@ priv fn dispatch_http_send(
 /// can retry the same operation and no sibling sees an uncommitted snapshot.
 priv fn publish_kv(mut inst: PluginInstance, move next: PluginKv, mut outcome: TurnOutcome) -> plugin.HostReply needs { KvWriter } {
     match KvWriter.save(inst.config.kv_path, inst.kv, next) {
-        .Err(error) => .Err(move error),
+        .Err(error) => {
+            outcome.kv_write_failed = true
+            .Err(move error)
+        },
         .Ok(_) => {
             inst.kv = move next
             outcome.effects.push(.StoreDirty)

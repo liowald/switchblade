@@ -23,14 +23,15 @@ priv const SCROLLBAR_GONE_MS: u64 = 1000
 priv const SCROLLBAR_HOVER_PT: f32 = 16.0
 priv const SCROLLBAR_W: f32 = 2.5
 
-/// Decoded modifier chord (`MOD_CMD`, `MOD_SHIFT`, `MOD_ALT`, `MOD_CTRL`) shared across keyboard
-/// and navigation handlers so call sites never pass positional boolean flags.
+/// Decoded modifier chord (`MOD_CMD`, `MOD_SHIFT`, `MOD_ALT`, `MOD_CTRL`, `MOD_REPEAT`) shared
+/// across keyboard and navigation handlers so call sites never pass positional boolean flags.
 @derive(Eq, Copy)
 pub struct KeyMods {
     pub cmd: bool = false
     pub shift: bool = false
     pub alt: bool = false
     pub ctrl: bool = false
+    pub repeat: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -40,6 +41,7 @@ pub fn KeyMods.from_bits(bits: u32) -> KeyMods {
         shift: (bits & MOD_SHIFT) != 0,
         alt: (bits & MOD_ALT) != 0,
         ctrl: (bits & MOD_CTRL) != 0,
+        repeat: (bits & MOD_REPEAT) != 0,
     }
 }
 
@@ -489,7 +491,9 @@ priv fn view_emit_edge_blur(mut vs: LauncherViewState, v: ListViewport, max_scro
 
 /// The same scroll-edge blur over one column, `w` points wide from `x`.
 priv fn view_emit_edge_blur_over(mut vs: LauncherViewState, v: ListViewport, max_scroll: f32, x: f32, w: f32, y: f32, clip: ui.Rect) {
-    if max_scroll <= 0.0 { return () }
+    // Rows already carry vs.fade; keep the clear edge-blur mask at full scroll
+    // strength during page fades so clipped rows cannot bleed through (#2379).
+    if max_scroll <= 0.0 || vs.fade <= 0.0 { return () }
     let rows = v.clip(y, x, w)
     let sy = snap_scroll_y(y)
     let rem = max_scroll - sy
@@ -503,7 +507,7 @@ priv fn view_emit_edge_blur_over(mut vs: LauncherViewState, v: ListViewport, max
             let bot_h = rows.bottom() + SCROLL_FRINGE - bot_y
             encode_frosted_quad(
                 mut vs.buffers, ui.Rect { x: rows.x + 2.0, y: bot_y, w: rows.w - 4.0, h: bot_h }, clip,
-                LAYER_OV_FROST_DOWN, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, vs.fade * strength,
+                LAYER_OV_FROST_DOWN, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, strength,
             )
         }
     } else {
@@ -512,7 +516,7 @@ priv fn view_emit_edge_blur_over(mut vs: LauncherViewState, v: ListViewport, max
             let blur_strength = clamp_unit((h - SCROLL_FRINGE) / (SCROLL_BOTTOM_BAND - SCROLL_FRINGE))
             encode_frosted_quad(
                 mut vs.buffers, ui.Rect { x: rows.x + 2.0, y: rows.bottom() - h, w: rows.w - 4.0, h }, clip,
-                LAYER_OV_FROST_DOWN, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, vs.fade * blur_strength,
+                LAYER_OV_FROST_DOWN, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, blur_strength,
             )
         }
     }
@@ -524,7 +528,7 @@ priv fn view_emit_edge_blur_over(mut vs: LauncherViewState, v: ListViewport, max
         let top_h = if search { v.top + SCROLL_CHROME_FEATHER - top_y } else { SCROLL_FRINGE + SCROLL_CHROME_FEATHER }
         encode_frosted_quad(
             mut vs.buffers, ui.Rect { x: rows.x + 2.0, y: top_y, w: rows.w - 4.0, h: top_h }, clip,
-            LAYER_OV_FROST_UP, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, vs.fade * strength,
+            LAYER_OV_FROST_UP, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, strength,
         )
     }
 }

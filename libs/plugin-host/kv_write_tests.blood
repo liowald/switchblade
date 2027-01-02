@@ -75,6 +75,7 @@ test "WASM guest receives the disk error and can submit the same draft again" {
         provide { KvWriter.Reject } {
             let .Ok(failed) = inst.send_event(event, sample_turn()) else { assert false; return }
             assert failed.effects.is_empty()
+            assert failed.kv_write_failed
             let .Ok(n) = try inst.store.memory_read_u32(inst.inst_id, 252) else { assert false; return }
             let .Ok(reply) = try inst.store.memory_read_bytes(inst.inst_id, 256, n.to_u64()) else { assert false; return }
             assert plugin.decode_host_reply(reply) is .Ok(.Err(e)) && e.kind is .Io
@@ -82,6 +83,7 @@ test "WASM guest receives the disk error and can submit the same draft again" {
         assert inst.is_alive() && inst.kv_snapshot().rev() == 0
         let .Ok(saved) = inst.send_event(event, sample_turn()) else { assert false; return }
         assert saved.effects == [.StoreDirty]
+        assert !saved.kv_write_failed
         let .Ok(n) = try inst.store.memory_read_u32(inst.inst_id, 252) else { assert false; return }
         let .Ok(reply) = try inst.store.memory_read_bytes(inst.inst_id, 256, n.to_u64()) else { assert false; return }
         assert plugin.decode_host_reply(reply) == .Ok(.Rev(1))

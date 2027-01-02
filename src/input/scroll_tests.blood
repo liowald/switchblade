@@ -89,7 +89,7 @@ test "keyboard reveal lands at the bottommost crisp slot and clears the top fade
     assert !set_fit.overflows() && set_fit.page_rows() == 9
     assert step_list_index(8, 9, 0, set_fit.page_rows(), KEY_DOWN, KeyMods {}) == 8
     let set_over = settings_list_viewport(10)
-    assert set_over.overflows() && set_over.page_rows() == 8
+    assert set_over.overflows() && set_over.page_rows() == 9
 }
 
 test "one key decoder names every navigation chord: ⌘↑/⌘↓ ends, ⌥↑/⌥↓ pages, arrows and ⌃P/⌃N rows" {
@@ -485,4 +485,44 @@ test "Scroll blur uses separate overlay bands without setting the indexed clip f
         assert (q.flags & ui.QUAD_CLIP_INDEX) == 0
         assert std.simd.f16x4.to_array(q.border)[3].to_f32() == 1.0
     }
+}
+
+test "Scroll edge blur stays at full strength during mode fade and skips at zero fade (#2379)" {
+    let vs = LauncherViewState.new()
+    let lv = ListViewport { top: LIST_TOP, h: LIST_BOTTOM - LIST_TOP, row_h: ROOT_ROW_H, count: 40 }
+    let inset = ListViewport { top: LIST_TOP + 24.0, h: 200.0, row_h: ROOT_ROW_H, count: 40 }
+    let clip = ui.Rect.new(0.0, 0.0, PANEL_W, PANEL_H)
+
+    // Mid-transition (matching view_drive_mode_fade's initial MODE_FADE_MIN_ALPHA):
+    // rows already carry vs.fade, so both chrome and inset edge-blur masks stay at 1.0.
+    vs.fade = MODE_FADE_MIN_ALPHA
+    view_emit_list_edge_blur(mut vs, lv, PANEL_W - SCROLLBAR_X_INSET, 40.5, clip)
+    assert vs.buffers.quads.len() == 2
+    for q in vs.buffers.quads {
+        assert std.simd.f16x4.to_array(q.border)[3].to_f32() == 1.0
+    }
+
+    vs.buffers.clear()
+    view_emit_list_edge_blur(mut vs, inset, PANEL_W - SCROLLBAR_X_INSET, 40.5, clip)
+    assert vs.buffers.quads.len() == 2
+    for q in vs.buffers.quads {
+        assert std.simd.f16x4.to_array(q.border)[3].to_f32() == 1.0
+    }
+
+    // Partial scroll ramp still matches vs.fade == 1.0 identically.
+    vs.buffers.clear()
+    vs.fade = 1.0
+    view_emit_list_edge_blur(mut vs, lv, PANEL_W - SCROLLBAR_X_INSET, 8.0, clip)
+    let full_top = std.simd.f16x4.to_array(vs.buffers.quads[1].border)[3].to_f32()
+    assert full_top > 0.0 && full_top < 1.0
+    vs.buffers.clear()
+    vs.fade = 0.5
+    view_emit_list_edge_blur(mut vs, lv, PANEL_W - SCROLLBAR_X_INSET, 8.0, clip)
+    assert std.simd.f16x4.to_array(vs.buffers.quads[1].border)[3].to_f32() == full_top
+
+    // Fully hidden (vs.fade <= 0) emits no frost quads.
+    vs.buffers.clear()
+    vs.fade = 0.0
+    view_emit_list_edge_blur(mut vs, lv, PANEL_W - SCROLLBAR_X_INSET, 40.5, clip)
+    assert vs.buffers.quads.len() == 0
 }

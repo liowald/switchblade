@@ -6,6 +6,7 @@
 #include "os_linux_motion.h"
 #include "os_linux_theme.h"
 #include "os_linux_term.h"
+#include "os_linux_scope.h"
 
 bool gui2_linux_has_cmd(const char *cmd) {
     if (!cmd || !cmd[0]) return false;
@@ -437,39 +438,48 @@ int os_lin_move_fd_above_stdio_cloexec(int fd) {
 
 // Double-fork detached launcher with CLOEXEC error pipe: reaps intermediate child synchronously
 // (zero zombies) and propagates chdir/execve errno back so broken targets return false immediately.
-bool os_lin_spawn_detached_exec_env(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, bool scrub_env, const char *env_arg, const char *env_sel) {
+static bool os_lin_spawn_detached_impl(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, bool scrub_env, const char *env_arg, const char *env_sel, const char *scope_hint) {
     if (!argv || !argv[0] || !argv[0][0]) return false;
     int err_pipe[2];
     if (pipe2(err_pipe, O_CLOEXEC) != 0) return false;
+    OsLinScopeGate gate;
+    os_lin_scope_gate_open(&gate, scope_hint, argv, argc, in_terminal);
 
     pid_t mid = fork();
     if (mid < 0) {
+        os_lin_scope_gate_close_all(&gate);
         close(err_pipe[0]);
         close(err_pipe[1]);
         return false;
     }
     if (mid == 0) {
         close(err_pipe[0]);
+        os_lin_scope_gate_mid_enter(&gate);
         pid_t grand = fork();
         if (grand < 0) {
             int err = errno ? errno : EAGAIN;
+            os_lin_scope_gate_mid_report(&gate, -1);
             os_lin_write_all_fd(err_pipe[1], &err, sizeof(err));
             close(err_pipe[1]);
             _exit(1);
         }
         if (grand > 0) {
+            os_lin_scope_gate_mid_report(&gate, grand);
             close(err_pipe[1]);
             _exit(0);
         }
         int efd = os_lin_move_fd_above_stdio_cloexec(err_pipe[1]);
+        int gfd = os_lin_scope_gate_child_take(&gate);
         os_lin_detach_stdio();
         if (scrub_env) os_lin_apply_subtask_env(env_arg, env_sel);
         if (work_dir && work_dir[0] && chdir(work_dir) != 0) {
             int err = errno ? errno : ENOENT;
+            if (gfd >= 0) close(gfd);
             os_lin_write_all_fd(efd, &err, sizeof(err));
             close(efd);
             _exit(126);
         }
+        os_lin_scope_gate_child_wait(gfd);
         if (in_terminal) {
             exec_in_terminal(argv, argc);
         } else if (exact_path && exact_path[0]) {
@@ -484,20 +494,30 @@ bool os_lin_spawn_detached_exec_env(const char *exact_path, char *const argv[], 
     }
 
     close(err_pipe[1]);
+    os_lin_scope_gate_parent_enter(&gate);
     int mid_st = -1;
     pid_t wr = os_lin_waitpid_nointr(mid, &mid_st, 0);
+    bool mid_ok = (wr == mid && WIFEXITED(mid_st) && WEXITSTATUS(mid_st) == 0);
+    (void)os_lin_scope_gate_parent_finish(&gate, mid_ok);
     int child_err = 0;
     ssize_t nr;
     do {
         nr = read(err_pipe[0], &child_err, sizeof(child_err));
     } while (nr < 0 && errno == EINTR);
     close(err_pipe[0]);
-    if (wr != mid || !WIFEXITED(mid_st) || WEXITSTATUS(mid_st) != 0) return false;
-    return nr == 0 && child_err == 0;
+    return mid_ok && nr == 0 && child_err == 0;
+}
+
+bool os_lin_spawn_detached_exec_env(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, bool scrub_env, const char *env_arg, const char *env_sel) {
+    return os_lin_spawn_detached_impl(exact_path, argv, work_dir, in_terminal, argc, scrub_env, env_arg, env_sel, NULL);
 }
 
 bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc) {
-    return os_lin_spawn_detached_exec_env(exact_path, argv, work_dir, in_terminal, argc, false, NULL, NULL);
+    return os_lin_spawn_detached_impl(exact_path, argv, work_dir, in_terminal, argc, false, NULL, NULL, NULL);
+}
+
+bool os_lin_spawn_detached_exec_scoped(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, const char *scope_hint) {
+    return os_lin_spawn_detached_impl(exact_path, argv, work_dir, in_terminal, argc, false, NULL, NULL, scope_hint);
 }
 
 // ============================================================================
@@ -506,10 +526,13 @@ bool os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], cons
 uint64_t blood_ui_set_dock_icon_visible(uint64_t host, uint64_t visible) { (void)host; (void)visible; return 1; }
 uint64_t blood_ui_set_screen_share_private(uint64_t host, uint64_t hidden) { (void)host; (void)hidden; return 1; }
 uint64_t blood_ui_haptic(uint64_t host, uint64_t kind) { (void)host; (void)kind; return 0; }
+uint64_t switchblade_mac_set_glass_presets(uint64_t host, const uint8_t *tsv, uint64_t tsv_len) { (void)host; (void)tsv; (void)tsv_len; return 1; }
+uint64_t switchblade_mac_read_glass_preset_name(uint64_t host, uint8_t *buf, uint64_t cap) { (void)host; (void)buf; (void)cap; return 0; }
 uint64_t switchblade_mac_toggle_knobs(uint64_t host, uint64_t mode) { (void)host; (void)mode; return 0; }
 uint64_t switchblade_mac_set_menu_bar_visible(uint64_t host, uint64_t visible) { (void)host; (void)visible; return 1; }
 uint64_t switchblade_mac_set_menu_bar_title(uint64_t host, const uint8_t *title, uint64_t title_len) { (void)host; (void)title; (void)title_len; return 1; }
 uint64_t switchblade_mac_set_menu_bar_meeting(uint64_t host, const uint8_t *line, uint64_t line_len) { (void)host; (void)line; (void)line_len; return 1; }
+uint64_t switchblade_mac_set_floating_timer(uint64_t host, uint64_t timer_id, uint64_t state, const uint8_t *clock, uint64_t clock_len) { (void)host; (void)timer_id; (void)state; (void)clock; (void)clock_len; return 0; }
 uint64_t switchblade_mac_should_reduce_motion(void) { return os_lin_should_reduce_motion(); }
 
 bool os_lin_mkdir_p_0700(const char *dir) {

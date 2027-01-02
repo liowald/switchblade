@@ -190,6 +190,22 @@ test "selection results preserve CRLF, reject mixed endings, loading and review 
     assert plugin_edit_result(plugin.detail(" ", selection_result: true), "source") is .None
 }
 
+test "approved hidden hotkeys capture the editor before generic plugin selection" {
+    provide { std.sys.Host, AppTest } {
+        provide { Store.EditFixture, Input.Stub(InputStubConfig { forbid_capture: true }) } {
+            for platform in [Platform.MacOS, Platform.Linux] {
+                let st = edit_fixture_state()
+                st.platform = platform
+                st.visible = false
+                let vs = LauncherViewState.new()
+                app_run_ext_hotkey(mut st, mut vs, HostHandle { raw: 0 }, EDIT_URI, 10)
+                assert !st.visible && st.live.plugin_edit.stage is .Capturing
+                assert st.live.plugin.pending_launch is .None
+            }
+        }
+    }
+}
+
 test "Linux without a pre-show anchor cannot use a new focus and a summon cancels the request" {
     provide { std.sys.Host, AppTest } { provide { Store.EditFixture, Clipboard.None } {
         let st = edit_fixture_state()

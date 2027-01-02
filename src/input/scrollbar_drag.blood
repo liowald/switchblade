@@ -131,6 +131,7 @@ priv fn settings_page_kind(page: SettingsPage) -> u8 {
         SettingsPage.FileIgnorePatterns { .. } => 11
         SettingsPage.FileIncludeFolders { .. } => 12
         SettingsPage.Group { .. } => 13
+        SettingsPage.Commands { .. } => 14
     }
 }
 

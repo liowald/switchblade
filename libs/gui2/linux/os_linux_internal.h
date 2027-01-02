@@ -48,6 +48,7 @@ void     os_lin_write_all_fd(int fd, const void *buf, size_t len);
 int      os_lin_move_fd_above_stdio_cloexec(int fd);
 bool     os_lin_has_terminal(void);
 bool     os_lin_spawn_detached_exec(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc);
+bool     os_lin_spawn_detached_exec_scoped(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, const char *scope_hint);
 bool     os_lin_spawn_detached_exec_env(const char *exact_path, char *const argv[], const char *work_dir, bool in_terminal, size_t argc, bool scrub_env, const char *env_arg, const char *env_sel);
 size_t   os_lin_sysmon_stat_from(const char *path, char *buf, size_t cap);
 size_t   os_lin_sysmon_battery_from(const char *root, char *buf, size_t cap);
