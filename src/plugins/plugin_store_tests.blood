@@ -1,7 +1,7 @@
 /// Regression tests for plugin store fail-closed loading (#117) and cross-instance KV sync (#118).
 namespace switchblade
 
-priv fn pst_spawn_noop(slug: str, kv: plugin.host.PluginKv, secrets: plugin.host.PluginKv) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy } {
+priv fn pst_spawn_noop(slug: str, kv: plugin.host.PluginKv, secrets: plugin.host.PluginKv) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy, plugin.host.KvWriter } {
     let wasm = pt_build_wasm([0x42, 0x01], [0x41, 0x00], [])
     let grants = plugin.Grants { store: true, secrets: true }
     let ctx = plugin.InitContext {
@@ -181,9 +181,48 @@ priv fn pst_store_set_call(key: str, val: str) -> plugin.HostCall {
     }
 }
 
+test "background timers see sibling commits before writing their own data and secrets" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk } {
+            let tmp = "${std.sys.temp_dir()}/sb-pst-timers-${std.sys.Process.pid()}"
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            std.sys.Fs.make_dir_all("$tmp/share")?
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = resolve_store_home("/Users/demo", tmp)
+            let host = HostHandle { raw: 0 }
+            let meta = PluginLaunchMeta {
+                slug: "timer-demo", title: "Timers", command: "save", no_view: true,
+                grants: plugin.Grants { secrets: true, store: true },
+            }
+            for key in ["first", "second"] {
+                let data: Vec<u8> = []
+                let init: Vec<u8> = []
+                let update: Vec<u8> = []
+                ptt_push_call(mut init, mut data, .TimerAfter { ms: 100 })
+                init.push(0x42)
+                init.push(0x01)
+                ptt_push_call(mut update, mut data, pst_store_set_call(key, "note"))
+                ptt_push_call(mut update, mut data, .SecretSet { key: key.clone(), value: "fixture" })
+                ptt_push_i32(mut update, 0)
+                let wasm = ptt_build_wasm(init, update, [0x41, 0x00], data)
+                app_plugin_bg_spawn(mut st, host, meta, wasm.view_of(), 1_000_000)
+            }
+            assert st.live.plugin_root.bg_plugins.len() == 2
+            app_plugin_bg_tick(mut st, host, 101_000_000)
+            assert st.live.plugin_root.bg_plugins.is_empty()
+            let kv = plugin_load_kv(plugin_kv_path(st.home, meta.slug))
+            let secrets = plugin_load_kv(plugin_secrets_path(st.home, meta.slug))
+            for key in ["first", "second"] {
+                assert kv.get(key) == .Some(std.bytes.of_str("note"))
+                assert secrets.get(key) == .Some(std.bytes.of_str("fixture"))
+            }
+        }
+    }
+}
+
 test "no-view plugin persists Store and Secrets writes after ClosePanel or ClipPaste" {
     provide { std.sys.Host, ClipboardSimStore, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Clipboard.Sim } {
+        provide { switchblade_host.DesktopHost, Store.Live, Clipboard.Sim, PluginKvDisk } {
             let tmp = "${std.sys.temp_dir()}/sb-pst-order-${std.sys.Process.pid()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
             defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }

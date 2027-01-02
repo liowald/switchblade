@@ -1,0 +1,6 @@
+/// Local, searchable notes for Switchblade.
+Package {
+    name: "notes"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

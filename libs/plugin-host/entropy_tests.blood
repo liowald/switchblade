@@ -34,7 +34,7 @@ priv layer LongEntropy: Entropy {
 test "dispatch rejects empty, short, and overlong Entropy.bytes when count > 0" {
     let turn = sample_turn()
 
-    provide { EmptyEntropy } {
+    provide { EmptyEntropy, KvWriter.Memory } {
         let .Ok(inst) = spawn_minimal(plugin.Grants {}, PluginKv.new()) else { assert false; return }
         let out = TurnOutcome { dirty: false, effects: [], pending_events: [] }
         let zero = dispatch_host_call(mut inst, .RandomBytes { count: 0 }, turn, false, mut out)
@@ -45,21 +45,21 @@ test "dispatch rejects empty, short, and overlong Entropy.bytes when count > 0" 
         assert sixteen is .Err(e) && e.kind is .Io
     }
 
-    provide { ShortEntropy } {
+    provide { ShortEntropy, KvWriter.Memory } {
         let .Ok(inst) = spawn_minimal(plugin.Grants {}, PluginKv.new()) else { assert false; return }
         let out = TurnOutcome { dirty: false, effects: [], pending_events: [] }
         let short = dispatch_host_call(mut inst, .RandomBytes { count: 16 }, turn, false, mut out)
         assert short is .Err(e) && e.kind is .Io
     }
 
-    provide { LongEntropy } {
+    provide { LongEntropy, KvWriter.Memory } {
         let .Ok(inst) = spawn_minimal(plugin.Grants {}, PluginKv.new()) else { assert false; return }
         let out = TurnOutcome { dirty: false, effects: [], pending_events: [] }
         let long = dispatch_host_call(mut inst, .RandomBytes { count: 16 }, turn, false, mut out)
         assert long is .Err(e) && e.kind is .Io
     }
 
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let .Ok(inst) = spawn_minimal(plugin.Grants {}, PluginKv.new()) else { assert false; return }
         let out = TurnOutcome { dirty: false, effects: [], pending_events: [] }
         let exact = dispatch_host_call(mut inst, .RandomBytes { count: 16 }, turn, false, mut out)

@@ -130,8 +130,8 @@ static inline SwitchbladeDesktop *desktop_for(uint64_t host) {
     return d;
 }
 
-static inline bool desktop_post_synth_key(
-    CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags,
+static inline bool desktop_post_synth_key_to(
+    pid_t pid, CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags,
     const UniChar *uni, UniCharCount uni_len
 ) {
     // Prepare both events before posting either, so an allocation failure cannot leave a key down.
@@ -144,10 +144,18 @@ static inline bool desktop_post_synth_key(
         CGEventSetFlags(ev, flags);
         if (uni && uni_len > 0) CGEventKeyboardSetUnicodeString(ev, uni_len, uni);
         CGEventSetIntegerValueField(ev, kCGEventSourceUserData, (int64_t)SWITCHBLADE_SYNTH_EVENT_TAG);
-        CGEventPost(kCGHIDEventTap, ev);
+        if (pid > 0) CGEventPostToPid(pid, ev);
+        else CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
     return true;
+}
+
+static inline bool desktop_post_synth_key(
+    CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags,
+    const UniChar *uni, UniCharCount uni_len
+) {
+    return desktop_post_synth_key_to(0, src, kc, flags, uni, uni_len);
 }
 
 static inline SwitchbladeDesktop *desktop_from_oc_ctx(void *host_ctx) {
@@ -225,6 +233,7 @@ DESKTOP_INTERNAL void     desktop_yield_window_for_system_ui(void);
 DESKTOP_INTERNAL void     desktop_reassert_key(SwitchbladeDesktop *d, bool restore_status_level);
 DESKTOP_INTERNAL void     on_async_data_ready(void *ctx, int32_t menu_a);
 DESKTOP_INTERNAL void     pasteboard_restore_if_unchanged(SwitchbladeDesktop *d, NSInteger written_cc);
+DESKTOP_INTERNAL void     ax_edit_paste_recover(bool quitting);
 DESKTOP_INTERNAL bool     desktop_paste_verified_text(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, NSString *answer);
 typedef enum { PasteCancelled, PastePartial, PasteSent } PasteDispatch;
 DESKTOP_INTERNAL PasteDispatch desktop_paste_verified(SwitchbladeDesktop *d, pid_t pid, uint64_t seq, NSString *answer);

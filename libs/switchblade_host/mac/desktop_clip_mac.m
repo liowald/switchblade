@@ -4,17 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool pasteboard_type_is_lazy_promise(NSPasteboardType type) {
-    if (!type || type.length == 0) return true;
-    if ([type hasPrefix:@"com.apple.pasteboard.promised-"] ||
-        [type isEqualToString:@"com.apple.NSFilePromiseItemMetaData"] ||
-        [type isEqualToString:@"Apple files promise pasteboard type"]) {
-        return true;
-    }
-    return [type rangeOfString:@"promised" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [type rangeOfString:@"filepromise" options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
-
 bool pasteboard_items_have_lazy_promises(NSArray<NSPasteboardItem *> *items) {
     // Fail closed when AppKit returns nil for a pasteboard item or type list.
     if (!items) return true;
@@ -74,7 +63,7 @@ uint64_t switchblade_mac_read_clipboard_for_paste(uint64_t host, uint8_t *buf, u
 
 uint64_t switchblade_mac_write_clipboard(uint64_t host, const uint8_t *text, uint64_t text_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !text || text_len == 0 || d->headless) return 0;
+    if (!d || !text || text_len == 0 || d->headless || ax_edit_paste_busy()) return 0;
     @autoreleasepool {
         NSString *str = g2_ns_from_utf8(text, text_len);
         if (!str) return 0;
@@ -97,7 +86,7 @@ static bool desktop_write_secret_pb(NSPasteboard *pb, NSString *str) {
 
 uint64_t switchblade_mac_clipboard_set_secret(const uint8_t *text, uint64_t text_len) {
     SwitchbladeDesktop *d = desktop_current();
-    if (!d || !text || text_len == 0 || d->headless) return 0;
+    if (!d || !text || text_len == 0 || d->headless || ax_edit_paste_busy()) return 0;
     @autoreleasepool {
         NSString *str = g2_ns_from_utf8(text, text_len);
         if (!str) return 0;
@@ -126,6 +115,26 @@ uint64_t switchblade_mac_ax_paste_back_secret(uint64_t host, const uint8_t *buf,
 #define CLIP_WATCH_INTERVAL_NS (500uLL * NSEC_PER_MSEC)
 #define CLIP_WATCH_LEEWAY_NS   (100uLL * NSEC_PER_MSEC)
 
+// Track the first app seen for a change, including the hidden-panel wake.
+// A delayed read must never attribute an ignored app's copy to its successor.
+static bool g_pb_source_valid = false;
+static NSInteger g_pb_source_cc = 0;
+static NSString *g_pb_source_bundle = nil;
+static NSString *g_pb_source_name = nil;
+
+static bool clip_source_matches(NSInteger cc, NSRunningApplication *front) {
+    NSString *bundle = front.bundleIdentifier ?: @"";
+    NSString *name = front.localizedName ?: @"";
+    if (!g_pb_source_valid || g_pb_source_cc != cc) {
+        g_pb_source_valid = true;
+        g_pb_source_cc = cc;
+        g_pb_source_bundle = [bundle copy];
+        g_pb_source_name = [name copy];
+        return true;
+    }
+    return [g_pb_source_bundle isEqualToString:bundle] && [g_pb_source_name isEqualToString:name];
+}
+
 static void clip_watch_stop_timer(SwitchbladeDesktop *d) {
     if (d->pb_watch_timer) {
         dispatch_source_cancel(d->pb_watch_timer);
@@ -147,6 +156,10 @@ static void clip_watch_tick(uint64_t host) {
             return;
         }
         if (d->pb_watch_notified_valid && cc == d->pb_watch_notified_cc) return;
+        if (!clip_source_matches(cc, [NSWorkspace sharedWorkspace].frontmostApplication)) {
+            switchblade_clip_mark_seen(d, cc);
+            return;
+        }
         if (blood_ui_post_event(d->host, SWITCHBLADE_EV_TICK, 0u, SWITCHBLADE_TICK_CLIPBOARD, 0) != 0u) {
             d->pb_watch_notified_cc = cc;
             d->pb_watch_notified_valid = true;
@@ -209,6 +222,12 @@ static void clip_poll_reset_pending(void) {
     g_pb_text_empty_valid = false;
 }
 
+static void clip_poll_reset_source(void) {
+    g_pb_source_valid = false;
+    g_pb_source_bundle = nil;
+    g_pb_source_name = nil;
+}
+
 static void clip_poll_reset_retry(void) {
     g_pb_retry_valid = false;
     g_pb_retry_cc = 0;
@@ -242,6 +261,7 @@ static bool clip_poll_should_retry_image(NSInteger cc) {
 void switchblade_clip_mark_seen(SwitchbladeDesktop *d, NSInteger cc) {
     d->pb_last_change_count = cc;
     d->pb_watch_notified_valid = false;
+    clip_poll_reset_source();
     clip_poll_reset_pending();
     clip_poll_reset_retry();
 }
@@ -250,6 +270,7 @@ void switchblade_clip_watch_shutdown(SwitchbladeDesktop *d) {
     if (!d) return;
     d->pb_watch_enabled = false;
     d->pb_watch_notified_valid = false;
+    clip_poll_reset_source();
     clip_poll_reset_pending();
     clip_poll_reset_retry();
     clip_watch_stop_timer(d);
@@ -275,7 +296,7 @@ uint64_t switchblade_mac_clipboard_watch(uint64_t host, uint64_t enabled) {
 
 uint64_t switchblade_mac_write_clipboard_image(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || d->headless) return 0;
+    if (!d || d->headless || ax_edit_paste_busy()) return 0;
     uint64_t ok = gui2_sys_write_pasteboard_image(path, path_len);
     if (ok) {
         @autoreleasepool { switchblade_clip_mark_seen(d, [NSPasteboard generalPasteboard].changeCount); }
@@ -297,7 +318,7 @@ static bool desktop_write_file_pb(NSPasteboard *pb, NSURL *url) {
 
 uint64_t switchblade_mac_write_clipboard_file(uint64_t host, const uint8_t *path, uint64_t path_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !path || path_len == 0 || d->headless) return 0uLL;
+    if (!d || !path || path_len == 0 || d->headless || ax_edit_paste_busy()) return 0uLL;
     @autoreleasepool {
         NSURL *url = desktop_existing_file_url(path, path_len);
         if (!url) return 0uLL;
@@ -349,10 +370,11 @@ uint64_t switchblade_mac_clipboard_poll(uint64_t host, uint8_t *buf, uint64_t ca
             if (g_pb_retry_valid && g_pb_retry_cc == cc) clip_poll_reset_retry();
             return 0;
         }
+        (void)ax_edit_paste_busy(); // Release a superseded edit snapshot on a new copy.
         clip_poll_reset_pending();
         if (g_pb_retry_valid && g_pb_retry_cc != cc) clip_poll_reset_retry();
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-        if (pb_is_blocked(pb, front)) {
+        if (!clip_source_matches(cc, front) || pb_is_blocked(pb, front)) {
             switchblade_clip_mark_seen(d, cc);
             return 0;
         }
@@ -413,7 +435,7 @@ uint64_t switchblade_mac_clipboard_poll_image(uint64_t host, const uint8_t *dir,
         if (g_pb_defer_img_valid && cc == g_pb_defer_img_cc) return 0;
         if (g_pb_retry_valid && g_pb_retry_cc != cc) clip_poll_reset_retry();
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-        if (pb_is_blocked(pb, front)) {
+        if (!clip_source_matches(cc, front) || pb_is_blocked(pb, front)) {
             switchblade_clip_mark_seen(d, cc);
             return 0;
         }

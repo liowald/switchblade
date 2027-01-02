@@ -1,0 +1,37 @@
+/// One shortcut opens the same commands available individually from Search.
+namespace text_tools
+
+priv fn can_edit_selection(op: Operation) -> bool {
+    !(op.kind is .Ask || op.kind is .Translation)
+}
+
+priv fn tools_menu(carrying_result: bool) -> plugin.View {
+    let items: Vec<plugin.ListItem> = Vec.with_capacity<plugin.ListItem>(13)
+    for (id, icon) in [
+        ("fix-spelling-and-grammar", "checkmark.circle"),
+        ("rewrite-concisely", "textformat.size.smaller"),
+        ("improve-clarity", "pencil"),
+        ("friendly-but-direct", "bubble.left"),
+        ("summarize-to-bullets", "list.bullet"),
+        ("extract-action-items", "checklist"),
+        ("clean-up-notes", "doc.text"),
+        ("optimize-prompt", "wand.and.stars"),
+        ("optimize-opus-5-5-prompt", "wand.and.stars"),
+        ("optimize-fable-5-2-prompt", "wand.and.stars"),
+        ("ask", "bubble.left.and.bubble.right"),
+        ("translate-en", "globe"),
+        ("translate-de", "globe"),
+    ] {
+        let op = operation(id) ?? continue
+        let direct = !carrying_result && can_edit_selection(op)
+        let actions: Vec<plugin.Action> = if direct {
+            [plugin.action("choose", "Edit Selection", edit_selection: true, icon: "wand.and.stars"),
+             plugin.action("preview", "Review Input First", icon: "eye")]
+        } else {
+            [plugin.action("choose", "Open Tool", icon: "arrow.right")]
+        }
+        items.push(plugin.item(id, op.title, icon: icon.clone(), keywords: [id.clone()], actions: move actions))
+    }
+    plugin.list(items: move items, filter: .Host, placeholder: "Search AI text tools…",
+        empty: .Some(plugin.empty("No matching tools", message: "Try grammar, notes or translate.")))
+}

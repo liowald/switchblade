@@ -1,0 +1,39 @@
+schema = 2
+abi = 1
+slug = "notes"
+title = "Notes"
+version = "0.1.0"
+icon = "doc.text"
+tint = "amber"
+wasm = "plugin.wasm"
+
+[capabilities]
+store = true
+clipboard = "write"
+notify = true
+sensitive = true
+
+[[commands]]
+name = "notes"
+title = "Search Notes"
+subtitle = "Find a note by title or text"
+keyword = "notes"
+mode = "view"
+keywords = ["Raycast Notes", "find", "archive", "memo"]
+
+[[commands]]
+name = "new-note"
+title = "New Note"
+subtitle = "Start a local Markdown draft"
+keyword = "note"
+icon = "square.and.pencil"
+mode = "view"
+keywords = ["Create Note", "notes", "write", "capture", "memo"]
+
+[[commands]]
+name = "daily-note"
+title = "Create Daily Note"
+subtitle = "Open or start today’s note"
+icon = "calendar"
+mode = "view"
+keywords = ["daily note", "today", "journal", "diary"]

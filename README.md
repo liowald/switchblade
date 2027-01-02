@@ -47,6 +47,18 @@ The Mac app is signed and notarized, the Windows builds are Authenticode-signed,
 
 Linux needs glibc 2.38 or newer (`getconf GNU_LIBC_VERSION`). Make the AppImage or executable runnable with `chmod +x` and start `switchblade --background`. The built-in Summon Hotkey defaults to `Alt+Space` on X11 and on Wayland compositors whose `GlobalShortcuts` portal assigns keys (configurable in onboarding and Settings › Hotkeys). On Hyprland, the portal registers the shortcut without assigning a key, so add a bind in your Hyprland config for `switchblade --toggle` (or bind the `global` dispatcher to `switchblade:sb-1`); on compositors without the portal, bind a shortcut to `switchblade --toggle`.
 
+### Native workflows in this fork
+
+Build the optional [Blood plugins](docs/PLUGINS.md) to add local AI writing
+tools, notes, text transformations, color palettes or Anki. Install each plugin
+separately. No accounts, model weights or user data ship with these examples.
+
+For a resident launcher, bind shortcuts to `switchblade ctl toggle` or
+`switchblade ctl run ext:text-tools/tools --reveal`. Toggle opens Root from a
+hidden panel and hides a visible panel in a single request. An unavailable
+explicit command ID returns an error without launching a different result.
+Use `switchblade ext list --json` to find installed command IDs.
+
 
 ## What’s inside
 

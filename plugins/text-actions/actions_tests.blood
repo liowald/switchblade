@@ -1,0 +1,94 @@
+namespace text_actions
+
+test "identifier formats split acronyms and mixed identifiers without losing accents" {
+    let raw = "HTTPServer 2_fast-Öl"
+    assert convert(raw, "camel", 0) == "httpServer2FastÖl"
+    assert convert(raw, "pascal", 0) == "HttpServer2FastÖl"
+    assert convert(raw, "snake", 0) == "http_server_2_fast_öl"
+    assert convert(raw, "kebab", 0) == "http-server-2-fast-öl"
+    assert convert(raw, "constant", 0) == "HTTP_SERVER_2_FAST_ÖL"
+    assert convert(raw, "capital", 0) == "Http Server 2 Fast Öl"
+    assert convert(raw, "header", 0) == "Http-Server-2-Fast-Öl"
+    assert convert(raw, "upper-kebab", 0) == "HTTP-SERVER-2-FAST-ÖL"
+    assert convert(raw, "pascal-snake", 0) == "Http_Server_2_Fast_Öl"
+    assert convert(raw, "dot", 0) == "http.server.2.fast.öl"
+    assert convert(raw, "path", 0) == "http/server/2/fast/öl"
+    assert convert(raw, "no", 0) == "http server 2 fast öl"
+    assert convert("e\u{301}cole 日本語", "snake", 0) == "e\u{301}cole_日本語"
+    assert convert("🌍", "camel", 0) == "🌍"
+}
+
+test "prose transforms retain outer whitespace, blank lines and punctuation" {
+    assert convert("  WIE GEHT'S?\n\ngut, DANKE! ", "sentence", 0) == "  Wie geht's?\n\nGut, danke! "
+    assert convert("oh, dON'T STOP-THERE", "title", 0) == "Oh, Don't Stop-There"
+    assert convert("Fußgänger", "upper", 0) == "FUSSGÄNGER"
+    assert convert("ČAU", "lower", 0) == "čau"
+    assert convert("  über HTTP", "upper-first", 0) == "  Über HTTP"
+    assert convert("  Über HTTP", "lower-first", 0) == "  über HTTP"
+    assert convert("Grüße!", "swap", 0) == "gRÜSSE!"
+    assert convert("a b c d", "alternating", 0) == "a B c D"
+    let random = convert("a B c D", "random", 11)
+    assert random == convert("a B c D", "random", 11)
+    assert std.text.lower(random) == "a b c d"
+}
+
+test "remove only known tracking keys while preserving query order and fragments" {
+    let raw = "HTTPS://example.org/p?utm_medium=a&k=v+%2f&gclid=4&k=2&ref=ax&si=6&utm_source=hello#f?utm_id=x"
+    let result = clean_links(raw)
+    assert result.removed == 3
+    assert result.text == "HTTPS://example.org/p?k=v+%2f&k=2&ref=ax&si=6#f?utm_id=x"
+    assert clean_links(result.text).text == result.text
+    assert clean_links("https://example.org/?fbclid=x#ok").text == "https://example.org/#ok"
+    assert clean_links("https://example.org/?utm_mine=2&utm_ID=z").text == "https://example.org/?utm_mine=2"
+}
+
+test "preserve signed, ambiguous and non-web URLs" {
+    for key in ["sig", "Signature", "X-Amz-Signature", "x-goog-credential", "token", "s%69g", "oauth_nonce"] {
+        let raw = "https://example.org/p?utm_source=x&$key=v#f"
+        let r = clean_links(raw)
+        assert r.text == raw && r.protected == 1 && r.removed == 0
+    }
+    for raw in ["https://site/?a=b&&utm_term=z", "mailto:x?utm_source=foo", "xhttps://example.org?a=b&gclid=z", "https://site/?u=https://s/?utm_medium=x&fbclid=z", "https://x/#f?utm_source=1", "http://?utm_content=foo", "https://é/"] {
+        assert clean_links(raw).text == raw
+    }
+}
+
+test "preserve prose, line breaks, Markdown and punctuation around multiple links" {
+    let input = "  [Öl](https://example.org/Öl?UTM_source=1),\n«http://example.net?gclid=2» https://example.test/x?a=1&fbclid=foo.  "
+    let r = clean_links(input)
+    assert r.text == "  [Öl](https://example.org/Öl),\n«http://example.net» https://example.test/x?a=1.  "
+    assert r.removed == 3
+}
+
+test "quoted links keep their delimiters and signed links with apostrophes are preserved" {
+    let signed = "https://example.org/?utm_source=x&name=O'Connor&custom_signature=123"
+    assert clean_links(signed).text == signed
+    assert clean_links("'https://example.org/?utm_id=x'").text == "'https://example.org/'"
+    let adjacent = "https://e.test/?utm_id=x,https://second.test"
+    assert clean_links(adjacent).text == adjacent
+    let many = "https://e.test/?utm_id=x${std.text.repeat("&k=v", 128)}"
+    assert clean_links(many).text == many
+}
+
+test "form validation and selected text produce safe bounded previews" {
+    assert !input_error(" \n\t").is_empty()
+    assert !input_error("a\u{202e}b").is_empty()
+    assert !input_error(std.text.repeat("a", MAX_INPUT + 1)).is_empty()
+    assert input_error("a\r\nb").is_empty()
+    let prefix = std.text.repeat("a", MAX_PREVIEW - 1)
+    assert display_sample("${prefix}e\u{301}") == prefix
+    let ctx = plugin.InitContext {
+        trigger: .Command { name: "change-case", arg: "" },
+        plugin: plugin.Info { slug: "text-actions", version: "0.1.0" },
+        selection: .Some("HTTPServer"),
+    }
+    let st = init(ctx)
+    let .List(lv) = draw(st) else { assert false; return }
+    assert lv.sections[0].items.len() == 21 && lv.filter is .Host
+    assert lv.sections[0].items[0].subtitle == "httpServer"
+    for i in 0..STYLES.len() {
+        let item = lv.sections[0].items[i]
+        assert item.actions[0].id == "copy" && item.actions[1].id == "preview"
+        for j in 0..i { assert item.id != lv.sections[0].items[j].id }
+    }
+}

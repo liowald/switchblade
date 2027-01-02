@@ -402,7 +402,7 @@ test "HttpOwner.Plugin ignores stale instance_id across view, inline, and widget
     }
 }
 
-priv fn prt_spawn_view(slug: str, view: plugin.View) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy } {
+priv fn prt_spawn_view(slug: str, view: plugin.View) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy, plugin.host.KvWriter } {
     let encoded = plugin.encode_view(view)
     let view_body: Vec<u8> = [0x41, 0x00, 0x41]
     pt_push_sleb_i32(mut view_body, encoded.len().to_i32())
@@ -414,7 +414,7 @@ priv fn prt_spawn_view(slug: str, view: plugin.View) -> Option<plugin.host.Plugi
     prt_spawn_wasm(slug, wasm)
 }
 
-priv fn prt_spawn_wasm(slug: str, wasm: Vec<u8>) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy } {
+priv fn prt_spawn_wasm(slug: str, wasm: Vec<u8>) -> Option<plugin.host.PluginInstance> needs { plugin.host.Entropy, plugin.host.KvWriter } {
     let ctx = plugin.InitContext {
         trigger: .Widget { name: "top-story" },
         plugin: plugin.Info { slug: slug.clone(), version: "0.1.0" },

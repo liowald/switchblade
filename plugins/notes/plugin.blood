@@ -1,0 +1,296 @@
+/// Small, searchable local notes. The first line is the title.
+namespace notes
+
+priv const PAGE_SIZE: u64 = 8
+/// Leave enough fuel for the largest supported record, a Unicode search and a yield.
+priv const SCAN_RESERVE: u64 = 3_000_000
+
+@derive(Copy)
+pub enum Screen {
+    Browse
+    Date
+    Reader
+    Editor
+}
+
+/// Derive the display excerpt once while scanning. Rendering stays bounded
+/// even if each note begins with thousands of blank lines.
+pub struct Hit {
+    pub note: Note
+    pub preview: str
+}
+
+priv fn hit(key: str, move data: Record) -> Hit {
+    let preview = abbreviation(std.text.trim(data.text), 320)
+    Hit { note: Note { key: key.clone(), data: move data }, preview: move preview }
+}
+
+pub struct State {
+    pub screen: Screen = .Browse
+    pub archived: bool = false
+    pub query: str = ""
+    pub focus: str = ""
+    pub rows: Vec<Hit> = []
+    pub starts: Vec<str> = []
+    pub cursor: str = ""
+    pub more: bool = false
+    pub scanning: bool = false
+    pub damaged: bool = false
+    pub current: Option<Note> = .None
+    pub day: str = ""
+    pub draft: str = ""
+    pub discard: bool = false
+    pub error: str = ""
+    pub now: u64 = 0
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0 }
+}
+
+priv fn matches(text: str, query: str) -> bool {
+    query.is_empty() || std.text.lower(text).contains(query)
+}
+
+/// Read just one page plus a lookahead. Check fuel between records, yielding
+/// to the launcher during long full-text searches.
+priv fn scan(mut s: State) needs { plugin.Budget, plugin.Store, plugin.Notify } {
+    while s.scanning {
+        if plugin.Budget.remaining() < SCAN_RESERVE {
+            plugin.Budget.yield_now()
+            return
+        }
+        let batch = match try plugin.Store.scan(folder(s.archived), s.cursor, 1) {
+            .Ok(entries) => move entries,
+            .Err(_) => {
+                s.error = READ_ERROR
+                s.scanning = false
+                plugin.Notify.toast(READ_ERROR)
+                return
+            },
+        }
+        if batch.is_empty() {
+            s.scanning = false
+            return
+        }
+        let entry = batch[0]
+        if decoded(entry.value) is .Some(data) {
+            if matches(data.text, s.query) {
+                if s.rows.len() >= PAGE_SIZE {
+                    s.more = true
+                    s.scanning = false
+                    return
+                }
+                s.rows.push(hit(entry.key, move data))
+            }
+        } else if !s.damaged {
+            s.damaged = true
+            plugin.Notify.toast("Skipped unreadable notes. Originals left in storage.")
+        }
+        s.cursor = entry.key.clone()
+    }
+}
+
+priv fn browse(mut s: State, first: bool) needs { plugin.Budget, plugin.Store, plugin.Notify } {
+    s.focus = match s.current { .Some(n) => n.key.clone(), .None => "" }
+    s.screen = .Browse
+    s.day = ""
+    s.current = .None
+    s.draft = ""
+    s.discard = false
+    s.error = ""
+    s.rows.clear()
+    s.more = false
+    s.scanning = true
+    s.damaged = false
+    if first { s.starts.clear() }
+    s.cursor = if s.starts.is_empty() { "" } else { s.starts[s.starts.len() - 1].clone() }
+    scan(mut s)
+}
+
+priv fn edit(mut s: State) {
+    s.screen = .Editor
+    s.scanning = false
+    s.rows.clear()
+    s.day = match s.current { .Some(n) => day_of(n.key), .None => "" }
+    s.draft = match s.current { .Some(n) => n.data.text.clone(), .None => "" }
+    s.discard = false
+    s.error = ""
+}
+
+priv fn changed(s: State) -> bool {
+    match s.current {
+        .Some(note) => s.draft != note.data.text,
+        .None => if s.day.is_empty() { !s.draft.is_empty() } else { s.draft != "${s.day}\n\n" },
+    }
+}
+
+priv fn change_draft(mut s: State, text: str) {
+    s.draft = text.clone()
+    s.error = ""
+    s.discard = false
+}
+
+priv fn submit(mut s: State, fields: Vec<plugin.FieldEntry>)
+    needs { plugin.Store, std.sys.Random }
+{
+    let submitted = false
+    for f in fields {
+        if f.id == "note" && f.value is .Text(text) {
+            change_draft(mut s, text)
+            submitted = true
+        }
+    }
+    if !submitted {
+        s.error = "Couldn't read the draft. Try again."
+        return
+    }
+    if changed(s) || s.current is .None {
+        let text = std.text.replace(s.draft, "\r\n", "\n")
+        let n = match new_note(s.current, text, s.now, s.day) {
+            .Ok(value) => move value,
+            .Err(message) => { s.error = message; return },
+        }
+        if write_note(s.current, n) is .Err(message) {
+            s.error = message
+            return
+        }
+        s.current = .Some(move n)
+        s.starts.clear()
+    }
+    s.screen = .Reader
+    s.draft = ""
+}
+
+priv fn back(mut s: State) needs { plugin.Store, plugin.Budget, plugin.Notify } {
+    match s.screen {
+        .Editor => {
+            if changed(s) && !s.discard {
+                s.discard = true
+                s.error = "Unsaved changes. Press Esc again to discard or Return to save."
+                return
+            }
+            s.draft = ""
+            s.error = ""
+            s.discard = false
+            if s.current is .Some {
+                s.screen = .Reader
+            } else {
+                browse(mut s, true)
+            }
+        }
+        .Date => browse(mut s, true),
+        .Reader => browse(mut s, false),
+        .Browse => if !s.starts.is_empty() {
+            let _ = s.starts.pop() ?? ""
+            browse(mut s, false)
+        } else if s.archived {
+            s.archived = false
+            browse(mut s, true)
+        },
+    }
+}
+
+priv fn copy_text(text: str) needs { plugin.Clipboard, plugin.Notify } {
+    if text.is_empty() { return }
+    match try plugin.Clipboard.copy(text) {
+        .Ok(_) => plugin.Notify.toast("Copied note"),
+        .Err(_) => plugin.Notify.toast("Couldn't copy note"),
+    }
+}
+
+priv fn target(s: State, item_id: str) -> Option<Note> {
+    if s.screen is .Reader { return s.current.clone() }
+    for row in s.rows {
+        if row.note.key == item_id { return .Some(row.note.clone()) }
+    }
+    .None
+}
+
+priv fn act(mut s: State, id: str, item_id: str)
+    needs { plugin.Store, plugin.Clipboard, plugin.Notify, plugin.Budget }
+{
+    if s.screen is .Editor {
+        if id == "copy-draft" { copy_text(s.draft) }
+        return
+    }
+    if id == "new" {
+        s.archived = false
+        s.current = .None
+        edit(mut s)
+    } else if id == "switch" {
+        s.archived = !s.archived
+        browse(mut s, true)
+    } else if id == "older" && s.more {
+        s.starts.push(s.cursor.clone())
+        browse(mut s, false)
+    } else if id == "newer" && !s.starts.is_empty() {
+        back(mut s)
+    } else {
+        let n = target(s, item_id) ?? return
+        if id == "open" || (id == "edit" && !s.archived) {
+            s.screen = .Reader
+            s.scanning = false
+            s.rows.clear()
+            s.error = ""
+            s.current = .Some(move n)
+            if id == "edit" { edit(mut s) }
+        } else if id == "copy" {
+            copy_text(n.data.text)
+        } else if (id == "archive" && !s.archived) || (id == "restore" && s.archived) {
+            let moved = move_note(n, !s.archived) ?? return
+            if write_note(.Some(n), moved) is .Err(_) {
+                plugin.Notify.toast("Couldn’t update the archive. Reload and try again.")
+                return
+            }
+            plugin.Notify.toast(if s.archived { "Restored note" } else { "Archived note" })
+            browse(mut s, true)
+        }
+    }
+}
+
+pub fn init(ctx: plugin.InitContext) -> State needs { plugin.Store, plugin.Budget, plugin.Notify } {
+    let s = State { now: if ctx.now_ms > 0 { (ctx.now_ms / 1000).to_u64() } else { 0 } }
+    let name = match ctx.trigger { .Command { name, .. } => name, _ => "" }
+    if name == "daily-note" {
+        open_daily(mut s, ctx.env.local_date)
+    } else if name == "new-note" {
+        edit(mut s)
+    } else {
+        browse(mut s, true)
+    }
+    s
+}
+
+pub fn on(mut s: State, ev: plugin.Event)
+    needs { plugin.Store, plugin.Clipboard, plugin.Notify, plugin.Budget, std.sys.Clock, std.sys.Random }
+{
+    match ev {
+        .Query { text, composing } => if !composing && s.screen is .Browse {
+            s.query = std.text.lower(std.text.trim(text))
+            browse(mut s, true)
+        },
+        .Select { id } => if s.screen is .Browse { s.focus = id.clone() },
+        .Continue => if s.screen is .Browse && s.scanning { scan(mut s) },
+        .FieldChange { id, value } => if s.screen is .Editor && id == "note" && value is .Text(t) {
+            change_draft(mut s, t)
+        },
+        .Submit { fields } => if s.screen is .Date {
+            submit_date(mut s, fields)
+        } else if s.screen is .Editor {
+            s.now = now_seconds()
+            submit(mut s, fields)
+        },
+        .Action { id, item_id } => {
+            s.now = now_seconds()
+            act(mut s, id, item_id)
+        }
+        .Back => back(mut s),
+        .Refresh { .. } => if s.screen is .Browse {
+            s.now = now_seconds()
+            browse(mut s, true)
+        },
+        _ => (),
+    }
+}

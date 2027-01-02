@@ -195,7 +195,7 @@ test "schema = 2 [hooks] manifest parsing, validation, registration, and permiss
 
 test "plugin lifecycle hooks are opt-in, pair show and hide on one instance, and ignore disabled packs" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, ExtHookWasm, std.sys.Clock.Fixed } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, ExtHookWasm, std.sys.Clock.Fixed } {
             let tmp = "${std.sys.temp_dir()}/sb-eht-pair-${std.sys.Process.pid()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
             defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
@@ -271,7 +271,7 @@ test "plugin lifecycle hooks are opt-in, pair show and hide on one instance, and
 
 test "plugin lifecycle hooks strip passive grants and ignore ClosePanel" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, ExtHookWasm, ExtHookNoHttp, std.sys.Clock.Fixed } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, ExtHookWasm, ExtHookNoHttp, std.sys.Clock.Fixed } {
             let tmp = "${std.sys.temp_dir()}/sb-eht-priv-${std.sys.Process.pid()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
             defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
@@ -345,7 +345,7 @@ test "plugin lifecycle hooks strip passive grants and ignore ClosePanel" {
 
 test "plugin lifecycle hooks isolate traps and fuel exhaustion without blocking summon or hide" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, ExtHookWasm, std.sys.Clock.Fixed } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, ExtHookWasm, std.sys.Clock.Fixed } {
             let tmp = "${std.sys.temp_dir()}/sb-eht-iso-${std.sys.Process.pid()}"
             let _ = std.sys.Fs.remove_tree(tmp) ?? ()
             defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }

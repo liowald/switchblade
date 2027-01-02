@@ -44,7 +44,7 @@ static bool clip_rich_write_item(NSPasteboard *pb, NSString *text, const uint8_t
 
 uint64_t switchblade_mac_write_clipboard_rich(uint64_t host, const uint8_t *text, uint64_t text_len, const uint8_t *rtf, uint64_t rtf_len, const uint8_t *html, uint64_t html_len) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !text || text_len == 0 || d->headless) return 0;
+    if (!d || !text || text_len == 0 || d->headless || ax_edit_paste_busy()) return 0;
     @autoreleasepool {
         NSString *str = g2_ns_from_utf8(text, text_len);
         if (!str || str.length == 0) return 0;

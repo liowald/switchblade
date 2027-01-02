@@ -1,0 +1,6 @@
+/// Local text editing and question answering for Switchblade.
+Package {
+    name: "text-tools"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

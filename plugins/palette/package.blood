@@ -1,0 +1,6 @@
+/// Offline color conversion and palette tools.
+Package {
+    name: "palette"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

@@ -15,8 +15,10 @@ typedef AXError (^AxRead)(id node, CFStringRef attribute, id parameter, id *valu
 typedef AXError (^AxIsSettable)(id node, CFStringRef attribute, bool *settable);
 
 @interface SBAXSelection : NSObject
+@property(nonatomic, strong) id application;
 @property(nonatomic, strong) id window;
 @property(nonatomic, strong) id editor;
+@property(nonatomic, copy) NSString *fieldRole;
 @property(nonatomic, strong) id selectionOwner;
 @property(nonatomic, strong) id markers;
 @property(nonatomic) bool field;
@@ -250,6 +252,10 @@ static inline AxResult ax_resolve(AxRead read, id app, SBAXSelection *prior,
     if (owner && prior.window && !ax_equal(owner, prior.window)) return AxChanged;
     sample.window = owner ?: window;
     sample.editor = node;
+    if (sample.field) {
+        sample.application = app;
+        sample.fieldRole = role;
+    }
     return AxReady;
 }
 
@@ -308,9 +314,10 @@ static inline AxResult ax_is_readonly_node(AxIsSettable is_settable, id node, bo
     return AxReady;
 }
 
-static inline AxResult ax_read_node_selection(AxRead read, AxIsSettable is_settable,
-                                              SBAXSelection *sample, size_t cap) {
-    id editor = sample.editor, range = nil, ranges = nil, selected = nil;
+// Some native controls expose only AXSelectedTextRanges. Apply the same single
+// range and agreement checks to the initial sample and the edit receipt.
+static inline AxResult ax_selection_position(AxRead read, id editor, CFRange *position, id *value) {
+    id range = nil, ranges = nil;
     AXError err = read(editor, kAXSelectedTextRangesAttribute, nil, &ranges);
     if (err && !ax_missing(err)) return ax_failure(err);
     if (ranges && (![ranges isKindOfClass:NSArray.class] || [ranges count] > 1)) return AxIncomplete;
@@ -322,11 +329,22 @@ static inline AxResult ax_read_node_selection(AxRead read, AxIsSettable is_setta
         if (CFGetTypeID((__bridge CFTypeRef)range) != AXValueGetTypeID() ||
             !AXValueGetValue((__bridge AXValueRef)range, kAXValueCFRangeType, &pos) ||
             pos.location < 0 || pos.length < 0 || pos.location > LONG_MAX - pos.length) return AxIncomplete;
-        if ((size_t)pos.length > cap) return AxTooLarge;
         if ([ranges count] && !ax_equal(range, [ranges firstObject])) return AxIncomplete;
     }
+    *position = pos;
+    if (value) *value = range;
+    return AxReady;
+}
+
+static inline AxResult ax_read_node_selection(AxRead read, AxIsSettable is_settable,
+                                              SBAXSelection *sample, size_t cap) {
+    id editor = sample.editor, range = nil, selected = nil;
+    CFRange pos;
+    AxResult result = ax_selection_position(read, editor, &pos, &range);
+    if (result != AxReady) return result;
+    if ((size_t)pos.length > cap) return AxTooLarge;
     sample.range = pos;
-    err = read(editor, kAXSelectedTextAttribute, nil, &selected);
+    AXError err = read(editor, kAXSelectedTextAttribute, nil, &selected);
     if (err && !ax_missing(err) && err != kAXErrorCannotComplete) return ax_failure(err);
     if ([selected isKindOfClass:NSAttributedString.class]) selected = [selected string];
     if (selected && ![selected isKindOfClass:NSString.class]) return AxIncomplete;

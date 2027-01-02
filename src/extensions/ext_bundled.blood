@@ -27,7 +27,7 @@ tint = "purple"
 [[commands]]
 name = "fix-spelling-grammar"
 title = "Fix Grammar"
-subtitle = "Correct the selected text in place"
+subtitle = "Correct selected text with OpenCode"
 icon = "checkmark.circle"
 keywords = ["ai", "spelling", "grammar", "typo", "proofread", "correct", "fix"]
 mode = "paste"

@@ -1,0 +1,6 @@
+/// AnkiConnect for Switchblade.
+Package {
+    name: "anki"
+    caps: []
+    deps: [Dep { name: "plugin" }]
+}

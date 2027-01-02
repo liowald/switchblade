@@ -159,11 +159,13 @@ test "init context and every trigger round-trip" {
             plugin: Info { slug: "github", version: "1.2.3" },
             settings: [SettingEntry { id: "org", value: "anomalyco" }],
             selection: if i == 0 { .Some("selected text") } else { .None },
+            edit_selection: i == 0,
             env: Env {
                 platform: .Linux,
                 theme: .Light,
                 locale: "ja-JP",
                 tz: "Asia/Tokyo",
+                local_date: if i == 0 { "2023-11-15" } else { "" },
                 rtl: false,
                 reduced_motion: true,
                 high_contrast: true,
@@ -185,6 +187,7 @@ test "init context and every trigger round-trip" {
     let g = Grants {}
     assert g.memory_mb == 16 && g.clipboard == .None && !g.store && !g.secrets && !g.notify
     assert !g.selection && !g.sensitive && g.http.is_empty() && g.open_schemes.is_empty()
+    assert g.selection_edits.is_empty()
 }
 
 test "every event variant round-trips and user gesture classification" {
@@ -249,6 +252,15 @@ test "every event variant round-trips and user gesture classification" {
     assert !event_is_user_gesture(.PanelShow { mode: "root" })
     assert !event_is_user_gesture(.PanelHide { mode: "root" })
     assert !event_is_user_gesture(.Tick { id: TimerId { raw: 1 }, now_ms: 0, mono_ms: 0, dt_ms: 16 })
+}
+
+test "a marked selection result round-trips but cannot replace with silently sanitized output" {
+    let v = detail("Fixed text", selection_result: true, actions: [action("go", "Edit", edit_selection: true)])
+    assert decode_view(encode_view(v)) == .Ok(v.clone())
+    assert sanitize_view(v) == v
+    let dirty = detail("x\ry", selection_result: true)
+    assert sanitize_view(dirty) is .Detail(d) && !d.selection_result
+    assert detail("ordinary") is .Detail(d) && !d.selection_result
 }
 
 test "every view variant round-trips and sanitize_view cleans strings" {

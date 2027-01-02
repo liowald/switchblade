@@ -388,9 +388,13 @@ static const struct wl_data_device_listener kSbWlClipDevListener = {
     .selection  = sb_sh_wl_clip_on_selection,
 };
 
+static inline bool sb_sh_wl_clip_focused(const SbWlClipState *st) {
+    return st && st->shell && st->shell->visible && st->shell->focus.has_focus;
+}
+
 static bool sb_sh_wl_clip_snapshot(void *ctx, OsLinWlOfferSnap *out) {
     SbWlClipState *st = (SbWlClipState *)ctx;
-    if (!st || !out) return false;
+    if (!sb_sh_wl_clip_focused(st) || !out) return false;
     out->gen = st->gen;
     out->has_offer = (st->sel != NULL);
     out->overflow = st->sel_overflow;
@@ -404,7 +408,7 @@ static bool sb_sh_wl_clip_snapshot(void *ctx, OsLinWlOfferSnap *out) {
 
 static bool sb_sh_wl_clip_receive(void *ctx, uint64_t expected_gen, const char *mime, int write_fd) {
     SbWlClipState *st = (SbWlClipState *)ctx;
-    if (!st || !st->dpy || !st->sel || !mime || !mime[0] || write_fd < 0) return false;
+    if (!sb_sh_wl_clip_focused(st) || !st->dpy || !st->sel || !mime || !mime[0] || write_fd < 0) return false;
     if (st->gen != expected_gen || st->sel_overflow) return false;
     wl_data_offer_receive(st->sel, mime, write_fd);
     if (wl_display_flush(st->dpy) < 0) {

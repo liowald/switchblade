@@ -1,7 +1,8 @@
 /// AI Commands controller: runs a prompt extension command against the OpenCode server Ask AI uses.
-/// A hidden-panel hotkey reads the selection through Accessibility at run time. Paste commands
+/// A hidden-panel hotkey reads the current selection. Paste commands require a pinned target,
 /// show a floating HUD while running, replace the selected text on completion, and confirm briefly;
-/// result commands open the answer in the Ask AI view. Each run gets its own session, deleted
+/// Linux shows the answer in Ask AI so the user can choose Paste, Copy or Continue in Chat.
+/// Result commands open the answer in the Ask AI view. Each run gets its own session, deleted
 /// afterwards unless continued in Chat.
 namespace switchblade
 
@@ -30,6 +31,7 @@ priv fn app_ai_notify(mut st: LauncherState, host: HostHandle, msg: str, ttl_ms:
 
 /// Run prompt command `cmd` (`ExtExec.Prompt`) with inline argument `arg`.
 priv fn app_ai_launch(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, cmd: ExtCmd, arg: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    app_plugin_cancel_edit(mut st, host)
     if !st.overrides.opencode_enabled {
         st.live.ai.awaiting = .None
         app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
@@ -116,7 +118,8 @@ priv fn app_ai_start(mut st: LauncherState, mut vs: LauncherViewState, host: Hos
         app_ai_notify(mut st, host, err, AI_TOAST_ERR_MS, now_ns)
         return ()
     }
-    let paste = ai_run_mode(cmd.mode) is AiRunMode.Paste
+    // Linux PRIMARY identifies text only. A delayed paste could land in another app.
+    let paste = !st.platform.is_linux() && ai_run_mode(cmd.mode) is AiRunMode.Paste
     if paste && !host_ai_pin_target(host) {
         app_ai_notify(mut st, host, "Can't paste into this app", AI_TOAST_ERR_MS, now_ns)
         return ()

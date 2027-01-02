@@ -89,6 +89,8 @@ static void fake_dispatch_after(dispatch_time_t when, dispatch_queue_t queue, di
 bool switchblade_desktop_is_headless(void) { return false; }
 bool switchblade_session_on_console(void) { return true; }
 bool ax_can_post_events(void) { return true; }
+static bool g_edit_busy;
+bool ax_edit_paste_busy(void) { return g_edit_busy; }
 bool ax_is_password_manager_bundle(NSString *bid) { (void)bid; return false; }
 uint64_t switchblade_mac_ax_is_trusted(void) { return 1uLL; }
 uint64_t switchblade_desktop_live_host(uint64_t host) { return host; }
@@ -472,6 +474,10 @@ int main(void) {
         send_ascii("t");
         assert(flush_match(tpl, sizeof(tpl)) == 3u && strcmp(tpl, "[TAG]") == 0);
 
+        // A pending selection edit owns the pasteboard. Leave the typed trigger alone.
+        g_edit_busy = true;
+        assert(apply_due_with_size(8u, 0uLL) == 0uLL && g_expand_count == 0u);
+        g_edit_busy = false;
         test_apply_limits_1002();
         test_unicode_boundaries_1003();
         test_idle_pause_boundary_1004();

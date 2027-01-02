@@ -52,6 +52,12 @@ priv layer Input.QlHkLog: Input needs { std.sys.Fs, std.sys.Env } {
     fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
     fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
     fn ai_capture_selection(host: HostHandle) -> u64 { let _ = host; 0 }
+    fn ai_edit_capture(_host: HostHandle) -> u64 { 0 }
+    fn ai_edit_context(_host: HostHandle) -> str { "" }
+    fn ai_selection_handoff(_host: HostHandle, _anchor: u64) -> u64 { 0 }
+    fn ai_replace_selection(_host: HostHandle, _seq: u64, _source: str, _text: str) -> u64 { 0 }
+    fn ai_replace_status(_host: HostHandle, _seq: u64) -> u64 { 0 }
+    fn ai_cancel_selection(_host: HostHandle, _seq: u64) -> bool { false }
     fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
     fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
     fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }

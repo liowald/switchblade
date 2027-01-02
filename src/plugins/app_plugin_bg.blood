@@ -60,7 +60,8 @@ priv fn app_plugin_bg_spawn(
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
     let grants = meta.grants.clone()
-    let kv = if grants.store { plugin_load_kv(plugin_kv_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
+    let kv_path = if grants.store { plugin_kv_path(st.home, meta.slug) } else { "" }
+    let kv = plugin_load_kv(kv_path)
     let secrets = if grants.secrets { plugin_load_kv(plugin_secrets_path(st.home, meta.slug)) } else { plugin.host.PluginKv.new() }
     let sel: Option<str> = if grants.selection {
         let s = match meta.selection_override {
@@ -82,7 +83,7 @@ priv fn app_plugin_bg_spawn(
         mono_ms: turn.mono_ms,
         last_trap: .None,
     }
-    let cfg = plugin.host.Config {}
+    let cfg = plugin.host.Config { kv_path }
     match plugin.host.PluginInstance.spawn(wasm_bytes, grants, cfg, kv, secrets, init_ctx, turn) {
         .Ok((inst, outcome)) => {
             let ctx = PluginRootEffectContext {
@@ -211,12 +212,13 @@ priv fn app_plugin_bg_on_http(
 /// Drain pending yields and due timers for detached background `no-view` plugins.
 priv fn app_plugin_bg_tick(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if st.live.plugin_root.bg_plugins.is_empty() { return () }
-    let old = std.mem.replace(mut st.live.plugin_root.bg_plugins, [])
-    let kept: Vec<PluginBgEntry> = []
+    // Only detach the instance being stepped. Its commits must reach sibling
+    // instances before their next timer or continuation writes a snapshot.
+    let count = st.live.plugin_root.bg_plugins.len()
     let any_hide = false
     let mono_ms = now_ns / 1_000_000
-    for i: u64 in 0..old.len() {
-        let entry = std.mem.replace(mut old[i], PluginBgEntry {})
+    for i: u64 in 0..count {
+        let entry = std.mem.replace(mut st.live.plugin_root.bg_plugins[i], PluginBgEntry {})
         let alive = entry.inst is .Some
         if alive && entry.yield_pending {
             entry.yield_pending = false
@@ -243,15 +245,17 @@ priv fn app_plugin_bg_tick(mut st: LauncherState, host: HostHandle, now_ns: u64)
             if plugin_bg_is_idle(entry) {
                 plugin_bg_close_entry(mut st, host, mut entry)
             } else {
-                kept.push(move entry)
+                st.live.plugin_root.bg_plugins[i] = move entry
             }
         }
     }
-    let spawned = std.mem.replace(mut st.live.plugin_root.bg_plugins, [])
-    for i: u64 in 0..spawned.len() {
-        kept.push(std.mem.replace(mut spawned[i], PluginBgEntry {}))
+    let i = count
+    while i > 0 {
+        i -= 1
+        if st.live.plugin_root.bg_plugins[i].inst is .None {
+            let _ = (try st.live.plugin_root.bg_plugins.remove(i)).ok()
+        }
     }
-    st.live.plugin_root.bg_plugins = move kept
     if any_hide && st.visible {
         app_hide(mut st, host)
     }

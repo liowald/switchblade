@@ -1,0 +1,136 @@
+/// Identifier styles retokenize. Prose styles retain spacing and punctuation.
+namespace text_actions
+
+priv const STYLES: [(str, str); 21] = [
+    ("camel", "camelCase"),
+    ("pascal", "PascalCase"),
+    ("snake", "snake_case"),
+    ("kebab", "kebab-case"),
+    ("constant", "CONSTANT_CASE"),
+    ("title", "Title Case"),
+    ("sentence", "Sentence case"),
+    ("upper", "UPPERCASE"),
+    ("lower", "lowercase"),
+    ("capital", "Capital Case"),
+    ("header", "Header-Case"),
+    ("upper-kebab", "UPPER-KEBAB-CASE"),
+    ("pascal-snake", "Pascal_Snake_Case"),
+    ("dot", "dot.case"),
+    ("path", "path/case"),
+    ("no", "no case"),
+    ("upper-first", "Upper first"),
+    ("lower-first", "Lower first"),
+    ("swap", "sWAP cASE"),
+    ("alternating", "aLtErNaTiNg CaSe"),
+    ("random", "RaNDoM caSE"),
+]
+
+priv fn separator(style: str) -> Option<str> {
+    match style {
+        "snake" | "constant" | "pascal-snake" => .Some("_")
+        "kebab" | "header" | "upper-kebab" => .Some("-")
+        "dot" => .Some(".")
+        "path" => .Some("/")
+        "capital" | "no" => .Some(" ")
+        "camel" | "pascal" => .Some("")
+        _ => .None
+    }
+}
+
+priv fn emit_letter(mut out: std.text.Builder, c: std.text.Char, upper: bool) {
+    // The standard library uses simple scalar mappings. Use the full German
+    // mapping when an uppercased sharp s would otherwise remain lowercase.
+    if upper && c == 0x00df {
+        out.push_str("SS")
+    } else {
+        out.push_char(if upper { std.text.upper_char(c) } else { std.text.lower_char(c) })
+    }
+}
+
+/// A following combining mark belongs to the same letter. Avoid walking the
+/// Unicode grapheme tables for the common all-ASCII path.
+priv fn cluster_end(s: str, at: u64, next: u64) -> u64 {
+    if next < s.len() && s.byte(next) >= 0x80 { std.text.next_grapheme(s, at) } else { next }
+}
+
+priv fn identifier(s: str, style: str, sep: str) -> str {
+    let title = style == "pascal" || style == "header" || style == "capital" || style == "pascal-snake"
+    let caps = style == "constant" || style == "upper-kebab"
+    let camel = style == "camel"
+    let out = std.text.Builder.with_capacity(s.len())
+    let seen = false
+    let boundary = true
+    let prev_upper = false
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        let end = cluster_end(s, at, next)
+        if !std.text.is_alphanumeric(d.c) {
+            boundary = true
+            at = end
+            continue
+        }
+        let upper = std.text.lower_char(d.c) != d.c
+        if upper && !boundary {
+            // HTTPServer -> HTTP Server, myURL -> my URL.
+            let followed_by_lower = false
+            if prev_upper && end < s.len() {
+                let c = std.text.decode_char(s, end).c
+                followed_by_lower = std.text.upper_char(c) != c || c == 0x00df
+            }
+            boundary = !prev_upper || followed_by_lower
+        }
+        if boundary && seen { out.push_str(sep) }
+        emit_letter(mut out, d.c, caps || (boundary && (title || (camel && seen))))
+        if next < end { out.push_str(s[next..end]) }
+        seen = true
+        prev_upper = upper
+        boundary = false
+        at = end
+    }
+    if seen { out.finish() } else { s.clone() }
+}
+
+priv fn convert(s: str, style: str, seed: u64) -> str {
+    if separator(style) is .Some(sep) { return identifier(s, style, sep) }
+    if style == "lower" { return std.text.lower(s) }
+    if style == "upper" { return std.text.upper(s).replace("ß", "SS") }
+    let out = std.text.Builder.with_capacity(s.len())
+    let rng = std.rand.seeded(seed)
+    let first = true
+    let alternate = false
+    let initial_only = style == "lower-first" || style == "upper-first"
+    let sentence = style == "sentence"
+    let title = style == "title"
+    for c in s.chars() {
+        let lower = std.text.lower_char(c)
+        let upper = std.text.upper_char(c)
+        if lower == upper && c != 0x00df {
+            out.push_char(c)
+            if sentence && (c == '.' || c == '?' || c == '!' || c == '\n' || c == 0x3002 || c == 0xff01 || c == 0xff1f) {
+                first = true
+            }
+            if title && (std.text.is_whitespace(c) || c == '-' || c == '/' || c == '_' || c == 0x2014) {
+                first = true
+            }
+            continue
+        }
+        if initial_only && !first {
+            out.push_char(c)
+            continue
+        }
+        let make_upper = match style {
+            "random" => rng.below(2) == 1
+            "alternating" => alternate
+            "swap" => lower == c
+            "upper-first" => true
+            "title" | "sentence" => first
+            _ => false
+        }
+        emit_letter(mut out, c, make_upper)
+        alternate = !alternate
+        first = false
+    }
+    out.finish()
+}

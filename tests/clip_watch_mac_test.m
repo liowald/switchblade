@@ -17,6 +17,8 @@ static unsigned g_content_reads = 0;
 static bool g_on_console = true;
 static bool g_post_succeeds = true;
 static unsigned g_wakes = 0;
+static unsigned g_edit_checks = 0;
+static bool g_explicit_write = false;
 static bool g_overlap_on_string_read = false;
 static bool g_overlap_return_nil = true;
 static NSString *g_overlap_text = nil;
@@ -186,6 +188,11 @@ bool switchblade_session_on_console(void) { return g_on_console; }
 bool ax_is_password_manager_bundle(NSString *bid) {
     return g_fake_front_is_pm && bid != nil && [bid isEqualToString:g_fake_front_bundle];
 }
+bool ax_edit_paste_busy(void) {
+    assert(!g_forbid_content_reads || g_explicit_write);
+    g_edit_checks++;
+    return false;
+}
 void *blood_mac_nswindow(uint64_t host) { (void)host; return NULL; }
 void blood_mac_set_file_drop_handler(uint64_t host, UiFileDropFn fn, void *ctx) {
     (void)host; (void)fn; (void)ctx;
@@ -295,6 +302,7 @@ int main(void) {
             g_fake_cc++;
             g_forbid_content_reads = true;
             unsigned before = g_wakes;
+            unsigned checks = g_edit_checks;
             clip_watch_tick(7u);
             assert(g_wakes == before + 1);
             // Duplicate tick at the same changeCount before Blood polls must not re-post.
@@ -307,6 +315,10 @@ int main(void) {
             int wn = snprintf(want, sizeof(want), "item-%d", i);
             assert(n == (uint64_t)wn && memcmp(buf, want, (size_t)wn) == 0);
             assert(d->pb_last_change_count == g_fake_cc);
+            // Only a new copy needs to release a superseded edit snapshot.
+            assert(g_edit_checks == checks + 1);
+            assert(switchblade_mac_clipboard_poll(7u, buf, sizeof(buf)) == 0u);
+            assert(g_edit_checks == checks + 1);
         }
 
         // 6. Concealed copy still gets skipped by clipboard_poll after the watcher wakes.
@@ -336,7 +348,11 @@ int main(void) {
 
         // 8. Self-write advances pb_last_change_count and does not trigger a wake.
         const uint8_t self_txt[] = "self";
+        unsigned checks = g_edit_checks;
+        g_explicit_write = true;
         assert(switchblade_mac_write_clipboard(7u, self_txt, sizeof(self_txt) - 1) == 1u);
+        g_explicit_write = false;
+        assert(g_edit_checks == checks + 1 && g_content_reads == 0);
         reset_counters();
         clip_watch_tick(7u);
         assert(g_cc_reads == 1 && g_content_reads == 0 && g_wakes == 0);

@@ -320,7 +320,7 @@ test "ctl run rejects unresolved explicit cmd: and ext: IDs without fallback or 
                 assert !resp.contains("Search Files")
                 let parsed = json_parse(resp) ?? std.json.Value.Null
                 assert json_str(parsed, "error") == want_err
-                assert !st.visible && !st.panel.pending_show && st.mode is ViewMode.Root
+                assert !st.visible && !st.panel.pending_show && !st.should_quit && st.mode is ViewMode.Root
                 assert st.query == hidden_q && st.selected == hidden_sel
                 assert CtlRevealSpyControl.events().is_empty()
             }

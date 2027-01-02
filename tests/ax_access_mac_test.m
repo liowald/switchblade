@@ -156,6 +156,7 @@ static CGError fake_tap_list(uint32_t max_taps, CGEventTapInformation *list, uin
 #include "snippets_mac.m"
 
 bool ax_is_password_manager_bundle(NSString *bid) { (void)bid; abort(); }
+bool ax_edit_paste_busy(void) { return false; }
 void switchblade_desktop_expand_snippet_for_pid(pid_t pid, NSUInteger count, NSString *text, uint64_t back) {
     (void)pid; (void)count; (void)text; (void)back;
     abort();

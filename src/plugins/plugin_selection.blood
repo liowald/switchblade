@@ -1,0 +1,50 @@
+/// A shortcut can launch the guest before the native host reports the selection.
+/// Keep the form responsive. One final context can seed one explicitly named field.
+namespace switchblade
+
+pub enum PluginPrefill {
+    Idle
+    Waiting
+    Ready(str)
+}
+
+priv fn plugin_accepts_prefill(grants: plugin.Grants) -> bool {
+    grants.selection && grants.sensitive && grants.selection_field.len() > 0
+}
+
+priv fn plugin_launch_prefill(st: LauncherState, grants: plugin.Grants, no_view: bool) -> PluginPrefill {
+    if st.is_live() && st.visible && st.panel.pending_show && !no_view &&
+        (st.platform.is_macos() || st.platform.is_windows()) && plugin_accepts_prefill(grants) {
+        .Waiting
+    } else {
+        .Idle
+    }
+}
+
+priv fn app_plugin_selection_ready(mut st: LauncherState, host: HostHandle, ctx: ContextAttachment, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !(st.live.plugin.prefill is .Waiting) { return () }
+    st.live.plugin.prefill = .Idle
+    if !st.visible || !(st.mode is ViewMode.Plugin) || !plugin_accepts_prefill(st.live.plugin.grants)
+        || st.live.plugin.suspended || st.live.plugin.pending_confirm is .Some
+        || ctx.from_clipboard || !(ctx.status is AxStatus.Ready) || !ctx.attached || ctx.selected_text.len() == 0 { return () }
+    if ctx.selected_text.len() > PLUGIN_AREA_MAX_BYTES {
+        app_set_toast(mut st, PLUGIN_AREA_LIMIT_MESSAGE, now_ns)
+        return ()
+    }
+    st.live.plugin.prefill = .Ready(tr_normalize(ctx.selected_text))
+    app_plugin_try_prefill(mut st, host, now_ns)
+}
+
+/// A tool picker may need an action before it exposes the first form. Use
+/// FieldChange to update the guest without granting a submit gesture.
+priv fn app_plugin_try_prefill(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !(st.live.plugin.prefill is .Ready) || st.live.plugin.view is .List { return () }
+    let incoming = std.mem.replace(mut st.live.plugin.prefill, PluginPrefill.Idle)
+    let .Ready(text) = incoming else { return () }
+    if !st.visible || !(st.mode is ViewMode.Plugin) || st.live.plugin.suspended ||
+        !plugin_accepts_prefill(st.live.plugin.grants) { return () }
+    let idx = plugin_focused_area(st.live.plugin) ?? return ()
+    let field = st.live.plugin.form_areas[idx]
+    if field.id != st.live.plugin.grants.selection_field || field.pane.key_text.len() > 0 { return () }
+    app_plugin_area_replace(mut st, host, idx, text, now_ns)
+}

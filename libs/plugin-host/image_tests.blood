@@ -2,7 +2,7 @@
 namespace plugin.host
 
 test "dispatch enforces clipboard grant, user gesture, and http allowlist for Clip.image_url" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let ok_url = "https://cdn.example.com/cat.gif"
         let turn = sample_turn()
 

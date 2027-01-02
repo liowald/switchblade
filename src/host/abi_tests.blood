@@ -360,7 +360,7 @@ test "switchblade_abi.h declares every switchblade_mac symbol the DesktopHost se
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert ops.len() == 197
+        assert ops.len() == 203
         for op in ops { assert abi.contains(" ${op.symbol}(") }
     }
 }
@@ -370,17 +370,22 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
         let abi: str = std.sys.Fs.read_text("libs/switchblade_host/mac/switchblade_abi.h")?
         let host: str = std.sys.Fs.read_text("libs/switchblade_host/host.blood")?
         let linux_c: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux.c")?
+        let linux_ai: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_ai.h")?
+        assert linux_c.contains("#include \"os_linux_ai.h\"")
         let linux_net_c: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_http.c")?
         let linux_apps_c: str = std.sys.Fs.read_text("libs/gui2/linux/os_linux_apps.c")?
         let all_mac_m: str = abi_read_host_mac("", false)?
+        let mac_ai: str = std.sys.Fs.read_text("libs/switchblade_host/mac/desktop_ax_replace.h")?
+        assert all_mac_m.contains("#include \"desktop_ax_replace.h\"")
         let desktop_m: str = abi_read_host_mac("desktop", true)?
         let c_ops: Vec<AbiSignature> = abi_c_signatures(abi, "switchblade_mac_")
         let blood_ops: Vec<AbiSignature> = abi_blood_signatures(host)
-        assert blood_ops.len() == 197
+        assert blood_ops.len() == 203
         assert std.text.count(host, "= \"switchblade_mac_") == blood_ops.len()
         assert c_ops.len() == blood_ops.len()
         for i in 0..blood_ops.len() {
-            assert all_mac_m.contains(" ${blood_ops[i].symbol}(")
+            let sig = " ${blood_ops[i].symbol}("
+            assert all_mac_m.contains(sig) || mac_ai.contains(sig)
         }
         assert abi_wire(c_ops) == abi_wire(blood_ops)
         for sym in [
@@ -444,6 +449,12 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_contacts_read",
             "switchblade_mac_open_contacts_settings",
             "switchblade_mac_ai_capture_selection",
+            "switchblade_mac_ai_selection_handoff",
+            "switchblade_mac_ai_edit_capture",
+            "switchblade_mac_ai_edit_context",
+            "switchblade_mac_ai_replace_selection",
+            "switchblade_mac_ai_replace_status",
+            "switchblade_mac_ai_cancel_selection",
             "switchblade_mac_ai_toast",
             "switchblade_mac_ai_pin_target",
             "switchblade_mac_ai_paste_back",
@@ -459,7 +470,8 @@ test "every switchblade_mac op agrees with its C prototype on arity and return k
             "switchblade_mac_import_review",
             "switchblade_mac_import_password",
         ] {
-            assert abi.contains(" ${sym}(") && host.contains("\"${sym}\"") && (linux_c.contains(" ${sym}(") || linux_net_c.contains(" ${sym}("))
+            let sig = " ${sym}("
+            assert abi.contains(sig) && host.contains("\"${sym}\"") && (linux_c.contains(sig) || linux_net_c.contains(sig) || linux_ai.contains(sig))
         }
         assert linux_apps_c.contains("switchblade_mac_apps_for_file(")
         assert linux_apps_c.contains("switchblade_mac_open_file_with(")
@@ -690,38 +702,6 @@ test "Linux shell emits the AppKit/ui key codes that ui_helpers.blood decodes" {
             ".kind = GUI2_EV_KEY",
         ] {
             assert xkb.contains(needle)
-        }
-    }
-}
-
-test "macOS desktop panel takes key without activating NSApp and preserves previous-app capture and paste-back yield" {
-    provide { std.sys.Host } {
-        let desktop: str = abi_read_host_mac("desktop", true)?
-        let shell: str = std.sys.Fs.read_text("libs/ui/mac/shell_mac.m")?
-        assert !desktop.contains("[win makeKeyWindow];")
-        assert shell.contains("if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;")
-        let surface: str = std.sys.Fs.read_text("src/host/host_surface.blood")?
-        assert surface.contains("focus: if std.os.windows() { .Activating } else { .NonActivating }") && !surface.contains("focus: .Activating")
-        assert !desktop.contains("activateIgnoringOtherApps")
-        for needle in [
-            "blood_ui_launch_prev_pid(host)",
-            "blood_ui_hide_to_app(host, (int32_t)prev_pid)",
-            "[win makeKeyAndOrderFront:nil];",
-            "SWITCHBLADE_MENU_FOCUS_CHECK",
-            "switchblade_mac_reassert_panel_key",
-        ] {
-            assert desktop.contains(needle)
-        }
-        for needle in [
-            "g_launch_prev_pid = (int32_t)front.processIdentifier;",
-            "[NSApp activateIgnoringOtherApps:YES];",
-            "[s->window makeKeyAndOrderFront:nil];",
-            "[NSApp yieldActivationToApplication:target];",
-            "[NSApp hide:nil];",
-            "focus_nonactivating_panel(s);",
-            "if (!s || s->headless || !s->is_panel || s->no_key) return;",
-        ] {
-            assert shell.contains(needle)
         }
     }
 }

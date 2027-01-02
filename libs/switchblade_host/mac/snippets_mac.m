@@ -773,7 +773,8 @@ uint64_t switchblade_mac_snippets_apply(uint64_t host, const uint8_t *text, uint
         atomic_load_explicit(&g_snip_epoch, memory_order_acquire) != inflight.epoch) {
         return 0uLL;
     }
-    if (!ax_can_post_events()) return 0uLL;
+    // Keep the trigger intact if the editor still owns a temporary paste.
+    if (!ax_can_post_events() || ax_edit_paste_busy()) return 0uLL;
 
     @autoreleasepool {
         if (!snip_target_is_safe(inflight.pid)) return 0uLL;

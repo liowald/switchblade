@@ -129,6 +129,7 @@ static unsigned g_wakes = 0;
 _Atomic(SwitchbladeDesktop *) g_desktop;
 
 bool switchblade_session_on_console(void) { return true; }
+bool ax_edit_paste_busy(void) { return false; }
 bool ax_is_password_manager_bundle(NSString *bid) {
     return g_front_is_pm && bid != nil && [bid isEqualToString:g_front_app_id];
 }
@@ -643,6 +644,28 @@ int main(void) {
                 assert(d->pb_last_change_count == cc && !g_pb_retry_valid);
                 g_front_app_id = nil;
                 g_front_is_pm = false;
+            }
+
+            // A delayed copy cannot be relabelled when another app comes to the front.
+            {
+                g_front_app_id = @"example.ignored";
+                NSInteger cc = [g_fake_pb clearContents];
+                clip_watch_tick(7u);
+                assert(switchblade_mac_clipboard_poll(7u, buf, sizeof(buf)) == 0u);
+                assert([g_fake_pb setString:@"private" forType:NSPasteboardTypeString]);
+                g_front_app_id = @"example.other";
+                assert(switchblade_mac_clipboard_poll(7u, buf, sizeof(buf)) == 0u);
+                assert(d->pb_last_change_count == cc && !g_pb_retry_valid);
+
+                g_front_app_id = @"example.ignored";
+                cc = [g_fake_pb clearContents];
+                [g_fake_pb declareTypeWithoutData:NSPasteboardTypePNG];
+                assert(switchblade_mac_clipboard_poll_image(7u, (const uint8_t *)dir_utf8, dir_len, buf, sizeof(buf)) == 0u);
+                assert([g_fake_pb setData:png2 forType:NSPasteboardTypePNG]);
+                g_front_app_id = @"example.other";
+                assert(switchblade_mac_clipboard_poll_image(7u, (const uint8_t *)dir_utf8, dir_len, buf, sizeof(buf)) == 0u);
+                assert(d->pb_last_change_count == cc && !g_pb_retry_valid);
+                g_front_app_id = nil;
             }
 
             // 7h. changeCount advancing mid-retry resets the retry budget and captures the new copy;

@@ -1,0 +1,213 @@
+/// An edit is one user gesture, one fresh desktop snapshot, one guest instance
+/// and one guarded write. A plugin view, cached selection or HTTP event on its
+/// own never confers authority to edit. All IO happens outside the render loop.
+namespace switchblade
+
+@derive(Eq, Copy)
+pub enum PluginEditStage {
+    Idle
+    Capturing
+    Generating
+    Replacing
+    Review
+}
+
+pub struct PluginEdit {
+    pub stage: PluginEditStage = .Idle
+    pub deadline_ns: u64 = 0
+    pub seq: u64 = 0
+    pub uri: str = ""
+    pub origin: str = ""
+    pub approval: str = ""
+    pub source: str = ""
+    pub instance_id: u64 = 0
+    pub request_id: Option<u64> = .None
+}
+
+priv const EDIT_CAPTURE_NS: u64 = 3_000_000_000
+priv const EDIT_REQUEST_NS: u64 = 90_000_000_000
+priv const EDIT_REVIEW_NS: u64 = 60_000_000_000
+priv const EDIT_MAX_BYTES: u64 = 16_384
+
+/// Exact, host-owned entries pin the two files reviewed at installation.
+/// Raw manifest bytes are part of the identity, including capability changes.
+priv fn plugin_edit_permissions(home: str) -> str needs { Store } {
+    if home.is_empty() { return "" }
+    let path = host_data_path(home, "selection-edits.tsv")
+    let .Text { text } = Store.read_private_checked(path) else { return "" }
+    if text.len() > 16_384 { "" } else { text.clone() }
+}
+
+priv fn plugin_edit_approval(home: str, uri: str, origin: str) -> Option<str> needs { Store } {
+    let prefix = "$uri\t$origin\t"
+    let matched: Option<str> = .None
+    for row in std.text.split(plugin_edit_permissions(home), "\n") {
+        if !row.starts_with(prefix) { continue }
+        let fields = std.text.split(row, "\t")
+        if matched is .Some || fields.len() != 4 || !release_is_valid_sha256(fields[2]) ||
+            !release_is_valid_sha256(fields[3]) { return .None }
+        matched = .Some(row.clone())
+    }
+    move matched
+}
+
+/// Only a live Linux install with a local opt-in probes before showing. This
+/// captures metadata in the background, never selected text or the clipboard.
+priv fn plugin_edit_anchor(st: LauncherState, host: HostHandle) -> u64 needs { Store, Input } {
+    if !st.is_live() || !st.platform.is_linux() || st.visible { return 0 }
+    for pack in st.catalog.exts.packs {
+        if pack.source is .UserExt && !pack.wasm_grants.selection_edits.is_empty() &&
+            !plugin_edit_permissions(st.home).is_empty() {
+            return Input.ai_selection_handoff(host, 0)
+        }
+    }
+    0
+}
+
+priv fn plugin_edit_target(st: LauncherState, cmd: ExtCmd) -> Option<PluginLaunchMeta> {
+    if !st.is_live() || st.rt.ctl_running_row || !(st.platform.is_macos() || st.platform.is_linux()) ||
+        cmd.has_arg || !cmd.sensitive || cmd.pack_id.to_u64() >= st.catalog.exts.packs.len() ||
+        !OverrideStore.ext_allows(st.overrides, cmd.uri_key) { return .None }
+    let .Wasm { command, no_view: false, inline: false } = cmd.exec else { return .None }
+    let pack = ext_pack_at(st.catalog.exts, cmd.pack_id)
+    if !(pack.source is .UserExt) || pack.wasm_path.is_empty() ||
+        cmd.uri_key != "ext:${pack.slug}/$command" || !ext_edit_grants_ok(pack.wasm_grants) { return .None }
+    for name in pack.wasm_grants.selection_edits {
+        if command == name { return .Some(plugin_command_meta(pack, cmd, command, false, "")) }
+    }
+    .None
+}
+
+priv fn plugin_edit_owns(st: LauncherState) -> bool {
+    st.live.plugin_edit.instance_id != 0 && st.live.plugin_edit.instance_id == st.live.plugin.instance_id
+}
+
+priv fn plugin_edit_launch(st: LauncherState, meta: PluginLaunchMeta) -> bool {
+    let edit = st.live.plugin_edit
+    st.is_live() && !st.visible && edit.stage is .Generating && edit.seq != 0 && edit.instance_id == 0 &&
+        !edit.source.is_empty() && meta.edit_input is .Some(input) && input == edit.source &&
+        !meta.no_view && meta.arg.is_empty() && edit.uri == "ext:${meta.slug}/${meta.command}" &&
+        ext_edit_grants_ok(meta.grants) && meta.grants.http[0] == edit.origin
+}
+
+/// Reject a second request, timers, clipboard operations, URLs, stores and
+/// arbitrary follow-up events while handling an unattended guest turn.
+priv fn plugin_edit_safe_turn(st: LauncherState, turn: plugin.host.TurnOutcome) -> bool {
+    let edit = st.live.plugin_edit
+    if st.visible || !(edit.stage is .Generating) || !turn.pending_events.is_empty() ||
+        st.live.plugin.next_timer_ms is .Some { return false }
+    if turn.effects.is_empty() { return true }
+    if turn.effects.len() != 1 || edit.request_id is .Some || !st.live.plugin.req_map.is_empty() { return false }
+    let .HttpSend(h) = turn.effects[0] else { return false }
+    h.method == "POST" && !h.stream && h.url == "${edit.origin}/v1/chat/completions" &&
+        h.timeout_ms > 0 && h.timeout_ms <= 90_000
+}
+
+priv fn app_plugin_cancel_edit(mut st: LauncherState, host: HostHandle) needs { Http, Store, Input, Notify } {
+    if st.live.plugin_edit.stage is .Idle { return () }
+    let owns = plugin_edit_owns(st)
+    let edit = std.mem.replace(mut st.live.plugin_edit, PluginEdit {})
+    let uncertain = edit.seq != 0 && !Input.ai_cancel_selection(host, edit.seq) && edit.stage is .Replacing
+    if owns {
+        app_plugin_close(mut st, host)
+        st.live.plugin = PluginState {}
+    }
+    if uncertain { host_ai_toast(host, "Check the editor. The change may have applied.", 3600) }
+    else { host_ai_toast(host, "", 0) }
+}
+
+/// Linux has no floating AI HUD. Use a desktop banner only when an edit
+/// needs attention. Never include a command title, input or generated text.
+priv fn plugin_edit_feedback(st: LauncherState, host: HostHandle, msg: str, ttl_ms: u64) needs { Notify } {
+    if st.platform.is_linux() {
+        if st.is_live() && !st.visible && msg != "Selection updated" {
+            let _ = Notify.timer(host, "Switchblade", msg)
+        }
+    } else {
+        host_ai_toast(host, msg, ttl_ms)
+    }
+}
+
+priv fn app_plugin_edit_stop(mut st: LauncherState, host: HostHandle, msg: str) needs { Http, Store, Input, Notify } {
+    app_plugin_cancel_edit(mut st, host)
+    plugin_edit_feedback(st, host, msg, 2800)
+}
+
+/// A declined replacement must not steal focus. Offer the answer on the
+/// next explicit summon, with no remaining authority to change the editor.
+priv fn app_plugin_edit_review(mut st: LauncherState, host: HostHandle, msg: str, now_ns: u64) needs { Http, Store, Input, Notify } {
+    if !plugin_edit_owns(st) || st.live.plugin.inst is .None || !st.live.plugin.req_map.is_empty() {
+        app_plugin_edit_stop(mut st, host, "Could not finish the edit. Try again.")
+        return ()
+    }
+    let _ = Input.ai_cancel_selection(host, st.live.plugin_edit.seq)
+    st.live.plugin_edit = PluginEdit { stage: .Review, instance_id: st.live.plugin.instance_id, deadline_ns: now_ns + EDIT_REVIEW_NS }
+    plugin_edit_feedback(st, host, msg, 4200)
+}
+
+priv fn app_plugin_resume_edit(mut st: LauncherState, host: HostHandle, now_ns: u64) -> bool needs { Http, Store, Input, Notify } {
+    // A summon can race the native acknowledgement. Cancel a queued edit
+    // normally. Once GTK owns the write, give the user the existing result
+    // and original immediately. A late wake has no further edit authority.
+    if st.platform.is_linux() && st.live.plugin_edit.stage is .Replacing && st.live.plugin_edit.seq != 0 &&
+        plugin_edit_owns(st) && st.live.plugin.inst is .Some {
+        let seq = st.live.plugin_edit.seq
+        st.live.plugin_edit.seq = 0
+        if !Input.ai_cancel_selection(host, seq) {
+            let status = Input.ai_replace_status(host, seq)
+            st.live.plugin_edit = PluginEdit {}
+            if status != 2 && status != 6 {
+                app_set_toast(mut st, "Check the editor. The change may have applied.", now_ns)
+            }
+            return true
+        }
+    }
+    if st.live.plugin_edit.stage is .Review && now_ns < st.live.plugin_edit.deadline_ns &&
+        plugin_edit_owns(st) && st.live.plugin.inst is .Some {
+        st.live.plugin_edit = PluginEdit {}
+        host_ai_toast(host, "", 0)
+        return true
+    }
+    app_plugin_cancel_edit(mut st, host)
+    false
+}
+
+priv fn app_plugin_menu_edit(mut st: LauncherState, host: HostHandle, action: str, item: str, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    if !st.visible || !(st.mode is ViewMode.Plugin) || st.live.plugin.suspended ||
+        !(st.live.plugin.view is .List) || item.is_empty() { return false }
+    let act = plugin_find_action(st.live.plugin, action, item) ?? return false
+    if !act.edit_selection || plugin_selected_id(st.live.plugin, st.selected) != item { return false }
+    let uri = "ext:${st.live.plugin.slug}/$item"
+    let cmd = ExtRegistry.find_uri(st.catalog.exts, uri) ?? return false
+    if cmd.uri_key != uri || cmd.pack_id.to_u64() >= st.catalog.exts.packs.len() { return false }
+    let pack = ext_pack_at(st.catalog.exts, cmd.pack_id)
+    if pack.wasm_path != st.live.plugin.wasm_path || pack.wasm_grants != st.live.plugin.grants { return false }
+    app_plugin_begin_edit(mut st, host, cmd, now_ns)
+}
+
+priv fn app_plugin_begin_edit(mut st: LauncherState, host: HostHandle, cmd: ExtCmd, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    let meta = plugin_edit_target(st, cmd) ?? return false
+    let origin = meta.grants.http[0].clone()
+    let approval = plugin_edit_approval(st.home, cmd.uri_key, origin) ?? return false
+    app_plugin_cancel_edit(mut st, host)
+    app_ai_cancel_paste(mut st, host)
+    st.live.translator.pending_open_seq = 0
+    let seq = if st.platform.is_linux() && st.visible {
+        // Take the sealed editor token so app_hide won't cancel it. Start the
+        // focus handoff only once the panel has released the keyboard.
+        let anchor = st.live.plugin_anchor
+        st.live.plugin_anchor = 0
+        app_hide(mut st, host)
+        if anchor != 0 { Input.ai_selection_handoff(host, anchor) } else { 0 }
+    } else {
+        let captured = Input.ai_edit_capture(host)
+        if st.visible { app_hide(mut st, host) }
+        captured
+    }
+    st.panel.reset_to_root_on_show = true
+    st.live.plugin_edit = PluginEdit {
+        stage: .Capturing, seq, uri: cmd.uri_key.clone(), origin, approval,
+        deadline_ns: now_ns + (if seq == 0 { 1 } else { EDIT_CAPTURE_NS }),
+    }
+    true
+}

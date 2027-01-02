@@ -106,7 +106,7 @@ test "kv encode_text matches plugin.cbor_encode and decode_text rejects malforme
 }
 
 test "corrupt PluginKv fails closed on direct mutation and host dispatch" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let bad_kv = PluginKv.corrupt(plugin.MAX_STORE_BYTES, "corrupt kv")
         let bad_sec = PluginKv.corrupt(plugin.MAX_STORE_BYTES, "corrupt secrets")
         assert bad_kv.is_corrupt() && bad_kv.load_error() == "corrupt kv"

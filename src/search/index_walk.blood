@@ -455,6 +455,11 @@ pub fn SearchIndex.apply_delta_tsv_filtered(mut idx: SearchIndex, raw: str, home
                 }
             } else if cols[0] == "D" {
                 let path = cols[1]
+                // Removing a configured root invalidates all its descendants.
+                if roots.len() > 0 && idx_match_root(path, roots, home) is .None {
+                    if roots.any(|root: str| -> bool { idx_roots_equal(root, path, std.os.windows()) }) { needs_full = true }
+                    continue
+                }
                 if idx_lookup(idx, path) is .Some {
                     let free_before = idx.free_slots.len()
                     if SearchIndex.remove_path(mut idx, path) {

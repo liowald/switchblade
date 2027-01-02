@@ -125,6 +125,7 @@ priv fn hotkey_root_scope_active(st: LauncherState, act: SystemAction) -> bool {
 /// command; pressing a view's shortcut again while that view shows hides Switchblade.
 priv fn app_run_custom_hotkey(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, slot: u64, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if slot < st.overrides.hotkeys.len() {
+        app_plugin_cancel_edit(mut st, host)
         st.live.plugin.pending_launch = .None
         let key = st.overrides.hotkeys[slot].key.clone()
         if key.starts_with("app:") {

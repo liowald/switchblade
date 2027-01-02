@@ -298,6 +298,23 @@ priv fn run_linux_in(cc_prog: str, work: str) needs { std.sys.Env, std.sys.Fs, s
         run_suite(cc, mut counts, "a11y_linux_test",
             ["-DSB_A11Y_TEST_HOOK", "tests/a11y_linux_test.c", "libs/gui2/linux/window_host_linux.c", "-ldl", "-lpthread", "-lm"])?
     }
+    if is_file("/usr/bin/dbus-daemon") && run_quiet("pkg-config", ["--exists", "libsystemd"], false).is_some() {
+        // Never inherit the desktop bus or display. The provider starts two
+        // private buses and needs a short home path for their Unix sockets.
+        println("=== ai_selection_linux_test ===")
+        let .Some(home) = (try std.r#test.TempDir.new_in("/tmp", "sb-atspi")).ok() else {
+            std.sys.Stdio.eprintln("$LINUX_TAG: cannot create private AT-SPI home")
+            fail RunFail { code: 1 }
+        }
+        defer std.r#test.TempDir.close_quiet(move home)
+        let bin = join_path(work, "ai_selection_linux_test")
+        let flags = pkg_config_flags(["--cflags", "--libs", "libsystemd"])?
+        compile_bin(cc, bin, cc.cflags, ["tests/ai_selection_linux_test.c", "libs/gui2/linux/os_linux.c", "-ldl", "-pthread"], flags)?
+        run_inherit(LINUX_TAG, "/usr/bin/env", ["-i", "HOME=${home.path()}", "PATH=/usr/bin:/bin", bin.clone()])?
+        counts.passed += 1
+    } else {
+        skip_suite(mut counts, "ai_selection_linux_test", "requires dbus-daemon and libsystemd development files")
+    }
     run_suite(cc, mut counts, "appimage_linux_test", [
         "tests/appimage_linux_test.c", "libs/gui2/linux/os_linux.c",
         "libs/gui2/linux/os_linux_apps.c", "libs/gui2/linux/os_linux_procs.c", "-lpthread",
@@ -473,6 +490,11 @@ priv fn run_mac_in(work: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     run_mac_suite(cc, mut counts, "ae_perm_mac_test", cc.cflags, ["Cocoa", "ApplicationServices", "CoreServices"], ["tests/ae_perm_mac_test.m"])?
     run_mac_suite(cc, mut counts, "audio_mac_test", cc.cflags, ["Foundation", "CoreAudio", "AudioToolbox"], ["tests/audio_mac_test.m"])?
     run_mac_suite(cc, mut counts, "ax_selection_mac", objc, ["Foundation", "ApplicationServices"], ["tests/ax_selection_mac.m"])?
+    run_mac_suite(cc, mut counts, "ax_edit_paste_mac", objc, ["Cocoa", "ApplicationServices"], ["tests/ax_edit_paste_mac.m"])?
+    run_mac_suite(cc, mut counts, "ax_edit_dispatch_mac", cc.cflags,
+        ["Cocoa", "ApplicationServices", "Carbon", "QuartzCore"], ["tests/ax_edit_dispatch_mac.m"])?
+    run_mac_suite(cc, mut counts, "ax_edit_clipboard_mac", cc.cflags,
+        ["Cocoa", "ApplicationServices", "Carbon", "QuartzCore"], ["-Wl,-dead_strip", "tests/ax_edit_clipboard_mac.m"])?
 
     println("=== calendar_mac_test ===")
     let cal_bin = join_path(work, "calendar_mac_test")

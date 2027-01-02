@@ -6,6 +6,7 @@
 //   clang -std=c11 -O2 -Wall -Wextra -Werror \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     tests/clip_paste_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
+//     libs/switchblade_host/mac/clip_blob_mem.c \
 //     $(pkg-config --cflags --libs xcb wayland-client) -lpthread \
 //     -o .build/clip_paste_linux_test && .build/clip_paste_linux_test
 #define _GNU_SOURCE
@@ -262,10 +263,11 @@ static void test_explicit_mime_and_standalone_fail(const char *root) {
 }
 
 static void test_slow_wl_copy_waits_before_paste(const char *root) {
-    char bin[256], marker[256], wlog[256], script[512], out[512];
+    char bin[256], marker[256], wlog[256], payload[256], script[512], out[512];
     snprintf(bin, sizeof(bin), "%s/bin_slow", root);
     snprintf(marker, sizeof(marker), "%s/ready.marker", root);
     snprintf(wlog, sizeof(wlog), "%s/wtype.log", root);
+    snprintf(payload, sizeof(payload), "%s/copied.log", root);
     CHECK(mkdir(bin, 0700) == 0);
     setenv("PATH", bin, 1);
     setenv("WAYLAND_DISPLAY", "wayland-test-0", 1);
@@ -274,18 +276,25 @@ static void test_slow_wl_copy_waits_before_paste(const char *root) {
 
     snprintf(script, sizeof(script),
              "#!/bin/sh\n"
-             "/bin/cat >/dev/null\n"
+             "/bin/cat >> '%s'\n"
              "/bin/sleep 0.35\n"
              "printf 'done' > '%s'\n"
-             "exit 0\n", marker);
+             "exit 0\n", payload, marker);
     write_script(bin, "wl-copy", script);
 
     snprintf(script, sizeof(script),
              "#!/bin/sh\n"
              "if [ -f '%s' ]; then st=present; else st=MISSING; fi\n"
-             "printf 'MARKER:%%s\\nARGS:%%s\\n' \"$st\" \"$*\" > '%s'\n", marker, wlog);
+             "printf 'MARKER:%%s\\nARGS:%%s\\n' \"$st\" \"$*\" >> '%s'\n", marker, wlog);
     write_script(bin, "wtype", script);
 
+    // A focus change after pinning must leave the slow clipboard helper idle.
+    CHECK(switchblade_mac_ai_pin_target(1u) == 1u);
+    set_active_app("org.gnome.TextEditor", "Text Editor", 0);
+    CHECK(switchblade_mac_ai_paste_back(1u, (const uint8_t *)"answer", 6u) == 0u);
+    CHECK(access(payload, F_OK) != 0 && access(wlog, F_OK) != 0);
+
+    // Explicit paste still works in the new target.
     int prev = reset_paste_events();
     uint64_t t0 = os_lin_mono_ns();
     uint64_t ticket = switchblade_mac_ax_paste_back(1u, (const uint8_t *)"ok", 2u, 0u);
@@ -299,6 +308,8 @@ static void test_slow_wl_copy_waits_before_paste(const char *root) {
     CHECK(ev == (int32_t)ticket);
     CHECK(total_ms >= 320u);
 
+    read_file_str(payload, out, sizeof(out));
+    CHECK(strcmp(out, "ok") == 0);
     read_file_str(wlog, out, sizeof(out));
     CHECK(strcmp(out, "MARKER:present\nARGS:-M ctrl -s 50 -k v -m ctrl\n") == 0);
     assert_no_children();

@@ -551,7 +551,8 @@ test "focused plugin form text, text area, and secret fields scroll long values 
         let clip = ui.Rect { x: 0.0, y: 0.0, w: PANEL_W, h: 480.0 }
         let short = "Short title"
         let long = std.text.repeat("abcdefghij", 12)
-        let long_area = std.text.repeat("klmnopqrst", 12)
+        let long_area = std.text.repeat("klmnopqrst", 120)
+        long_area.push("END")
         let long_sec = std.text.repeat("z", 120)
         let masked = plugin_mask_secret(long_sec)
 
@@ -563,7 +564,8 @@ test "focused plugin form text, text area, and secret fields scroll long values 
                 .Secret { id: "s", label: "Token", placeholder: "", error: "" },
             ],
         }
-        let ps = PluginState {}
+        let ps = PluginState { view: .Form(fv.clone()) }
+        plugin_sync_form(mut ps)
         plugin_form_set_secret(mut ps, "s", long_sec)
 
         // Short focused text starts at the left edge; unfocused long text area stays at the left edge.
@@ -571,7 +573,9 @@ test "focused plugin form text, text area, and secret fields scroll long values 
         plugin_render_form(mut vs0, ps, fv, clip)
         let (sx, _, scx, scw) = pur_find_run_rect(vs0, short) ?? (-9999.0, 0.0, 0.0, 0.0)
         assert sx == inner_x && scx == inner_x && scw == inner_w
-        let (ux, _, _, _) = pur_find_run_rect(vs0, long_area) ?? (-9999.0, 0.0, 0.0, 0.0)
+        let pane = ps.form_areas[0].pane
+        let first = pane.lines[pane.first_line()]
+        let (ux, _, _, _) = pur_find_run_rect(vs0, long_area[first.start..first.end]) ?? (-9999.0, 0.0, 0.0, 0.0)
         assert ux == inner_x
 
         // Long focused Text scrolls so its tail fits inside the field clip without truncating.
@@ -587,9 +591,14 @@ test "focused plugin form text, text area, and secret fields scroll long values 
         ps.form_focus = 1
         let vs2 = LauncherViewState.new()
         plugin_render_form(mut vs2, ps, fv, clip)
-        let aw = view_text_w(long_area, TYPE_UI, 0)
-        let (ax, arw, _, _) = pur_find_run_rect(vs2, long_area) ?? (-9999.0, 0.0, 0.0, 0.0)
-        assert ax < inner_x && ax + aw <= inner_x + inner_w && arw >= aw
+        let area = ps.form_areas[0]
+        assert area.pane.first_line() > 0 && area.caret_row + 1 == area.pane.lines.len()
+        let last = area.pane.lines[area.caret_row]
+        assert last.end == long_area.len() && area.cursor == last.end
+        let tail = long_area[last.start..last.end]
+        let aw = view_text_w(tail, TYPE_HEADLINE, 0)
+        let (ax, arw, _, _) = pur_find_run_rect(vs2, tail) ?? (-9999.0, 0.0, 0.0, 0.0)
+        assert ax == inner_x && ax + aw <= inner_x + inner_w && arw >= aw
 
         ps.form_focus = 2
         let vs3 = LauncherViewState.new()

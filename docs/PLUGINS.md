@@ -17,7 +17,7 @@ bash scripts/build-plugin.sh ./plugins/hello-demo
 switchblade ext install ./plugins/hello-demo
 ```
 
-Or build and install one of the four included example plugins (or a GitHub release carrying
+Or build and install one of the included example plugins (or a GitHub release carrying
 `switchblade.toml` and its `.wasm` asset):
 
 ```sh
@@ -57,6 +57,15 @@ Included examples under `plugins/`:
 | `plugins/uuid` | `paste` (`no-view`), `generate` (`view`), `inline` (`inline`) | `std.Uuid.v4()`, gesture-gated paste, host-filtered list, inline Root search, `plugin.Store` |
 | `plugins/hackernews` | `top` (`view`), widget `top-story` | Live `plugin.Http` search with cancel, `std.json`, split-pane list, Root widget card |
 | `plugins/github` | `prs` (`view`) | Host-injected `Authorization` secret header, masked `FormField.Secret`, `Back` |
+| [Text Tools](../plugins/text-tools/README.md) | `tools`, `ask`, 10 writing actions and 2 translations | Review before submitting to a local Qwen endpoint, bounded follow-ups and cancellation |
+| [Notes](../plugins/notes/README.md) | `notes`, `new-note` | Multiline input, search, archive, restore and save conflict handling |
+| [Text Actions](../plugins/text-actions/README.md) | `change-case`, `clean-links` | Preview case transformations or link cleanup locally |
+| [Palette](../plugins/palette/README.md) | Convert, generate, name and star colors | In-row swatches, local favorites and copy actions |
+| [Anki](../plugins/anki/README.md) | Decks, card search, add and statistics | Explicit requests to the local AnkiConnect service |
+
+Install only the plugins you use. Text Tools and Anki connect to different
+loopback services. Review the configured endpoints before submitting text.
+Notes and color favorites live in the local store, separate on each machine.
 
 ## Community plugins
 
@@ -99,6 +108,14 @@ pub fn run() needs { std.sys.Random, plugin.Clipboard, plugin.Notify } fails { s
 }
 ```
 
+## Testing a plugin
+
+Run `scripts/build-plugin.sh plugins/text-tools --test` to run the guest's Blood
+tests and compile its WebAssembly module in the same isolated workspace. The
+command fails if no `*_tests.blood` file exists or a test fails. Run it only on
+trusted source. The tests execute natively, outside the WebAssembly sandbox.
+Validate the built module with `switchblade ext validate plugins/text-tools`.
+
 ## Manifest (`switchblade.toml`)
 
 ```toml
@@ -122,6 +139,7 @@ secrets = false             # scoped private 0600 secret store + outbound HTTP h
 notify = true               # attributed footer/HUD toasts
 open = ["https://"]         # allowlisted outbound URL schemes (file:/javascript:/data: always blocked)
 selection = false           # receive selected text on command launch
+# selection_field = "source"  # optional late prefill, requires selection and sensitive
 sensitive = false           # omit from launch history and frecency
 
 [[commands]]
@@ -139,6 +157,53 @@ refresh_s = 300             # seconds between refreshes, minimum 60 (default 300
 on_show = false             # receive Event.PanelShow { mode } once when the panel opens
 on_hide = false             # receive Event.PanelHide { mode } once before the panel hides
 ```
+
+### Selected text on direct shortcuts
+
+A view using `selection = true` can also declare `sensitive = true` and
+`selection_field = "source"` to handle selection capture that finishes after
+the panel opens. Switchblade fills the named, empty, focused TextArea once
+and sends a normal FieldChange. A list can open the form after capture.
+Editing, submitting or leaving the plugin cancels the pending fill. A secure
+field, missing permission or clipboard attachment supplies no text. Treat every
+prefill as a draft and wait for the user to submit it.
+
+### In-place edits on Mac and Linux
+
+This fork supports opt-in edits from a local Wasm extension. A user can
+launch one of its named commands from search or a hotkey. A list can also
+mark an action with `edit_selection: true` when the selected item's ID is
+the command name in the same plugin. An argument, widget, control request,
+reload or prefilled field cannot authorize an edit.
+
+Declare `selection_edits = ["fix"]` under `[capabilities]` along with
+`selection`, `sensitive`, `selection_field` and one literal
+`http://127.0.0.1:PORT` origin. Commands must be distinct zero-argument
+views. Storage, secrets, clipboard reads and open schemes are incompatible.
+The user must separately approve each command and origin in
+`selection-edits.tsv` in the Switchblade data directory. Each line has four
+tab-separated fields in order. Use the full command ID, the loopback origin,
+then the lowercase SHA-256 digests of the installed Wasm file and the raw
+manifest bytes. Replacing either file requires a new approval. See the
+[Text Tools setup](../plugins/text-tools/README.md#enable-direct-edits).
+
+On a fresh capture the host sets `InitContext.edit_selection` and supplies
+the exact selection. A plugin with its own `init` handles this there. Send
+one non-streaming POST to `/v1/chat/completions` at the approved origin.
+The host blocks redirects, other effects and subsequent requests. Show a
+complete answer in a Detail view with `selection_result: true`. Any pending,
+sanitized, truncated or error view is ineligible. The host independently
+checks the original editor, focus, range and bytes before writing. The
+ordinary clipboard-paste gesture rules are unchanged.
+
+The guest receives only the selected span. For a partial edit in a supported
+plain GTK 4 text area the native host also verifies the surrounding text
+locally. A completed GTK 4 edit keeps the result view available for a
+minute because GTK cannot undo that operation. Offer a way to compare or
+recover the original input. See [editor support and limits](../plugins/text-tools/README.md#which-editors-can-apply-an-edit).
+
+The host also supplies `InitContext.env.local_date` as YYYY-MM-DD when
+the local time zone is available. Older hosts default to an empty string.
 
 ### Inline Root search (`mode = "inline"`) and widgets (`[[widgets]]`)
 

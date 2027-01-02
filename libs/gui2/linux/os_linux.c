@@ -1,6 +1,7 @@
 // Core Linux process/spawn utilities, thread-safe string rings, private file I/O, and macOS stubs.
 #define _GNU_SOURCE
 #include "os_linux_internal.h"
+#include "os_linux_ai.h"
 #include "os_linux_desktop.h"
 #include "os_linux_motion.h"
 #include "os_linux_theme.h"

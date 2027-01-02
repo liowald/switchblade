@@ -245,7 +245,7 @@ priv fn build_valid_minimal_wasm() -> Vec<u8> {
     )
 }
 
-priv fn spawn_minimal(grants: plugin.Grants, secrets: PluginKv) -> Result<PluginInstance, plugin.TrapInfo> needs { Entropy } {
+priv fn spawn_minimal(grants: plugin.Grants, secrets: PluginKv) -> Result<PluginInstance, plugin.TrapInfo> needs { Entropy, KvWriter } {
     let wasm = build_valid_minimal_wasm()
     match PluginInstance.spawn(
         wasm,
@@ -459,7 +459,7 @@ test "log ring caps at 128 entries, sanitizes, and truncates UTF-8 safely" {
 // --- Real WebAssembly execution tests ---
 
 test "wasm rejects wrong plugin_abi_version" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let wasm = build_plugin_wasm(
             1, true,
             i32_const_body(99),
@@ -477,7 +477,7 @@ test "wasm rejects wrong plugin_abi_version" {
 }
 
 test "wasm rejects missing required export" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let wasm = build_plugin_wasm(
             1, false,
             i32_const_body(1),
@@ -495,7 +495,7 @@ test "wasm rejects missing required export" {
 }
 
 test "wasm infinite loop in plugin_init traps with out of fuel" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         // loop (void) br 0 end; i64.const 1
         let loop_body: Vec<u8> = [0x03, 0x40, 0x0c, 0x00, 0x0b, 0x42, 0x01]
         let wasm = build_plugin_wasm(
@@ -516,7 +516,7 @@ test "wasm infinite loop in plugin_init traps with out of fuel" {
 }
 
 test "wasm runaway recursion in plugin_init traps with call stack exhausted" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         // local.get 0; call 5 (plugin_init)
         let rec_body: Vec<u8> = [0x20, 0x00, 0x10, 0x05]
         let wasm = build_plugin_wasm(
@@ -537,7 +537,7 @@ test "wasm runaway recursion in plugin_init traps with call stack exhausted" {
 }
 
 test "wasm memory bomb is capped at 16 MiB (256 pages)" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         // Initial memory > 256 pages is rejected.
         let huge_init = build_plugin_wasm(
             257, true,
@@ -584,7 +584,7 @@ test "wasm memory bomb is capped at 16 MiB (256 pages)" {
 }
 
 test "wasm plugin_host_call inside plugin_view traps with purity error" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         // plugin_view: call plugin_host_call(60, 0, 0); drop; i32.const 0
         let impure_view: Vec<u8> = [0x41, 60, 0x41, 0x00, 0x41, 0x00, 0x10, 0x02, 0x1a, 0x41, 0x00]
         let wasm = build_plugin_wasm(
@@ -609,7 +609,7 @@ test "wasm plugin_host_call inside plugin_view traps with purity error" {
 }
 
 test "wasm valid minimal plugin lifecycle and close zeros guest memory" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let .Ok(inst) = spawn_minimal(plugin.Grants {}, PluginKv.new()) else { assert false; return }
         assert inst.is_alive()
         assert !inst.is_trapped()
@@ -636,7 +636,7 @@ test "wasm valid minimal plugin lifecycle and close zeros guest memory" {
 // --- Direct capability-dispatch tests ---
 
 test "dispatch enforces HTTP allowlist, secret injection, 16 in-flight cap, and cancel suppression" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let secrets = PluginKv.new()
         let _ = secrets.commit([
             plugin.StoreOp { key: "gh_token", value: .Some(std.bytes.of_str("s3cr3t")) },
@@ -721,8 +721,22 @@ test "dispatch enforces HTTP allowlist, secret injection, 16 in-flight cap, and 
     }
 }
 
+test "sensitive guests cannot persist selections through diagnostic logs" {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
+        for sensitive in [false, true] {
+            let grants = plugin.Grants { sensitive, selection: true }
+            let .Ok(inst) = spawn_minimal(grants, PluginKv.new()) else { assert false; return }
+            let outcome = TurnOutcome { dirty: false, effects: [], pending_events: [] }
+            let reply = dispatch_host_call(mut inst, .LogWrite { level: .Info, message: "synthetic draft" }, sample_turn(), false, mut outcome)
+            assert reply is .Ok && outcome.effects.is_empty()
+            assert inst.logs().len() == (if sensitive { 0 } else { 1 })
+            inst.close()
+        }
+    }
+}
+
 test "dispatch enforces ClipPaste user gesture, ShellOpenUrl schemes, and RandomBytes" {
-    provide { Entropy.Deterministic } {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
         let grants = plugin.Grants {
             clipboard: .Write,
             open_schemes: ["obsidian://", "file://"],

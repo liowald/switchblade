@@ -14,7 +14,7 @@ commands:
   commands                      list view, command, and Settings tab IDs as JSON
   toast <message> [--reveal]    set status toast text
   logs [--limit N] [--clear]    tail in-memory diagnostic ring buffer
-  show | hide | quit            show/hide panel or cleanly stop daemon
+  show | hide | toggle | quit   show, hide, toggle Root or cleanly stop daemon
   pin [toggle|on|off]           toggle or set dev blur-pin state
   reload [path.dylib]           synchronously swap the resident dev generation
   reload-shaders [--dir DIR]    live-reload Metal shaders off-thread (0 ms render hitch)
@@ -240,6 +240,7 @@ priv fn cli_is_subcommand_word(w: str) -> bool {
     match w {
         "mcp" | "ctl" | "config" | "ai-model" | "status" | "state" | "inspect" | "screenshot" | "logs" | "quit" => true,
         "show" | "hide" | "pin" | "reload" | "reload-shaders" | "active-tab" | "mode" | "toast" | "search" | "run" | "open" | "commands" | "quicklinks" | "snippets" | "import" | "ext" | "extensions" => true,
+        "toggle" => true,
         _ => false,
     }
 }
@@ -562,7 +563,7 @@ priv fn cli_exec_subcommand(sub_args: Vec<str>, home: str, sock: str) -> u8 need
         return mcp_run_stdio(home, sock)
     }
     if cmd == "ext" || cmd == "extensions" { return cli_run_ext_subcommand(sub_args, home) }
-    if cmd == "status" || cmd == "state" || cmd == "quit" || cmd == "show" || cmd == "hide" || cmd == "active-tab" || cmd == "commands" {
+    if cmd == "status" || cmd == "state" || cmd == "quit" || cmd == "show" || cmd == "hide" || cmd == "toggle" || cmd == "active-tab" || cmd == "commands" {
         let usage = "usage: switchblade $cmd"
         if cli_wants_help(sub_args) { return cli_print_usage(usage, 0) }
         if sub_args.len() != 1 { return cli_print_usage(usage, 2) }

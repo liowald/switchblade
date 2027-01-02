@@ -1,0 +1,230 @@
+/// Only an authorized selection edit can start a request on launch.
+namespace text_tools
+
+priv enum Stage {
+    Editing
+    Review
+    Waiting(plugin.ReqId)
+    Compare { answer: str, reason: str }
+    Answer(str)
+}
+
+pub struct State {
+    op: Option<Operation>
+    from_menu: bool = false
+    carrying_result: bool = false
+    direct: bool = false
+    source: str = ""
+    history: Vec<Message> = []
+    stage: Stage = .Editing
+    error: str = ""
+}
+
+/// Defining init replaces the generated Launch handler. Only this entry point
+/// can start a direct edit. Replayed Launch events cannot submit a draft.
+pub fn init(ctx: plugin.InitContext) -> State needs { plugin.Http } {
+    let name = match ctx.trigger { .Command { name, .. } => name, _ => "" }
+    let st = State { op: operation(name), from_menu: name == "tools" }
+    if ctx.selection is .Some(text) && !text.is_empty() {
+        st.error = input_error(text)
+        if st.error.is_empty() {
+            st.source = text.clone()
+            st.direct = ctx.edit_selection && ctx.trigger is .Command { arg, .. } && arg.is_empty() &&
+                st.op is .Some(op) && can_edit_selection(op)
+            if st.direct { send(mut st) }
+        }
+    }
+    st
+}
+
+priv fn edit(mut st: State) needs { plugin.Http } {
+    if st.stage is .Waiting(id) { plugin.Http.cancel(id) }
+    st.direct = false
+    st.stage = .Editing
+    st.error = ""
+}
+
+priv fn send(mut st: State) needs { plugin.Http } {
+    let op = st.op ?? return
+    // Direct launches and explicit form submissions both use the validated snapshot.
+    match try plugin.Http.send(request(op, st.source, st.history, st.direct)) {
+        .Ok(id) => st.stage = .Waiting(id)
+        .Err(_) => {
+            st.direct = false
+            st.stage = .Editing
+            st.error = "Could not start the local request. Check Text Tools permissions."
+        }
+    }
+}
+
+priv fn needs_review(text: str) -> bool {
+    text.len() > 48 || std.text.contains(text, "\n") || std.text.contains(text, "\t")
+}
+
+priv fn submit(mut st: State, fields: Vec<plugin.FieldEntry>) needs { plugin.Http } {
+    if !(st.stage is .Editing) || fields.len() != 1 || fields[0].id != "source" { return }
+    st.direct = false
+    let .Text(text) = fields[0].value else { return }
+    st.error = input_error(text)
+    if !st.error.is_empty() { return }
+    st.source = text.clone()
+    if needs_review(text) {
+        st.stage = .Review
+    } else {
+        send(mut st)
+    }
+}
+
+priv fn complete(mut st: State, id: plugin.ReqId, result: Result<plugin.HttpResponse, plugin.Error>) {
+    let .Waiting(active) = st.stage else { return }
+    if active != id { return }
+    let op = st.op ?? return
+    let reply: Result<str, str> = match result {
+        .Ok(response) => parse_response(op, st.source, response, st.direct)
+        .Err(err) => if err.kind is .Timeout { .Err("No answer within 90 seconds. Try again.") }
+            else { .Err("Cannot reach Qwen. Check the local server on port 1234.") }
+    }
+    match reply {
+        .Ok(answer) => {
+            let reason = if op.kind is .Rewrite { review_reason(st.source, answer) } else { "" }
+            st.stage = if reason.is_empty() { .Answer(answer) } else { .Compare { answer, reason } }
+        }
+        .Err(msg) => {
+            st.direct = false
+            st.stage = .Editing
+            st.error = msg
+        }
+    }
+}
+
+/// Retain only complete exchanges. Starting a new question is always an explicit choice.
+priv fn can_follow_up(st: State, answer: str) -> bool {
+    if st.history.len() >= MAX_TURNS * 2 { return false }
+    let total = st.source.len() + answer.len()
+    for msg in st.history { total += msg.content.len() }
+    total <= MAX_HISTORY
+}
+
+priv fn action(mut st: State, id: str) needs { plugin.Http, plugin.Clipboard, plugin.Notify } {
+    let op = st.op ?? return
+    if id == "edit" || id == "cancel" {
+        edit(mut st)
+        return
+    }
+    if id == "send" && st.stage is .Review {
+        send(mut st)
+        return
+    }
+    if id == "new" {
+        edit(mut st)
+        st.source = ""
+        st.history.clear()
+        return
+    }
+    if id == "show-result" && st.stage is .Compare { answer, .. } {
+        st.stage = .Answer(answer.clone())
+        return
+    }
+    let .Answer(answer) = st.stage else { return }
+    if id == "copy" {
+        match try plugin.Clipboard.copy(answer) {
+            .Ok(_) => plugin.Notify.toast("Copied")
+            .Err(_) => plugin.Notify.toast("Could not copy the answer")
+        }
+    } else if id == "compare" && !(op.kind is .Ask) {
+        st.stage = .Compare { answer: answer.clone(), reason: "" }
+    } else if id == "use-result" && input_error(answer).is_empty() {
+        st.direct = false
+        st.carrying_result = true
+        st.source = answer.clone()
+        st.history.clear()
+        st.stage = .Editing
+        st.op = .None
+        st.from_menu = true
+    } else if id == "follow-up" && op.kind is .Ask && can_follow_up(st, answer) {
+        st.history.push(Message { role: "user", content: st.source.clone() })
+        st.history.push(Message { role: "assistant", content: answer.clone() })
+        st.source = ""
+        st.stage = .Editing
+    }
+}
+
+pub fn on(mut st: State, ev: plugin.Event) needs { plugin.Http, plugin.Clipboard, plugin.Notify } {
+    match ev {
+        .FieldChange { id, value: .Text(text) } => if st.stage is .Editing && id == "source" {
+            st.direct = false
+            st.error = if text.len() > MAX_INPUT { TOO_LONG } else { "" }
+            if st.error.is_empty() { st.source = text.clone() }
+        }
+        .Submit { fields } => submit(mut st, fields)
+        .Action { id, item_id } => {
+            if (id == "choose" || id == "preview") && st.from_menu && st.op is .None {
+                st.op = operation(item_id)
+            } else {
+                action(mut st, id)
+            }
+        }
+        .HttpDone { id, result } => complete(mut st, id, result)
+        .Back => if st.stage is .Compare { answer, reason } && reason.is_empty() {
+            st.stage = .Answer(answer.clone())
+        } else if !(st.stage is .Editing) { edit(mut st) } else if st.from_menu {
+            st.op = .None
+            st.history.clear()
+        }
+        .Suspend => if st.stage is .Waiting { edit(mut st) }
+        _ => ()
+    }
+}
+
+priv fn form(st: State, op: Operation) -> plugin.View {
+    let label = if !st.history.is_empty() { "Follow-up" } else if op.kind is .Ask { "Question" } else { "Source text" }
+    let prompt = if op.kind is .Ask { "Ask Qwen a question…" } else { "Type or paste text • Shift-Return for a new line" }
+    let title = if st.history.is_empty() { op.title.clone() } else { "Ask Local AI · Question ${st.history.len() / 2 + 1}" }
+    plugin.form(
+        [.TextArea { id: "source", label, placeholder: prompt, value: st.source.clone(), error: "" }],
+        title: title,
+        can_go_back: st.from_menu,
+        submit_label: if needs_review(st.source) { "Review Text" } else { "Send to Qwen" },
+        error: st.error.clone(),
+    )
+}
+
+pub fn draw(st: State) -> plugin.View {
+    if st.from_menu && st.op is .None { return tools_menu(st.carrying_result) }
+    let op = st.op ?? return plugin.detail("", error: "Unknown Text Tools command.")
+    match st.stage {
+        .Editing => form(st, op)
+        .Review => plugin.detail(st.source,
+            title: "Review · ${op.title}", can_go_back: true,
+            actions: [
+                plugin.action("send", "Send to Qwen", icon: "arrow.up.circle"),
+                plugin.action("edit", "Edit Input", icon: "pencil"),
+            ])
+        .Waiting(_) => plugin.detail("Waiting for local Qwen…",
+            title: op.title.clone(), loading: true, can_go_back: true,
+            actions: [plugin.action("cancel", "Cancel", icon: "xmark.circle")])
+        .Compare { answer, reason } => plugin.detail("Original\n${st.source}\n\nResult\n$answer",
+            title: if reason.is_empty() { "Compare · ${op.title}" } else { "Check $reason · ${op.title}" },
+            can_go_back: true, actions: [
+                plugin.action("show-result", "View Result", icon: "eye"),
+                plugin.action("edit", "Edit Input", icon: "pencil"),
+            ])
+        .Answer(answer) => {
+            let actions: Vec<plugin.Action> = [plugin.action("copy", "Copy Result", icon: "doc.on.doc", shortcut: "primary+c")]
+            if op.kind is .Ask && can_follow_up(st, answer) {
+                actions.push(plugin.action("follow-up", "Ask Follow-Up", icon: "bubble.left", shortcut: "primary+f"))
+            }
+            if !(op.kind is .Ask) && answer != st.source {
+                actions.push(plugin.action("compare", "Compare with Original", icon: "doc.on.doc"))
+            }
+            if input_error(answer).is_empty() {
+                actions.push(plugin.action("use-result", "Use Result in Another Tool", icon: "arrow.right"))
+            }
+            actions.push(plugin.action("edit", "Edit Input", icon: "pencil"))
+            actions.push(plugin.action("new", if op.kind is .Ask { "New Conversation" } else { "New Text" }, icon: "plus"))
+            let title = if answer == st.source { "No changes · ${op.title}" } else { op.title.clone() }
+            let text = if st.direct { std.text.replace(answer, "\r\n", "\n") } else { answer.clone() }
+            plugin.detail(text, title: title, selection_result: st.direct, can_go_back: true, actions: actions)
+        }
+    }
+}

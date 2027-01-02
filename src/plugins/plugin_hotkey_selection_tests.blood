@@ -188,7 +188,7 @@ priv fn phs_stale_chat_ctx(text: str) -> ContextAttachment {
 
 test "hidden view plugin with selection = true defers summon until capture settles and never reads clipboard" {
     provide { std.sys.Host, ClipboardSimStore, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 12 }) } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 12 }) } {
             let (tmp, home) = phs_setup_dir("view")?
             defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
             let host = HostHandle { raw: 0 }
@@ -269,7 +269,7 @@ test "hidden view plugin with selection = true defers summon until capture settl
 
 test "hidden no-view plugin with selection = true stays hidden, gets fresh selection, and leaks nothing" {
     provide { std.sys.Host, ClipboardSimStore, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 21 }) } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 21 }) } {
             let (tmp, home) = phs_setup_dir("noview")?
             defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
             let host = HostHandle { raw: 0 }
@@ -313,7 +313,7 @@ test "hidden no-view plugin with selection = true stays hidden, gets fresh selec
 
 test "seq 0 fallback launches immediately with selection None without reading stale state or clipboard" {
     provide { std.sys.Host, ClipboardSimStore, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 0 }) } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, Extensions.Live, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 0 }) } {
             let (tmp, home) = phs_setup_dir("seq0")?
             defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
             let host = HostHandle { raw: 0 }
@@ -352,7 +352,7 @@ test "seq 0 fallback launches immediately with selection None without reading st
 
 test "selection = false, visible panel, and required-arg plugins never start pre-show capture" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Extensions.Live, Input.Stub(InputStubConfig { forbid_capture: true }) } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, Extensions.Live, Input.Stub(InputStubConfig { forbid_capture: true }) } {
             let (tmp, home) = phs_setup_dir("nocap")?
             defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
             let host = HostHandle { raw: 0 }
@@ -407,7 +407,7 @@ test "selection = false, visible panel, and required-arg plugins never start pre
 
 test "pending plugin hotkey launch cancels cleanly and skips disabled, removed, or revoked plugins" {
     provide { std.sys.Host, AppTest } {
-        provide { switchblade_host.DesktopHost, Store.Live, Extensions.Live, Input.Stub(InputStubConfig { capture_seq: 30 }) } {
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk, Extensions.Live, Input.Stub(InputStubConfig { capture_seq: 30 }) } {
             let (tmp, home) = phs_setup_dir("cancel")?
             defer { let _ = (try std.sys.Fs.remove_tree(tmp)).ok() }
             let host = HostHandle { raw: 0 }

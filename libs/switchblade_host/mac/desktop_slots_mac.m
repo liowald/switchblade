@@ -125,7 +125,8 @@ uint64_t switchblade_mac_camera_select(uint64_t host, uint64_t index) {
 
 uint64_t switchblade_mac_camera_snap(uint64_t host, const uint8_t *dir, uint64_t dir_len, uint8_t *out_path, uint64_t out_cap) {
     SwitchbladeDesktop *d = desktop_for(host);
-    if (!d || !d->camera_ctrl) return 0;
+    // A live snapshot also writes PNG and TIFF to the pasteboard.
+    if (!d || !d->camera_ctrl || (!d->headless && ax_edit_paste_busy())) return 0;
     @autoreleasepool {
         uint64_t n = gui2_camera_snap(d->camera_ctrl, dir, dir_len, d->headless, out_path, out_cap);
         if (!d->headless) {

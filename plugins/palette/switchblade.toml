@@ -1,0 +1,42 @@
+schema = 2
+abi = 1
+slug = "palette"
+title = "Palette"
+version = "0.1.0"
+icon = "paintpalette"
+tint = "teal"
+wasm = "plugin.wasm"
+
+[capabilities]
+clipboard = "write"
+store = true
+notify = true
+sensitive = true
+
+[[commands]]
+name = "convert"
+title = "Convert Color"
+subtitle = "Copy a color as HEX, RGB or HSL"
+mode = "view"
+keywords = ["hex", "rgb", "hsl", "css", "colour", "palette"]
+
+[[commands]]
+name = "generate"
+title = "Generate Color Palette"
+subtitle = "Build a palette from one color"
+mode = "view"
+keywords = ["harmony", "complementary", "analogous", "triad", "color wheel", "colour"]
+
+[[commands]]
+name = "names"
+title = "Color Names"
+subtitle = "Browse common CSS colors"
+mode = "view"
+keywords = ["css", "colors", "colours", "swatches", "palette"]
+
+[[commands]]
+name = "favorites"
+title = "Favorite Colors"
+subtitle = "Find saved and recent swatches"
+mode = "view"
+keywords = ["recent", "saved", "swatches", "palette", "organize colors"]

@@ -380,6 +380,7 @@ priv fn env_to_cbor(env: Env) -> Cbor {
     push_kv(mut m, "th", .Text(theme_to_str(env.theme)))
     push_str_unless(mut m, "l", env.locale, "en-US")
     push_str_unless(mut m, "tz", env.tz, "UTC")
+    push_str_if(mut m, "date", env.local_date)
     push_bool_if(mut m, "rtl", env.rtl)
     push_bool_if(mut m, "rm", env.reduced_motion)
     push_bool_if(mut m, "hc", env.high_contrast)
@@ -398,6 +399,7 @@ priv fn env_from_cbor(c: Cbor) -> Result<Env, str> {
         theme,
         locale: opt_str_or(c, "l", "en-US")?,
         tz: opt_str_or(c, "tz", "UTC")?,
+        local_date: opt_str_or(c, "date", "")?,
         rtl: opt_bool_or(c, "rtl", false)?,
         reduced_motion: opt_bool_or(c, "rm", false)?,
         high_contrast: opt_bool_or(c, "hc", false)?,
@@ -457,6 +459,7 @@ pub fn encode_init_context(context: InitContext) -> Vec<u8> {
         push_kv(mut m, "cfg", settings_to_cbor(context.settings))
     }
     push_opt_str(mut m, "sel", context.selection)
+    push_bool_if(mut m, "edit", context.edit_selection)
     push_kv(mut m, "env", env_to_cbor(context.env))
     push_kv(mut m, "now", Cbor.int(context.now_ms))
     push_kv(mut m, "mono", .Uint(context.mono_ms))
@@ -501,6 +504,7 @@ pub fn decode_init_context(data: [u8]) -> Result<InitContext, str> {
         plugin: move plugin,
         settings: settings_from_cbor(c, "cfg")?,
         selection: opt_str(c, "sel")?,
+        edit_selection: opt_bool_or(c, "edit", false)?,
         env: move env,
         now_ms: opt_i64_or(c, "now", 0)?,
         mono_ms: opt_u64_or(c, "mono", 0)?,

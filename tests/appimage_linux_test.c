@@ -11,6 +11,7 @@
 #include <assert.h>
 
 // Minimal link stubs for unrelated shell, clipboard, and icon modules.
+bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return true; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }

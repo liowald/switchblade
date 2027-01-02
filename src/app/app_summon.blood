@@ -13,6 +13,13 @@ priv fn app_summon_mode(mut st: LauncherState, mut vs: LauncherViewState, host: 
 
 priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, target: Option<ViewMode>, now_ns: u64) needs { AppServices, std.sys.Clock } {
     let was_visible = st.visible
+    let review = if target is .Some {
+        app_plugin_cancel_edit(mut st, host)
+        false
+    } else {
+        app_plugin_resume_edit(mut st, host, now_ns)
+    }
+    if !was_visible && !review { st.live.plugin_anchor = plugin_edit_anchor(st, host) }
     app_clear_root_back(mut st)
     st.rt.tz_offset_s = host_tz_offset_s()
     app_refresh_reduced_motion(mut st)
@@ -24,7 +31,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
     st.panel.opened_via_hotkey = false
     let resume = match target {
         .Some(m) => m
-        .None => summon_resume_mode(st.mode, reset, st.panel.last_hidden_ns, std.sys.Clock.now())
+        .None => if review { ViewMode.Plugin } else { summon_resume_mode(st.mode, reset, st.panel.last_hidden_ns, std.sys.Clock.now()) }
     }
     if st.is_live() {
         st.live.ai.awaiting = .None
@@ -32,7 +39,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
         st.live.translator.pending_open_direct = false
         st.live.plugin.pending_launch = .None
         st.input.context_sel = ""
-        if (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
+        if !review && (st.platform.is_windows() || st.platform.is_linux()) && !st.visible { let _ = host_ai_capture_selection(host) }
         if !(resume is ViewMode.Chat) && !st.chat.ctx.from_clipboard { st.chat.ctx = ContextAttachment.empty() }
     }
     st.panel.blur_deferred = false
@@ -41,7 +48,7 @@ priv fn app_summon_into(mut st: LauncherState, mut vs: LauncherViewState, host: 
     st.panel.pending_show = true
     st.panel.pending_summon_refresh = st.is_live()
     st.panel.perm_refresh_due_ns = 0
-    if (target is .Some) || (resume is ViewMode.Root) {
+    if review || (target is .Some) || (resume is ViewMode.Root) {
         if st.mode is ViewMode.Storage && !(resume is ViewMode.Storage) && st.storage.request != 0 && !st.storage.cleanup.moving {
             app_storage_detach(mut st)
             st.mode = ViewMode.Root

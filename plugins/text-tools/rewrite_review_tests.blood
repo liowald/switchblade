@@ -1,0 +1,121 @@
+/// Pure guest tests. Clipboard access and extra HTTP calls during review are failures.
+namespace text_tools
+
+priv layer Disconnected: plugin.Http {
+    fn send(_request: plugin.HttpRequest) -> plugin.ReqId fails { plugin.Error } {
+        assert false
+        fail plugin.Error { kind: .Denied }
+    }
+    fn cancel(_id: plugin.ReqId) { assert false }
+}
+
+priv layer NoClipboard: plugin.Clipboard {
+    fn read(_max: u32) -> plugin.Clip fails { plugin.Error } {
+        assert false
+        fail plugin.Error { kind: .Denied }
+    }
+    fn write(_clip: plugin.Clip, _ttl: u32) fails { plugin.Error } { assert false }
+    fn paste_clip(_clip: plugin.Clip, _hide: bool) -> plugin.ReqId fails { plugin.Error } {
+        assert false
+        fail plugin.Error { kind: .Denied }
+    }
+}
+
+priv layer Quiet: plugin.Notify {
+    fn toast(_message: str) { assert false }
+}
+
+test "compare numbers, times, signs and repeated details in their original order" {
+    assert review_reason("Try 10,5% at 12:30.", "Please try 10,5% at 12:30.").is_empty()
+    assert review_reason("Cost 12.50%", "Cost 12.50") == "numbers"
+    assert review_reason("Meet at 15:30", "Meet at 15:00") == "numbers"
+    assert review_reason("It is -5°C", "It's 5°C") == "numbers"
+    assert review_reason("v3 to v4", "v4 to v3") == "numbers"
+    assert review_reason("5 and 5", "5") == "numbers"
+    assert review_reason("Ask Eva", "Ask Eva 2") == "numbers"
+}
+
+test "compare verbatim links, inline code and double-brace templates" {
+    assert review_reason("[Guide](https://example.org/a?n=2)", "See https://example.org/a?n=2.").is_empty()
+    assert review_reason("https://example.org/P", "https://example.org/p") == "links"
+    assert review_reason("click `--dry-run`", "click `--dry-Run`") == "code"
+    assert review_reason("Hi {{name}}", "Hi {{Name}}") == "placeholders"
+    assert review_reason("Übung 📎 {{Öffnen}}", "Übung 📎 {{Öffnen}}!").is_empty()
+    assert review_reason("x `broken\nhi", "x `broken\nhello").is_empty()
+}
+
+test "common English and German qualifiers survive harmless changes in case or contractions" {
+    assert review_reason("Don’t send.", "Do not send.").is_empty()
+    assert review_reason("They shouldn't send.", "They should send.") == "qualifiers"
+    assert review_reason("They shouldn’t go.", "They should not go.").is_empty()
+    assert review_reason("We mustn't pay 10.", "We should not pay 10.") == "qualifiers"
+    assert review_reason("Pay 5", "Only pay 5") == "key details"
+    assert review_reason("Only if approved", "If approved") == "qualifiers"
+    assert review_reason("Es muss nicht klappen.", "Es muss klappen.") == "qualifiers"
+    assert review_reason("Nur wenn es geht.", "NUR WENN es geht.").is_empty()
+    assert review_reason("Vielleicht morgen.", "Morgen. ") == "qualifiers"
+    assert review_reason("Nothing to note", "Nothing to report").is_empty()
+}
+
+priv fn answered(name: str, original: str, result: str) -> State {
+    let st = fixture(name, original)
+    let id = plugin.ReqId { raw: 42 }
+    st.stage = .Waiting(id)
+    complete(mut st, id, .Ok(success(result)))
+    st
+}
+
+test "a flagged rewrite requires review before any copy action and Esc keeps the source" {
+    provide { Disconnected, NoClipboard, Quiet } {
+        let st = answered("friendly-but-direct", "Ship 7", "Ship 8")
+        let .Detail(v) = draw(st) else { assert false; return }
+        assert v.title.starts_with("Check numbers") && !v.title.contains("7")
+        assert v.markdown.contains("Ship 7") && v.markdown.contains("Ship 8")
+        assert v.actions.len() == 2 && v.actions[0].id == "show-result"
+        action(mut st, "copy")
+        action(mut st, "use-result")
+        assert st.stage is .Compare
+        on(mut st, .Back)
+        assert st.stage is .Editing && st.source == "Ship 7"
+        let other = answered("rewrite-concisely", "Might ship.", "Will ship.")
+        action(mut other, "show-result")
+        assert other.stage is .Answer(a) && a == "Will ship."
+        assert draw(other) is .Detail(answer) && answer.actions[0].id == "copy"
+    }
+}
+
+test "other operations can compare voluntarily and return without another request" {
+    provide { Disconnected, NoClipboard, Quiet } {
+        for id in ["translate-de", "summarize-to-bullets", "clean-up-notes", "optimize-prompt"] {
+            let st = answered(id, "I might send 2.", "Example")
+            assert st.stage is .Answer
+            action(mut st, "compare")
+            assert st.stage is .Compare { reason, .. } && reason.is_empty()
+            on(mut st, .Back)
+            assert st.stage is .Answer
+        }
+    }
+}
+
+test "chaining an answer opens a picker and a fresh editable draft without the prior chat" {
+    provide { Disconnected, NoClipboard, Quiet } {
+        let st = answered("ask", "What time?", "14:00 Uhr")
+        st.history.push(Message { role: "user", content: "earlier question" })
+        action(mut st, "use-result")
+        assert st.op is .None && st.stage is .Editing && st.history.is_empty()
+        assert draw(st) is .List
+        on(mut st, .Action { id: "choose", item_id: "translate-en" })
+        assert draw(st) is .Form(f) && f.fields[0] is .TextArea { value, .. } && value == "14:00 Uhr"
+        assert st.source == "14:00 Uhr"
+        st.stage = .Answer(std.text.repeat("x", MAX_INPUT + 1))
+        action(mut st, "use-result")
+        assert st.stage is .Answer && st.source == "14:00 Uhr"
+    }
+}
+
+test "the scan terminates on maximum sized Unicode and delimiter-heavy drafts" {
+    let repeated = std.text.repeat("ä\t9 ", 1600)
+    assert review_reason(repeated, "$repeated!").is_empty()
+    let raw = std.text.repeat("{", MAX_INPUT - 1)
+    assert review_reason(raw, "$raw!") == "placeholders"
+}

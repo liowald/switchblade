@@ -473,6 +473,14 @@ priv fn host_read_paste_line(host: HostHandle) -> str needs { Clipboard } {
     clip_flatten_line(Clipboard.read_paste_line(host))
 }
 
+priv fn host_read_paste_first_line(host: HostHandle) -> str needs { Clipboard } {
+    let raw = Clipboard.read_paste_line(host)
+    for i: u64 in 0..raw.len() {
+        if raw.byte(i) == '\r' || raw.byte(i) == '\n' { return raw[0..i].clone() }
+    }
+    raw
+}
+
 /// Read multi-line clipboard text for an explicit user paste into a Switchblade field.
 priv fn host_read_paste_text(host: HostHandle) -> str needs { Clipboard } {
     Clipboard.read_paste_text(host)

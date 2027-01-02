@@ -196,6 +196,7 @@ bool switchblade_desktop_is_headless(void);
 // Cached kCGSessionOnConsoleKey state; lock-free atomic load, safe inside event-tap callbacks.
 bool switchblade_session_on_console(void);
 bool ax_can_post_events(void);
+bool ax_edit_paste_busy(void);
 bool ax_is_password_manager_bundle(NSString *bid);
 void switchblade_desktop_expand_snippet_for_pid(pid_t expected_pid, NSUInteger backspace_utf16_count, NSString *expanded_text, uint64_t cursor_back);
 void switchblade_snippets_on_panel_visible(bool visible);

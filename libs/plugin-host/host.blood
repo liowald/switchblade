@@ -35,9 +35,25 @@ priv fn deterministic_byte(index: u64) -> u8 {
     ((step2 ^ (step2 >> 31)) & 0xff).to_u8()
 }
 
-/// Execution limits enforced on a `PluginInstance`.
-@derive(Copy, Eq)
+/// Commit the next KV revision before acknowledging a mutation to the guest.
+/// The embedding host supplies the path. The guest never sees or chooses it.
+pub service KvWriter {
+    fn save(path: str, previous: PluginKv, next: PluginKv) -> Result<(), plugin.Error>
+}
+
+pub layer KvWriter.Memory: KvWriter {
+    fn save(path: str, previous: PluginKv, next: PluginKv) -> Result<(), plugin.Error> {
+        let _ = path
+        let _ = previous
+        let _ = next
+        .Ok(())
+    }
+}
+
+/// Execution limits and private KV destination for a `PluginInstance`.
+@derive(Eq)
 pub struct Config {
+    pub kv_path: str = ""
     pub event_fuel: u64 = 5_000_000u64
     pub view_fuel: u64 = 10_000_000u64
     pub max_payload_bytes: u64 = 4_194_304u64
@@ -76,6 +92,7 @@ pub enum Effect {
     Toast { message: str }
     OpenUrl { url: str }
     ClosePanel
+    /// The guest has committed the new revision. Publish it to live siblings.
     StoreDirty
     SecretsDirty
     YieldRequested
@@ -85,6 +102,8 @@ pub enum Effect {
 @derive(Eq)
 pub struct TurnOutcome {
     pub dirty: bool
+    /// A guest may ignore a failed commit and still request a success toast or close.
+    pub kv_write_failed: bool = false
     pub effects: Vec<Effect>
     pub pending_events: Vec<plugin.Event>
 }
@@ -149,7 +168,7 @@ pub fn PluginInstance.spawn(
     secrets: PluginKv,
     init_context: plugin.InitContext,
     turn: TurnInput,
-) -> Result<(PluginInstance, TurnOutcome), plugin.TrapInfo> needs { Entropy } {
+) -> Result<(PluginInstance, TurnOutcome), plugin.TrapInfo> needs { Entropy, KvWriter } {
     let engine_config = make_engine_config(grants.memory_mb, config)
 
     let compiled: bwasm.Module = try { bwasm.compile_with(wasm_bytes, engine_config)? } catch {
@@ -218,7 +237,7 @@ pub fn PluginInstance.spawn(
         inst_id: inst_id,
         handle: 0,
         grants: grants.clone(),
-        config: config,
+        config: config.clone(),
         kv: kv.clone(),
         secrets: secrets.clone(),
         timers: PluginTimers.new(),
@@ -298,7 +317,7 @@ pub fn PluginInstance.send_event(
     mut inst: PluginInstance,
     event: plugin.Event,
     turn: TurnInput,
-) -> Result<TurnOutcome, plugin.TrapInfo> needs { Entropy } {
+) -> Result<TurnOutcome, plugin.TrapInfo> needs { Entropy, KvWriter } {
     if !inst.is_alive() {
         return .Err(dead_trap(inst, turn.now_ms))
     }
@@ -433,6 +452,11 @@ pub fn PluginInstance.last_trap(inst: PluginInstance) -> Option<plugin.TrapInfo>
 /// Return the number of currently in-flight HTTP requests.
 pub fn PluginInstance.in_flight_count(inst: PluginInstance) -> u64 {
     inst.in_flight_http.len()
+}
+
+/// True when the host has assigned a private destination for synchronous commits.
+pub fn PluginInstance.kv_has_backing(inst: PluginInstance) -> bool {
+    !inst.config.kv_path.is_empty()
 }
 
 /// Serialize the plugin's key-value store as lowercase hex-encoded CBOR.
@@ -632,7 +656,7 @@ priv fn run_effectful(
     turn: TurnInput,
     user_gesture: bool,
     mut outcome: TurnOutcome,
-) -> Result<Vec<bwasm.Val>, bwasm.WasmError> needs { Entropy } {
+) -> Result<Vec<bwasm.Val>, bwasm.WasmError> needs { Entropy, KvWriter } {
     inst.store.set_fuel(fuel_limit)
     let session: bwasm.ExecSession = try { inst.store.call_func_addr_begin(func_addr, args)? } catch {
         error => return .Err(move error),

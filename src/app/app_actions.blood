@@ -427,6 +427,9 @@ priv fn app_enter_mode(mut st: LauncherState, mut vs: LauncherViewState, host: H
 }
 
 priv fn app_hide(mut st: LauncherState, host: HostHandle) needs { AppServices, std.sys.Clock } {
+    app_plugin_cancel_edit(mut st, host)
+    if st.live.plugin_anchor != 0 { let _ = Input.ai_cancel_selection(host, st.live.plugin_anchor) }
+    st.live.plugin_anchor = 0
     app_clear_root_back(mut st)
     if st.panel.opened_via_hotkey {
         st.panel.opened_via_hotkey = false

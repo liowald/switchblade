@@ -522,6 +522,7 @@ static void test_wl_data_device_offer_lifecycle(void) {
     g_clip_ticks = 0u;
     memset(&s, 0, sizeof(s));
     s.visible = true;
+    s.focus.has_focus = true;
     s.wl_dpy = (struct wl_display *)&dpy_tag;
     s.wl_reg = (struct wl_registry *)fake_alloc(&wl_registry_interface, 1u);
 
@@ -560,6 +561,10 @@ static void test_wl_data_device_offer_lifecycle(void) {
 
     // receive() forwards mime + fd and flushes display; stale gen is rejected.
     g_flushes = 0u;
+    s.focus.has_focus = false;
+    assert(!kSbWlClipOfferOps.snapshot(s.wl_clip, &snap));
+    assert(!kSbWlClipOfferOps.receive(s.wl_clip, gen1, "image/png", 1) && g_flushes == 0u);
+    s.focus.has_focus = true;
     assert(!kSbWlClipOfferOps.receive(s.wl_clip, gen1 + 99u, "image/png", 1));
     assert(kSbWlClipOfferOps.receive(s.wl_clip, gen1, "image/png", 1));
     assert(strcmp(as_fake(o1)->ns, "image/png") == 0 && as_fake(o1)->dest_w == 1 && g_flushes == 1u);

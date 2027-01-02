@@ -1,0 +1,99 @@
+/// Compare only literal details that writing edits normally preserve. Read each
+/// input from left to right, once per completed request, including duplicates.
+namespace text_tools
+
+priv fn qualifier(word: str) -> bool {
+    match word {
+        "not" | "never" | "no" | "might" | "probably" | "should" | "must" | "unless" | "only" | "if"
+        | "nicht" | "nie" | "kein" | "keine" | "keinen" | "keiner" | "keines" | "keinem"
+        | "vielleicht" | "wahrscheinlich" | "muss" | "nur" | "wenn" => true
+        _ => false
+    }
+}
+
+priv fn number_end(s: str, first: u64) -> u64 {
+    let end = std.text.skip_bytes(s, first, std.text.is_ascii_digit)
+    while end + 1 < s.len() {
+        let b = s.byte(end)
+        if (b != '.' && b != ',' && b != ':') || !std.text.is_ascii_digit(s.byte(end + 1)) { break }
+        end = std.text.skip_bytes(s, end + 1, std.text.is_ascii_digit)
+    }
+    if end < s.len() && s.byte(end) == '%' { end + 1 } else { end }
+}
+
+priv fn link_end(s: str, first: u64) -> u64 {
+    let at = first
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if std.text.is_whitespace(d.c) || d.c == ')' || d.c == '>' || d.c == '"' || d.c == '`' { break }
+        at += d.len
+    }
+    while at > first {
+        let b = s.byte(at - 1)
+        if b != ',' && b != '.' && b != '!' && b != ';' { break }
+        at -= 1
+    }
+    at
+}
+
+/// The label is safe for a title. Keep the matched value inside the guest.
+priv fn next_detail(s: str, mut at: u64) -> Option<(str, str)> {
+    while at < s.len() {
+        let start = at
+        let b = s.byte(at)
+        at += 1
+        if std.text.is_ascii_digit(b) || ((b == '-' || b == '+') && at < s.len() && std.text.is_ascii_digit(s.byte(at))) {
+            at = number_end(s, if std.text.is_ascii_digit(b) { start } else { at })
+            return .Some(("numbers", s[start..at].clone()))
+        }
+        if b == '`' || (b == '{' && at < s.len() && s.byte(at) == '{') {
+            let close: u8 = if b == '`' { '`' } else { '}' }
+            while at < s.len() && s.byte(at) != close && s.byte(at) != '\n' { at += 1 }
+            if at < s.len() && s.byte(at) == close {
+                at += 1
+                if close == '}' && at < s.len() && s.byte(at) == '}' { at += 1 }
+            }
+            return .Some((if b == '`' { "code" } else { "placeholders" }, s[start..at].clone()))
+        }
+        if !std.text.is_ascii_alpha(b) { continue }
+        at = std.text.skip_bytes(s, at, std.text.is_ascii_alpha)
+        let len = at - start
+        if len > 15 || (len == 1 && std.text.ascii_lower(b) != 'n') { continue }
+        let word = std.text.lower(s[start..at])
+        if (word == "http" || word == "https") && s[at..s.len()].starts_with("://") {
+            at = link_end(s, at + 3)
+            return .Some(("links", s[start..at].clone()))
+        }
+        if word.ends_with("n") && at < s.len() && (s.byte(at) == '\'' || s[at..s.len()].starts_with("’")) {
+            let t = at + (if s.byte(at) == '\'' { 1 } else { 3 })
+            if t < s.len() && std.text.ascii_lower(s.byte(t)) == 't' && (t + 1 == s.len() || !std.text.is_ascii_alpha(s.byte(t + 1))) {
+                // Preserve both "should" and "not" in "shouldn't". Consume the
+                // negation on the next pass, beginning at the final n.
+                let stem = word[0..word.len() - 1]
+                if qualifier(stem) {
+                    at -= 1
+                    return .Some(("qualifiers", stem.clone()))
+                }
+                at = t + 1
+                return .Some(("qualifiers", "not"))
+            }
+        }
+        if qualifier(word) { return .Some(("qualifiers", word)) }
+    }
+    .None
+}
+
+priv fn review_reason(source: str, answer: str) -> str {
+    if source == answer { return "" }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < source.len() || j < answer.len() {
+        let a = next_detail(source, mut i)
+        let b = next_detail(answer, mut j)
+        if a == b { continue }
+        if a is .Some(left) && b is .Some(right) && left.0 != right.0 { return "key details" }
+        if a is .Some(detail) { return detail.0.clone() }
+        if b is .Some(detail) { return detail.0.clone() }
+    }
+    ""
+}

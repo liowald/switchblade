@@ -508,6 +508,28 @@ static DWORD WINAPI selection_worker(void *arg) {
     return 0;
 }
 
+uint64_t switchblade_mac_ai_edit_capture(uint64_t host) {
+    return switchblade_mac_ai_capture_selection(host);
+}
+
+uint64_t switchblade_mac_ai_edit_context(uint64_t host, uint8_t *buf, uint64_t cap) {
+    return switchblade_mac_ax_read_context(host, buf, cap);
+}
+
+// UIA captures do not yet provide a verified single-operation replacement.
+uint64_t switchblade_mac_ai_selection_handoff(uint64_t host, uint64_t anchor) {
+    (void)host; (void)anchor;
+    return 0;
+}
+
+uint64_t switchblade_mac_ai_replace_selection(uint64_t host, uint64_t seq, const uint8_t *src,
+                                              uint64_t src_len, const uint8_t *dst, uint64_t dst_len) {
+    (void)host; (void)seq; (void)src; (void)src_len; (void)dst; (void)dst_len;
+    return 0;
+}
+uint64_t switchblade_mac_ai_replace_status(uint64_t host, uint64_t seq) { (void)host; (void)seq; return 0; }
+uint64_t switchblade_mac_ai_cancel_selection(uint64_t host, uint64_t seq) { (void)host; (void)seq; return 0; }
+
 uint64_t switchblade_mac_ai_capture_selection(uint64_t host) {
     if (!host) return 0;
     Selection *s = calloc(1, sizeof(*s));

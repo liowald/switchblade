@@ -1,0 +1,232 @@
+/// Hex, RGB and HSL conversion, hue harmonies and a small local swatch library.
+namespace palette
+
+priv const PAGE: u64 = 8
+priv const MAX_SAVED: u64 = 48
+priv const SAVED: str = "favorites-v1"
+priv const RECENT: str = "recent-v1"
+
+priv struct Row {
+    code: str
+    value: str
+    caption: str
+    role: str
+}
+
+pub struct State {
+    mode: str = "convert"
+    query: str = ""
+    page: u64 = 0
+    rows: Vec<Row> = []
+    saved: Vec<str> = []
+    recent: Vec<str> = []
+    writable: bool = true
+}
+
+priv fn includes(items: Vec<str>, code: str) -> bool {
+    for item in items { if item == code { return true } }
+    false
+}
+
+priv fn decode_codes(text: str, limit: u64) -> Option<Vec<str>> {
+    if text.is_empty() { return .Some([]) }
+    if text.len() >= limit * 8 { return .None }
+    let codes = std.text.split(text, " ")
+    for code in codes {
+        if code.len() != 7 || !code.starts_with("#") { return .None }
+        for i in 1..7 {
+            if !std.text.is_ascii_hexdigit(code.byte(i)) || std.text.is_ascii_lower(code.byte(i)) { return .None }
+        }
+    }
+    .Some(move codes)
+}
+
+priv fn updated(items: Vec<str>, code: str, remove: bool, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if !remove { out.push(code.clone()) }
+    for item in items {
+        if item != code && out.len() < limit { out.push(item.clone()) }
+    }
+    out
+}
+
+priv fn load_codes(key: str, limit: u64) -> Option<Vec<str>> needs { plugin.Store } {
+    let data = (try plugin.Store.get_text(key)).ok() ?? return .None
+    decode_codes(data ?? "", limit)
+}
+
+priv fn swatch(code: str, role: str) -> Row {
+    Row { code: code.clone(), value: code.clone(), caption: "", role: role.clone() }
+}
+
+// Format only the current page, even when the library has dozens of matches.
+priv fn subtitle(row: Row) -> str {
+    if !row.caption.is_empty() { return row.caption.clone() }
+    let c = parse_hex(row.code) ?? return ""
+    "${rgb_text(c)} · ${hsl_text(c)}"
+}
+
+priv fn conversion(c: RGB) -> Vec<Row> {
+    let code = hex(c)
+    let name = "sRGB"
+    for pair in NAMES { if pair.1 == code { name = pair.0.clone(); break } }
+    [
+        Row { code: code.clone(), value: code.clone(), caption: name.clone(), role: "Hex" },
+        Row { code: code.clone(), value: rgb_text(c), caption: code.clone(), role: "RGB" },
+        Row { code: code.clone(), value: hsl_text(c), caption: code.clone(), role: "HSL" },
+    ]
+}
+
+priv fn harmony(c: RGB) -> Vec<Row> {
+    let x = hsl(c)
+    let rows: Vec<Row> = [swatch(hex(c), "Base")]
+    if x.s == 0.0 {
+        // Rotating a gray gives identical colors. Offer a neutral ramp instead.
+        for level in [0u8, 64u8, 128u8, 191u8, 255u8] {
+            if level != c.r { rows.push(swatch(hex(RGB { r: level, g: level, b: level }), "Neutral")) }
+        }
+    } else {
+        let turns: [(f64, str); 5] = [(180.0, "Complement"), (330.0, "Analogous −30°"), (30.0, "Analogous +30°"), (120.0, "Triad +120°"), (240.0, "Triad −120°")]
+        for step in turns {
+            let h = x.h + step.0
+            if h >= 360.0 { h -= 360.0 }
+            rows.push(swatch(hex(rgb(HSL { h, s: x.s, l: x.l })), step.1))
+        }
+    }
+    rows
+}
+
+priv fn rebuild(mut s: State) {
+    let q = s.query
+    s.rows.clear()
+    if s.mode == "names" {
+        for pair in NAMES {
+            if q.is_empty() || pair.0.contains(q) || std.text.lower(pair.1).contains(q) {
+                s.rows.push(swatch(pair.1, pair.0))
+            }
+        }
+    } else if s.mode == "favorites" {
+        for code in s.saved {
+            if q.is_empty() || std.text.lower(code).contains(q) { s.rows.push(swatch(code, "Favorite")) }
+        }
+        for code in s.recent {
+            if !includes(s.saved, code) && (q.is_empty() || std.text.lower(code).contains(q)) {
+                s.rows.push(swatch(code, "Recent"))
+            }
+        }
+    } else {
+        let input = if q.is_empty() { "#6A5ACD" } else { q.clone() }
+        let c = parse_color(input) ?? return
+        s.rows = if s.mode == "generate" { harmony(c) } else { conversion(c) }
+    }
+    if s.page >= s.rows.len() && s.page >= PAGE { s.page -= PAGE }
+}
+
+priv fn persist(mut s: State, key: str, colors: Vec<str>) needs { plugin.Store, plugin.Notify } {
+    match try plugin.Store.set_text(key, std.text.join(colors, " ")) {
+        .Ok(_) => {
+            if key == SAVED { s.saved = colors.clone() } else { s.recent = colors.clone() }
+            if s.mode == "favorites" { rebuild(mut s) }
+        }
+        .Err(_) => plugin.Notify.toast("Couldn’t save colors on this device"),
+    }
+}
+
+priv fn act(mut s: State, id: str, item_id: str) needs { plugin.Clipboard, plugin.Notify, plugin.Store } {
+    if id == "next" && s.page + PAGE < s.rows.len() { s.page += PAGE; return }
+    if id == "previous" && s.page >= PAGE { s.page -= PAGE; return }
+    if id == "clear" && s.writable { persist(mut s, RECENT, []); return }
+    let i = (try std.text.parse_u64(item_id)).ok() ?? return
+    if i >= s.rows.len() { return }
+    let code = s.rows[i].code.clone()
+    if id == "favorite" && s.writable {
+        let remove = includes(s.saved, code)
+        if !remove && s.saved.len() >= MAX_SAVED { plugin.Notify.toast("Remove a favorite before saving more"); return }
+        let colors = updated(s.saved, code, remove, MAX_SAVED)
+        persist(mut s, SAVED, colors)
+    } else {
+        let c = parse_hex(code) ?? return
+        let text = match id {
+            "copy" => s.rows[i].value.clone(),
+            "copy-rgb" => rgb_text(c),
+            "copy-hsl" => hsl_text(c),
+            "copy-palette" if s.mode == "generate" => std.text.join([r.code.clone() for r in s.rows], ", "),
+            _ => return,
+        }
+        match try plugin.Clipboard.copy(text) {
+            .Ok(_) => {
+                plugin.Notify.toast(if id == "copy-palette" { "Copied palette" } else { "Copied $text" })
+                if s.writable && id != "copy-palette" {
+                    let colors = updated(s.recent, code, false, PAGE)
+                    if colors != s.recent { persist(mut s, RECENT, colors) }
+                }
+            }
+            .Err(_) => plugin.Notify.toast("Couldn’t copy color"),
+        }
+    }
+}
+
+pub fn on(mut s: State, ev: plugin.Event) needs { plugin.Clipboard, plugin.Notify, plugin.Store } {
+    match ev {
+        .Launch { trigger, .. } => {
+            if trigger is .Command { name, arg } {
+                s.mode = name.clone()
+                s.query = normalize(arg)
+            }
+            let saved = load_codes(SAVED, MAX_SAVED)
+            let recent = load_codes(RECENT, PAGE)
+            s.writable = saved is .Some && recent is .Some
+            if !s.writable { plugin.Notify.toast("Can’t read saved colors. Changes are disabled.") }
+            s.saved = saved ?? []
+            s.recent = recent ?? []
+            rebuild(mut s)
+        }
+        .Query { text, composing } => {
+            if composing { return }
+            s.page = 0
+            s.query = normalize(text)
+            rebuild(mut s)
+        }
+        .Action { id, item_id } => act(mut s, id, item_id),
+        _ => (),
+    }
+}
+
+pub fn draw(s: State) -> plugin.View {
+    let items: Vec<plugin.ListItem> = []
+    let menu: Vec<plugin.Action> = []
+    let end = std.num.min(s.page + PAGE, s.rows.len())
+    for i in s.page..end {
+        let row = s.rows[i]
+        let saved = includes(s.saved, row.code)
+        let actions: Vec<plugin.Action> = [plugin.action("copy", "Copy Color", icon: "doc.on.doc")]
+        if s.mode == "generate" { actions.push(plugin.action("copy-palette", "Copy Whole Palette", icon: "paintpalette")) }
+        if s.writable {
+            actions.push(plugin.action("favorite", if saved { "Remove Favorite" } else { "Save Favorite" }, icon: "star"))
+        }
+        if s.mode != "convert" {
+            actions.push(plugin.action("copy-rgb", "Copy RGB", icon: "doc.on.doc"))
+            actions.push(plugin.action("copy-hsl", "Copy HSL", icon: "doc.on.doc"))
+        }
+        items.push(plugin.item("$i", row.value, subtitle: subtitle(row), icon: "square.fill", tint: row.code.clone(),
+            accessory: if saved { "★ ${row.role}" } else { row.role.clone() }, actions: actions))
+    }
+    if end < s.rows.len() { menu.push(plugin.action("next", "Next Colors", icon: "arrow.right")) }
+    if s.page > 0 { menu.push(plugin.action("previous", "Previous Colors", icon: "arrow.left")) }
+    if s.mode == "favorites" && s.writable && !s.recent.is_empty() {
+        menu.push(plugin.action("clear", "Clear Recent Colors", icon: "trash", destructive: true))
+    }
+    let favorites = s.mode == "favorites"
+    let names = s.mode == "names"
+    let hint = if favorites { "Search favorites and recents by hex…" }
+        else if names { "Search color names or hex…" }
+        else { "Type #6A5ACD, rgb(106, 90, 205), hsl(248, 53%, 58%) or a name…" }
+    let empty = if favorites && s.query.is_empty() {
+        plugin.empty("No saved colors", icon: "star", message: "Copy a color or choose Save Favorite in Actions.")
+    } else if names || favorites {
+        plugin.empty("No matching colors", icon: "paintpalette", message: "Try another search.")
+    } else {
+        plugin.empty("Enter a color", icon: "paintpalette", message: "Try #FF7F50, rgb(255, 127, 80), hsl(16, 100%, 66%) or coral.")
+    }
+    plugin.list(placeholder: hint, items: items, actions: menu, empty: .Some(empty))
+}

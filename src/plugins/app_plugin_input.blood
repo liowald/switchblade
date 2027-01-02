@@ -1,30 +1,36 @@
 /// Form editing, keyboard navigation, and pointer input for `ViewMode.Plugin`.
 namespace switchblade
 
-priv fn app_plugin_submit_form(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+priv fn plugin_form_submission(ps: PluginState) -> Vec<plugin.FieldEntry> {
     let fields: Vec<plugin.FieldEntry> = []
-    if st.live.plugin.view is .Form(fv) {
+    if ps.view is .Form(fv) {
         for f in fv.fields {
             match f {
                 .Text { id, value, .. } | .TextArea { id, value, .. } => {
-                    let v = plugin_form_get_value(st.live.plugin, id) ?? .Text(value.clone())
+                    let v = plugin_form_get_value(ps, id) ?? .Text(value.clone())
                     fields.push(plugin.FieldEntry { id: id.clone(), value: v })
                 }
                 .Secret { id, .. } => {
-                    let sec = plugin_form_get_secret(st.live.plugin, id)
+                    let sec = plugin_form_get_secret(ps, id)
                     fields.push(plugin.FieldEntry { id: id.clone(), value: .Text(sec) })
                 }
                 .Checkbox { id, value, .. } => {
-                    let v = plugin_form_get_value(st.live.plugin, id) ?? .Bool(value)
+                    let v = plugin_form_get_value(ps, id) ?? .Bool(value)
                     fields.push(plugin.FieldEntry { id: id.clone(), value: v })
                 }
                 .Dropdown { id, value, .. } => {
-                    let v = plugin_form_get_value(st.live.plugin, id) ?? .Choice(value.clone())
+                    let v = plugin_form_get_value(ps, id) ?? .Choice(value.clone())
                     fields.push(plugin.FieldEntry { id: id.clone(), value: v })
                 }
             }
         }
     }
+    fields
+}
+
+priv fn app_plugin_submit_form(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    st.live.plugin.prefill = .Idle
+    let fields = plugin_form_submission(st.live.plugin)
     // Always wipe host-held secret buffers immediately on submit.
     st.live.plugin.form_secrets.clear()
     st.dirty = true
@@ -34,21 +40,23 @@ priv fn app_plugin_submit_form(mut st: LauncherState, host: HostHandle, now_ns: 
 }
 
 priv fn app_plugin_form_reveal_focus(mut ps: PluginState) {
-    if ps.view is .Form(fv) {
-        let fv_copy = fv.clone()
-        plugin_form_ensure_visible(mut ps, fv_copy)
-    }
+    plugin_form_ensure_visible(mut ps)
 }
 
 priv fn app_plugin_form_insert(mut st: LauncherState, host: HostHandle, text: str, now_ns: u64) needs { AppServices, std.sys.Clock } {
-    if text.len() == 0 { return () }
+    if text.len() == 0 || st.live.plugin.pending_confirm is .Some { return () }
+    if plugin_focused_area(st.live.plugin) is .Some(idx) {
+        app_plugin_area_replace(mut st, host, idx, text, now_ns)
+        return ()
+    }
     let field_opt: Option<plugin.FormField> = match st.live.plugin.view {
         .Form(fv) => if st.live.plugin.form_focus < fv.fields.len() { .Some(fv.fields[st.live.plugin.form_focus].clone()) } else { .None }
         _ => .None
     }
     let .Some(field) = field_opt else { return () }
     match field {
-        .Text { id, value, .. } | .TextArea { id, value, .. } => {
+        .TextArea { .. } => ()
+        .Text { id, value, .. } => {
             let cur = match plugin_form_get_value(st.live.plugin, id) {
                 .Some(.Text(s)) => s
                 _ => value
@@ -123,7 +131,8 @@ priv fn app_plugin_form_backspace(mut st: LauncherState, host: HostHandle, m: Ke
     }
     let .Some(field) = field_opt else { return () }
     match field {
-        .Text { id, value, .. } | .TextArea { id, value, .. } => {
+        .TextArea { .. } => ()
+        .Text { id, value, .. } => {
             let cur = match plugin_form_get_value(st.live.plugin, id) {
                 .Some(.Text(s)) => s
                 _ => value
@@ -311,9 +320,15 @@ priv fn app_plugin_handle_scroll(mut st: LauncherState, vs: LauncherViewState, d
             true
         }
         .Form(fv) => {
-            let count = fv.fields.len()
-            let vis = plugin_form_visible_count()
-            let max_first = if count > vis { count - vis } else { 0 }
+            if plugin_focused_area(st.live.plugin) is .Some(idx)
+                && st.live.plugin.form_focus >= st.live.plugin.form_first
+                && plugin_form_rect(fv, st.live.plugin.form_first, st.live.plugin.form_focus).bottom() <= plugin_form_bottom_limit()
+                && plugin_area_scroll(mut st.live.plugin.form_areas[idx], dy) {
+                st.input.scroll_last_ns = now_ns
+                st.dirty = true
+                return true
+            }
+            let max_first = plugin_form_last_first(fv)
             if dy < -0.5 && st.live.plugin.form_first < max_first {
                 st.live.plugin.form_first += 1
                 st.input.scroll_last_ns = now_ns
@@ -344,6 +359,10 @@ priv fn app_plugin_handle_click(mut st: LauncherState, vs: LauncherViewState, ho
     if hit_test_plugin_row(st.live.plugin, st.scroll_y, px, py) is .Some(idx) {
         if plugin_is_form(st.live.plugin) {
             st.live.plugin.form_focus = idx
+            if st.live.plugin.view is .Form(fv) && plugin_focused_area(st.live.plugin) is .Some(area) {
+                let r = plugin_form_rect(fv, st.live.plugin.form_first, idx)
+                plugin_area_click(mut st.live.plugin.form_areas[area], plugin_area_viewport(plugin_form_box(fv, r)), px, py)
+            }
             st.dirty = true
         } else if st.selected == idx {
             app_plugin_activate_primary(mut st, host, now_ns)

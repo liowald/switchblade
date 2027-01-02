@@ -2,7 +2,7 @@
 /// Invoked by `scripts/build-plugin.sh`.
 namespace sb_build_plugin
 
-priv const USAGE: str = "usage: scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev]"
+priv const USAGE: str = "usage: scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev] [--test]"
 
 priv const ABI_VERSION_FN: str = """
 @export("plugin_abi_version")
@@ -28,12 +28,14 @@ priv struct Config {
     priv pkg_name: str,
     priv out_path: str,
     priv profile_flag: str,
+    priv run_tests: bool,
 }
 
 priv struct CliArgs {
     priv plugin_arg: str,
     priv out_arg: str,
     priv profile_flag: str,
+    priv run_tests: bool,
 }
 
 priv struct GuestSource {
@@ -105,6 +107,7 @@ priv fn parse_args(args: Vec<str>) -> Result<CliArgs, u8> needs { std.sys.Stdio 
     let plugin_arg: str = ""
     let out_arg: str = ""
     let profile_flag: str = "--release"
+    let run_tests = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -112,6 +115,9 @@ priv fn parse_args(args: Vec<str>) -> Result<CliArgs, u8> needs { std.sys.Stdio 
             if i + 1 >= args.len() { return usage_err("-o requires an output path") }
             out_arg = args[i + 1].clone()
             i += 2
+        } else if a == "--test" {
+            run_tests = true
+            i += 1
         } else if a == "--dev" {
             profile_flag = "--dev"
             i += 1
@@ -128,7 +134,7 @@ priv fn parse_args(args: Vec<str>) -> Result<CliArgs, u8> needs { std.sys.Stdio 
         }
     }
     if plugin_arg.is_empty() { return usage_err("") }
-    .Ok(CliArgs { plugin_arg, out_arg, profile_flag })
+    .Ok(CliArgs { plugin_arg, out_arg, profile_flag, run_tests })
 }
 
 priv fn read_package_name(text: str) -> str {
@@ -644,15 +650,30 @@ priv fn build_in_stage(cfg: Config, stage: str) -> u8 needs { std.sys.Env, std.s
         target_pkg = "sb-plugin-entry"
     }
 
+    if cfg.run_tests {
+        let args: Vec<str> = ["test"]
+        for rel in all_guest {
+            if rel.ends_with("_tests.blood") { args.push("guest/$rel") }
+        }
+        if args.len() == 1 { return err_code("--test requires at least one guest *_tests.blood file") }
+        let rc = run_compiler(cfg, stage, args)
+        if rc != 0 { return rc }
+    }
     if !mkdir_p(std.path.parent(cfg.out_path) ?? ".") { return 1 }
+    run_compiler(cfg, stage, [
+        "build", target_pkg,
+        "--target", "wasm32-unknown-unknown", "--emit", "cdylib",
+        "-o", cfg.out_path.clone(),
+    ])
+}
+
+priv fn run_compiler(cfg: Config, stage: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let cmd = std.sys.command(cfg.blood)
     std.sys.in_dir(mut cmd, stage)
-    let build_args: Vec<str> = [
-        "--db", "$stage/.blood/store", "build", target_pkg,
-        "--target", "wasm32-unknown-unknown", "--emit", "cdylib",
-        "-o", cfg.out_path.clone(), cfg.profile_flag.clone(),
-    ]
-    for a in build_args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "--db")
+    std.sys.arg(mut cmd, "$stage/.blood/store")
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, cfg.profile_flag)
     cmd.env = env_without_blood_cpu()
     cmd.stdout = std.sys.Stream.Inherit
     cmd.stderr = std.sys.Stream.Inherit
@@ -700,7 +721,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let root = std.sys.Env.var_non_empty("SB_ROOT") ?? caller_pwd.clone()
     let blood = std.sys.Env.var_non_empty("SB_BLOOD")
         ?? (std.sys.Env.var_non_empty("SWITCHBLADE_BLOOD") ?? "blood")
-    let cfg = Config { root, blood, plugin_dir, pkg_name, out_path, profile_flag: cli.profile_flag }
+    let cfg = Config { root, blood, plugin_dir, pkg_name, out_path, profile_flag: cli.profile_flag, run_tests: cli.run_tests }
     let .Some(tmp) = (try std.r#test.TempDir.with_prefix("sb-plugin-build.")).ok() else {
         return err_code("failed to create staging directory")
     }

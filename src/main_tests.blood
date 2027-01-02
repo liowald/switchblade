@@ -414,6 +414,9 @@ test "--root accepts repeated folders, ignores empty values, and rejects a missi
     assert many.custom_roots[0] == "/tmp/docs" && many.custom_roots[1] == "/tmp/pics"
 
     assert parse_cli(["--root", "/tmp/docs", "--root"]).problem is .Some
+    assert parse_cli(["--root", ""]).problem is .Some(CliProblem.MissingValue { .. })
+    assert parse_cli(["--root", " ", "--root", ""]).problem is .Some(CliProblem.MissingValue { .. })
+    assert parse_cli(["--root", " ", "--root", "/tmp/docs"]).custom_roots == ["/tmp/docs"]
     assert CLI_USAGE.contains("--root DIR") && CLI_USAGE.contains("repeat")
 }
 

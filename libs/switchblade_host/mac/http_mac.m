@@ -54,7 +54,8 @@ static uint64_t g_http_wake_host = 0uLL;
 static SbHttpFrame *g_q_head = NULL, *g_q_tail = NULL;
 static size_t g_q_count = 0, g_q_bytes = 0;
 static NSMutableDictionary<NSNumber *, SbHttpReq *> *g_reqs = nil;
-static NSURLSession *g_buf_session = nil, *g_public_session = nil, *g_stream_session = nil;
+static NSURLSession *g_buf_session = nil, *g_direct_session = nil;
+static NSURLSession *g_stream_session = nil, *g_direct_stream_session = nil;
 static SbHttpDelegate *g_delegate = nil;
 static dispatch_queue_t g_dns_queue = nil;
 static SbImgJob *g_img_jobs = NULL;
@@ -181,11 +182,13 @@ static void sb_http_init_locked(void) {
     g_buf_session = [NSURLSession sessionWithConfiguration:bc delegate:g_delegate delegateQueue:oq];
     NSURLSessionConfiguration *pc = [bc copy];
     pc.connectionProxyDictionary = @{};
-    g_public_session = [NSURLSession sessionWithConfiguration:pc delegate:g_delegate delegateQueue:oq];
+    g_direct_session = [NSURLSession sessionWithConfiguration:pc delegate:g_delegate delegateQueue:oq];
     NSURLSessionConfiguration *sc = [bc copy];
     sc.timeoutIntervalForRequest = SB_HTTP_STREAM_IDLE_SEC;
     sc.timeoutIntervalForResource = 0;
     g_stream_session = [NSURLSession sessionWithConfiguration:sc delegate:g_delegate delegateQueue:oq];
+    sc.connectionProxyDictionary = @{};
+    g_direct_stream_session = [NSURLSession sessionWithConfiguration:sc delegate:g_delegate delegateQueue:oq];
 }
 
 static void sb_http_finish_locked(SbHttpReq *r) {
@@ -272,10 +275,23 @@ static void sb_http_arm_timer_locked(SbHttpReq *r) {
     r->timer = tm; dispatch_resume(tm);
 }
 
+static bool sb_http_loopback(NSURL *url) {
+    return [url.host isEqualToString:@"127.0.0.1"];
+}
+
+static NSURLSession *sb_http_session_locked(SbHttpReq *r, NSURL *url) {
+    // Local commands bypass system proxies without relaxing PUBLIC_ONLY's
+    // independent preflight or response checks. Preserve streaming timeouts.
+    if (r->flags & SWITCHBLADE_HTTP_PUBLIC_ONLY) return g_direct_session;
+    bool direct = sb_http_loopback(url);
+    if (r->isStream) return direct ? g_direct_stream_session : g_stream_session;
+    return direct ? g_direct_session : g_buf_session;
+}
+
 static NSURLSessionDataTask *sb_http_launch_locked(SbHttpReq *r, NSURLRequest *req) {
     if (r->cancelled || r->done) return nil;
     sb_http_init_locked();
-    NSURLSession *sess = (r->flags & SWITCHBLADE_HTTP_PUBLIC_ONLY) ? g_public_session : (r->isStream ? g_stream_session : g_buf_session);
+    NSURLSession *sess = sb_http_session_locked(r, req.URL);
     NSURLSessionDataTask *task = [sess dataTaskWithRequest:req];
     if (!task) return nil;
     task.taskDescription = [NSString stringWithFormat:@"%llu", (unsigned long long)r->reqId];
@@ -303,6 +319,10 @@ static NSURLSessionDataTask *sb_http_launch_locked(SbHttpReq *r, NSURLRequest *r
     NSMutableURLRequest *mr = [req mutableCopy];
     [mr setValue:nil forHTTPHeaderField:@"Referer"]; [mr setValue:nil forHTTPHeaderField:@"Cookie"];
     NSURL *orig_url = task.originalRequest.URL, *cur_url = task.currentRequest.URL, *resp_url = resp.URL;
+    // A redirected task cannot switch sessions. Never cross the proxy boundary.
+    if (!(flags & SWITCHBLADE_HTTP_PUBLIC_ONLY) && sb_http_loopback(orig_url) != sb_http_loopback(req.URL)) {
+        done(nil); return;
+    }
     bool same_origin = sb_url_same_origin(orig_url, req.URL) &&
         (!cur_url || sb_url_same_origin(cur_url, req.URL)) &&
         (!resp_url || sb_url_same_origin(resp_url, req.URL));

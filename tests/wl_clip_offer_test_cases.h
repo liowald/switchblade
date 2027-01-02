@@ -496,7 +496,6 @@ static void test_wl_data_device_offer_poll(const char *root) {
     mock_offer_set(&m, 0, false, false, "");
     CHECK(switchblade_mac_read_clipboard_for_paste(1, buf, sizeof(buf)) == 0u);
     // Explicit image paste via the native offer (normal, concealed, oversize).
-    g_test_headless = false;
     m.png_data = png1; m.png_len = sizeof(png1);
     mock_offer_set(&m, 62, true, false, "image/png\n");
     n = switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out));
@@ -510,7 +509,6 @@ static void test_wl_data_device_offer_poll(const char *root) {
     n = switchblade_mac_read_clipboard_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out));
     CHECK(n == 10u && memcmp(out, "!too_large", 10u) == 0);
     mock_offer_join(&m);
-    g_test_headless = true;
 
     // Data-control compositor, unset WAYLAND_DISPLAY, and forced wl-paste stay off the offer path.
     m.text_data = (const uint8_t *)"ignored"; m.text_len = 7;
@@ -543,9 +541,10 @@ static void test_wl_data_device_offer_poll(const char *root) {
         uint8_t *big_in = (uint8_t *)malloc(300000u);
         uint8_t *big_out = (uint8_t *)malloc(poll_cap);
         CHECK(big_in != NULL && big_out != NULL);
-        const size_t lens[] = { 65535u, 65536u, 262148u, 262149u, 300000u };
+        const size_t lens[] = { 65535u, 65536u, 262144u, 262148u, 262149u, 300000u };
         uint64_t g = 200u;
         for (size_t i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+            rc_before = m.receive_calls;
             memset(big_in, 'a', lens[i]);
             m.text_data = big_in; m.text_len = lens[i];
             mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
@@ -554,6 +553,13 @@ static void test_wl_data_device_offer_poll(const char *root) {
             mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
             CHECK(switchblade_mac_clipboard_poll(1, big_out, poll_cap) == 0u);
             mock_offer_join(&m);
+            CHECK(m.receive_calls == rc_before + 2);
+            if (lens[i] == 262144u) {
+                m.text_len--;
+                mock_offer_set(&m, g++, true, false, "text/plain;charset=utf-8\n");
+                CHECK(switchblade_mac_clipboard_poll(1, big_out, poll_cap) == m.text_len);
+                mock_offer_join(&m);
+            }
         }
         // New offer differing only at byte 65,536 is recorded after syncing a 200,000-byte clip.
         memset(big_in, 'a', 200000u);

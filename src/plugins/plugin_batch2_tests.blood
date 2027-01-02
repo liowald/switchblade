@@ -213,7 +213,7 @@ test "plugin footer click matches Return keycap even for reserved labels (#1836)
 }
 
 test "default view_fuel fits heavy views while still trapping infinite loops (#1837)" {
-    provide { std.sys.Host, plugin.host.Entropy.Deterministic } {
+    provide { std.sys.Host, plugin.host.Entropy.Deterministic, plugin.host.KvWriter.Memory } {
         let def = plugin.host.Config {}
         assert def.view_fuel == 10_000_000
         let ctx = plugin.InitContext {
@@ -261,7 +261,7 @@ test "plugin store and secret write failures surface an error instead of Saved (
     let grants = plugin.Grants { store: true, secrets: true, notify: true }
 
     provide { std.sys.Host, AppTest } {
-        provide { Store.Batch2FailWrite } {
+        provide { Store.Batch2FailWrite, PluginKvDisk } {
             let host = HostHandle { raw: 0 }
             let vs = LauncherViewState.new()
 
@@ -305,7 +305,9 @@ test "plugin store and secret write failures surface an error instead of Saved (
             // Empty home skips disk writes and still shows the plugin's toast.
             let st_nohome = test_launcher(ViewMode.Root, true)
             st_nohome.visible = true
-            app_plugin_spawn_bytes(mut st_nohome, mut vs, host, meta, pst_init_calls_wasm([pst_store_set_call("note", "ok"), .NotifyToast { message: "Saved note" }]).view_of(), 1_000_000)
+            provide { plugin.host.KvWriter.Memory } {
+                app_plugin_spawn_bytes(mut st_nohome, mut vs, host, meta, pst_init_calls_wasm([pst_store_set_call("note", "ok"), .NotifyToast { message: "Saved note" }]).view_of(), 1_000_000)
+            }
             assert st_nohome.overlay.toast.contains("Saved note")
         }
 

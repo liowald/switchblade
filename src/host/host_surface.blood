@@ -68,6 +68,7 @@ pub enum HostReadOp {
     ReadClipboardForPaste
     ClipboardSource
     AxReadContext
+    AiEditContext
     ReadActiveBrowserTab
     CameraScanRead
     EmojiSemanticQuery
@@ -112,7 +113,7 @@ pub fn HostReadOp.default_cap(op: HostReadOp) -> u64 {
         HostReadOp.CameraScanRead | HostReadOp.MediaRead | HostReadOp.UpdateEnv | HostReadOp.ScreenCaptureRead => 4096
         HostReadOp.ReadActiveBrowserTab | HostReadOp.WindowMetricsRead { .. } => WINDOW_METRICS_BUF_CAP
         HostReadOp.AppsForFile | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.DropRead => 16384
-        HostReadOp.AxReadContext => 20480
+        HostReadOp.AxReadContext | HostReadOp.AiEditContext => 20480
         HostReadOp.RunningApps => 32768
         HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead | HostReadOp.ScanScripts | HostReadOp.ScreenOcrRead => 65536
         HostReadOp.CtlTake => CTL_TAKE_MAX_CAP
@@ -141,7 +142,7 @@ priv fn HostReadOp.is_single_line(op: HostReadOp) -> bool {
         | HostReadOp.ReadActiveBrowserTab | HostReadOp.CameraScanRead | HostReadOp.EmojiSemanticQuery | HostReadOp.CameraSnap
         | HostReadOp.WeatherLocale | HostReadOp.SummonHotkeyTrigger | HostReadOp.HotkeyTrigger { .. } | HostReadOp.MenuItemsRequest { .. } => true
         HostReadOp.ScanApps | HostReadOp.WatchDrainApps | HostReadOp.WatchDrainFiles | HostReadOp.RunningApps | HostReadOp.AppsForFile
-        | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext
+        | HostReadOp.ListProcesses | HostReadOp.ReadClipboard | HostReadOp.ReadClipboardForPaste | HostReadOp.DropRead | HostReadOp.AxReadContext | HostReadOp.AiEditContext
         | HostReadOp.DictLookup | HostReadOp.DictRead | HostReadOp.TranslateRead
         | HostReadOp.ScheduleRead | HostReadOp.ScanScripts | HostReadOp.ScriptRead | HostReadOp.ScreenOcrRead | HostReadOp.ScreenCaptureRead
         | HostReadOp.StorageRead | HostReadOp.AudioRead | HostReadOp.AudioReadPassive | HostReadOp.CameraDevices | HostReadOp.MediaRead | HostReadOp.TabsRead | HostReadOp.WindowsRead | HostReadOp.UninstallRead | HostReadOp.BluetoothRead
@@ -189,6 +190,7 @@ priv fn host_fill_read_op(op: HostReadOp, host: u64, a: str, b: str, mut buf: [u
         HostReadOp.ReadClipboardForPaste => switchblade_host.DesktopHost.read_clipboard_for_paste(host, mut buf)
         HostReadOp.ClipboardSource => switchblade_host.DesktopHost.clipboard_source(host, mut buf)
         HostReadOp.AxReadContext => switchblade_host.DesktopHost.ax_read_context(host, mut buf)
+        HostReadOp.AiEditContext => switchblade_host.DesktopHost.ai_edit_context(host, mut buf)
         HostReadOp.ReadActiveBrowserTab => switchblade_host.DesktopHost.read_active_browser_tab(host, mut buf)
         HostReadOp.CameraScanRead => {
             let n = switchblade_host.DesktopHost.camera_scan_read(host, mut buf)

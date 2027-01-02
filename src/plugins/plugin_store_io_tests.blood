@@ -1,0 +1,43 @@
+/// Exact launcher storage adapter tests using only fixture data.
+namespace switchblade
+
+priv layer Store.Unwritable: Store {
+    fn write_config(home: str, name: str, text: str) -> bool { let _ = home; let _ = name; let _ = text; false }
+    fn read_private(path: str) -> str { let _ = path; "" }
+    fn read_private_checked(path: str) -> ConfigRead { let _ = path; .Missing }
+    fn read_private_bytes(_path: str) -> BytesRead { .Missing }
+    fn write_private(path: str, text: str) -> bool {
+        assert path == "fixture"
+        assert plugin.host.PluginKv.decode_text(text, plugin.MAX_STORE_BYTES) is .Ok(kv) && kv.rev() == 1
+        false
+    }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
+    fn unlink(path: str) { let _ = path }
+}
+
+test "PluginKvDisk reports write failures and rejects stale disk contents" {
+    provide { std.sys.Host, AppTest } {
+        let before = plugin.host.PluginKv.new()
+        let next = before.clone()
+        assert next.commit([plugin.StoreOp { key: "draft", value: .Some([1u8]) }], .Some(0)) == .Ok(1)
+        provide { Store.Unwritable, PluginKvDisk } {
+            assert plugin.host.KvWriter.save("fixture", before, next) is .Err(e) && e.kind is .Io
+        }
+        provide { switchblade_host.DesktopHost, Store.Live, PluginKvDisk } {
+            let root = "${std.sys.temp_dir()}/sb-pst-disk-${std.sys.Process.pid()}"
+            defer { let _ = std.sys.Fs.remove_tree(root) ?? () }
+            std.sys.Fs.make_dir_all("$root/share")?
+            let path = plugin_kv_path(resolve_store_home("/Users/demo", root), "notes")
+            assert plugin.host.KvWriter.save(path, before, next) == .Ok(())
+            assert plugin_load_kv(path) == next
+            let other = before.clone()
+            assert other.commit([plugin.StoreOp { key: "other", value: .Some([2u8]) }], .Some(0)) == .Ok(1)
+            assert plugin.host.KvWriter.save(path, before, other) is .Err(e) && e.kind is .Conflict
+            assert plugin.host.KvWriter.save(path, other, next) is .Err(e) && e.kind is .Conflict
+            assert plugin_load_kv(path) == next
+            std.sys.Fs.write(path, std.bytes.of_str("damaged"))?
+            assert plugin.host.KvWriter.save(path, next, other) is .Err(e) && e.kind is .Io
+            assert std.sys.Fs.read_text(path)? == "damaged"
+        }
+    }
+}

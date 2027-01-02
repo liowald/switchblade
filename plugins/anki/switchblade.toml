@@ -1,0 +1,43 @@
+schema = 2
+abi = 1
+slug = "anki"
+title = "Anki"
+version = "0.1.0"
+icon = "square.stack.3d.up"
+tint = "blue"
+wasm = "plugin.wasm"
+
+[capabilities]
+http = ["http://127.0.0.1:8765"]
+sensitive = true
+
+[[commands]]
+name = "decks"
+title = "Anki Decks"
+subtitle = "Filter decks and open one in Anki"
+mode = "view"
+keywords = ["flashcards", "study", "review"]
+
+[[commands]]
+name = "browsecards"
+title = "Browse Anki Cards"
+subtitle = "Run a search in the card browser"
+mode = "view"
+icon = "magnifyingglass"
+keywords = ["search", "flashcards", "browser"]
+
+[[commands]]
+name = "addcard"
+title = "Add Anki Card"
+subtitle = "Open the card editor in Anki"
+mode = "view"
+icon = "plus.circle"
+keywords = ["add", "new", "flashcard"]
+
+[[commands]]
+name = "viewstats"
+title = "Anki Review Stats"
+subtitle = "See today’s count and recent study days"
+mode = "view"
+icon = "chart.line.uptrend.xyaxis"
+keywords = ["statistics", "history", "today"]

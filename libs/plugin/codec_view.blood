@@ -28,6 +28,7 @@ priv fn action_to_cbor(a: Action) -> Cbor {
     push_str_if(mut m, "ic", a.icon)
     push_str_if(mut m, "sc", a.shortcut)
     push_bool_if(mut m, "d", a.destructive)
+    push_bool_if(mut m, "edit", a.edit_selection)
     push_str_if(mut m, "cf", a.confirm)
     .Map(move m)
 }
@@ -52,6 +53,7 @@ priv fn actions_from_cbor(c: Cbor, key: str) -> Result<Vec<Action>, str> {
             icon: opt_str_or(node, "ic", "")?,
             shortcut: opt_str_or(node, "sc", "")?,
             destructive: opt_bool_or(node, "d", false)?,
+            edit_selection: opt_bool_or(node, "edit", false)?,
             confirm: opt_str_or(node, "cf", "")?,
         })
     }
@@ -254,6 +256,7 @@ priv fn encode_detail_view(mut m: Vec<(str, Cbor)>, v: DetailView) {
     push_bool_if(mut m, "ld", v.loading)
     push_str_if(mut m, "er", v.error)
     push_str_if(mut m, "md", v.markdown)
+    push_bool_if(mut m, "edit", v.selection_result)
     push_metadata_if(mut m, v.metadata)
     push_bool_if(mut m, "pb", v.pin_bottom)
     push_bool_if(mut m, "bk", v.can_go_back)
@@ -266,6 +269,7 @@ priv fn decode_detail_view(c: Cbor) -> Result<DetailView, str> {
         loading: opt_bool_or(c, "ld", false)?,
         error: opt_str_or(c, "er", "")?,
         markdown: opt_str_or(c, "md", "")?,
+        selection_result: opt_bool_or(c, "edit", false)?,
         metadata: metadata_from_cbor(c)?,
         pin_bottom: opt_bool_or(c, "pb", false)?,
         can_go_back: opt_bool_or(c, "bk", false)?,
@@ -523,6 +527,7 @@ priv fn sanitize_actions(xs: Vec<Action>) -> Vec<Action> {
             icon: sanitize_text(a.icon, false),
             shortcut: sanitize_text(a.shortcut, false),
             destructive: a.destructive,
+            edit_selection: a.edit_selection,
             confirm: sanitize_text(a.confirm, true),
         })
     }
@@ -681,11 +686,13 @@ priv fn sanitize_view_inner(view: View, check_hosts: bool, allowlist: Vec<str>) 
             })
         },
         .Detail(v) => {
+            let markdown = sanitize_text(v.markdown, true)
             .Detail(DetailView {
                 title: sanitize_text(v.title, false),
                 loading: v.loading,
                 error: sanitize_text(v.error, true),
-                markdown: sanitize_text(v.markdown, true),
+                selection_result: v.selection_result && markdown == v.markdown,
+                markdown: move markdown,
                 metadata: sanitize_metadata(v.metadata),
                 pin_bottom: v.pin_bottom,
                 can_go_back: v.can_go_back,

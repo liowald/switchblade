@@ -1,0 +1,29 @@
+namespace palette
+
+test "Palette parses CSS names and colors across hue boundaries" {
+    assert parse_color(normalize("  Rebeccapurple ")) == parse_hex("#663399")
+    assert parse_color("rgb(0, 255, 0)") == parse_hex("#0f0")
+    assert parse_color("rgb(0% 100% 0%)") == parse_hex("#0f0")
+    assert parse_color("hsl(120, 100%, 50%)") == parse_hex("#0f0")
+    assert parse_color("hsl(-60 100% 50%)") == parse_hex("#ff00ff")
+    assert parse_color("hsl(360 100% 50%)") == parse_hex("#f00")
+}
+
+test "Palette refuses invalid, translucent or out of range values" {
+    for text in ["", "#zzf", "#f00a", "#ffffff00", "#éa", "f00", "rgb(-1, 5, 0)", "rgb(1, 2, 256)", "rgb(1, 2 3)", "rgb(0 0 0 / 0.5)", "hsl(1, 1, 1)", "hsl(0 101% 20%)", "hsl(-500 10% 0%)", "hsl(NaN, 50%, 50%)"] {
+        assert parse_color(text) is .None
+    }
+}
+
+test "Palette round trips sRGB and decimal HSL" {
+    for r in [0u8, 1u8, 42u8, 127u8, 254u8, 255u8] {
+        for g in [0u8, 1u8, 83u8, 153u8, 254u8, 255u8] {
+            for b in [0u8, 1u8, 129u8, 178u8, 254u8, 255u8] {
+                let c = RGB { r, g, b }
+                assert parse_color(hex(c)) == Option<RGB>.Some(c)
+                assert parse_color(rgb_text(c)) == Option<RGB>.Some(c)
+                assert parse_color(hsl_text(c)) == Option<RGB>.Some(c)
+            }
+        }
+    }
+}

@@ -269,6 +269,7 @@ uint64_t switchblade_mac_on_set_visible(uint64_t host, uint64_t visible) {
     @autoreleasepool {
         NSWindow *win = desktop_window(d);
         if (vis) {
+            if (!was_vis) ax_edit_paste_recover(false);
             switchblade_hide_trim_set_hidden(false);
             atomic_store(&g_ax_perm_prompt_active, false);
             if (!was_vis) desktop_perm_prompt_reset_on_show(&d->perm_guard, desktop_perm_prompt_mask());
@@ -414,6 +415,7 @@ uint64_t switchblade_mac_detach_panel(uint64_t host) {
     }
     (void)switchblade_mac_watch_stop(host);
     dispatch_sync(ax_serial_queue(), ^{});
+    ax_edit_paste_recover(true);
     ax_open_dialog_shutdown(d);
     pthread_mutex_lock(&d->ax_mu);
     if (d->ax.selection) {
@@ -519,10 +521,8 @@ static NSInteger g_paste_written_cc  = -1;
 // - Short single-line text paste-back / snippet expansion checks pasteboard_has_lazy_promises(pb)
 //   up front and injects Unicode directly via CGEventKeyboardSetUnicodeString so promised Finder
 //   or design-tool clipboards remain completely untouched.
-// - When NSPasteboard must be used (images or multi-line blocks) and the existing pasteboard cannot be
-//   read (nil pasteboardItems/types/data) or holds any promised or > 32 MiB UTI, g_paste_saved_skip_restore
-//   is latched and pasteboard_restore_if_unchanged skips destructive clearContents + partial writeObjects:
-//   so it never wipes the clipboard blank or writes back a corrupted item stripped of its representations.
+// - For unreadable, promised or oversized data, g_paste_saved_skip_restore prevents
+//   clearing the pasteboard and restoring an incomplete snapshot.
 static NSArray<NSArray<NSArray *> *> *pasteboard_snapshot_items(NSPasteboard *pb) {
     g_paste_saved_skip_restore = false;
     NSArray<NSPasteboardItem *> *items = pb.pasteboardItems;
@@ -750,12 +750,11 @@ static void desktop_schedule_paste_cmd_v(
 }
 
 bool desktop_paste_tx_write(SwitchbladeDesktop *d, bool restore_on_fail, NSInteger *out_written_cc, bool (^write_pb)(NSPasteboard *pb)) {
+    if (ax_edit_paste_busy()) return false;
     pthread_mutex_lock(&g_paste_tx_mu);
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     bool reuse_saved = (g_paste_saved_valid && pb.changeCount == g_paste_written_cc);
-    NSArray<NSArray<NSArray *> *> *saved = reuse_saved
-        ? g_paste_saved_items
-        : pasteboard_snapshot_items(pb);
+    NSArray<NSArray<NSArray *> *> *saved = reuse_saved ? g_paste_saved_items : pasteboard_snapshot_items(pb);
     bool skip_restore = g_paste_saved_skip_restore;
     bool ok = write_pb(pb);
     if (!ok && !restore_on_fail) {

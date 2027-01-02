@@ -185,6 +185,56 @@ test "apply_delta_tsv routes upserts across multiple roots and rejects siblings"
     }
 }
 
+test "delta roots match complete path components for both upserts and deletions" {
+    assert idx_rel_of("/Docs/readme", "/") is .Some
+    assert idx_rel_of("/", "/") is .None
+    assert idx_rel_of("/Docs-old/readme", "/Docs") is .None
+    if !std.os.windows() { assert idx_rel_of("/Docs\\readme", "/Docs") is .None }
+    provide { std.sys.Host } {
+        let idx = SearchIndex.from_entries([idxt_entry("readme", "/Docs-old", false, 1)])
+        let (changed, rescan) = SearchIndex.apply_delta_tsv(mut idx, "D\t/Docs-old/readme\n", "/", ["/Docs", "/Pictures"], 7)
+        assert !changed && !rescan
+        assert idx_lookup(idx, "/Docs-old/readme") is .Some
+        // A redirected Windows Known Folder may legitimately be outside the default profile.
+        let (deleted, stale) = SearchIndex.apply_delta_tsv(mut idx, "D\t/Docs-old/readme\r\n", "/Users/demo", [], 7)
+        assert deleted && !stale && SearchIndex.len(idx) == 0
+    }
+}
+
+test "watcher deltas stay within selected roots and match fresh depths and masks" {
+    provide { std.sys.Host } {
+        let home = idxt_fixture_root("roots-watch")
+        provide { std.os.Libc } { idxt_reset(home) }
+        let roots: Vec<str> = ["$home/Docs/", "$home/Pictures"]
+        idxt_write_files([
+            "$home/Docs/notes/plan.md",
+            "$home/Docs/notes/deep/skip.txt",
+            "$home/Docs-old/outside.txt",
+            "$home/Pictures/photo.jpg",
+            "$home/Pictures/.hidden/skip.txt",
+        ])
+        let full = index_files_soa(home, roots, 2, 40000)
+        let inc = SearchIndex.from_entries([])
+        let raw = "U\t$home/Docs/notes\nU\t$home/Pictures/photo.jpg\nU\t$home/Docs-old/outside.txt\nU\t$home/Pictures/.hidden/skip.txt\nU\t$home/Docs/notes/deep/skip.txt\n"
+        let (changed, rescan) = SearchIndex.apply_delta_tsv(mut inc, raw, home, roots, 2)
+        assert changed && !rescan
+        assert SearchIndex.len(inc) == 4 && SearchIndex.len(inc) == SearchIndex.len(full)
+        for i: u64 in 0..full.entries.len() {
+            let j = (idx_lookup(inc, idx_path(full, i)) ?? 1000000).to_u64()
+            assert j < inc.entries.len()
+            assert inc.entries[j].depth == full.entries[i].depth
+            assert idx_dir_display(inc, j) == idx_dir_display(full, i)
+            assert inc.path_masks[j] == full.path_masks[i]
+            assert inc.path_bigrams[j] == full.path_bigrams[i]
+        }
+        let (deleted, refresh) = SearchIndex.apply_delta_tsv(mut inc, "D\t$home/Docs/notes\nF\n", home, roots, 2)
+        assert deleted && refresh && SearchIndex.len(inc) == 1
+        assert idx_lookup(inc, "$home/Pictures/photo.jpg") is .Some
+        let (removed, rebuild) = SearchIndex.apply_delta_tsv(mut inc, "D\t$home/Pictures\n", home, roots, 2)
+        assert !removed && rebuild
+    }
+}
+
 test "localized Linux XDG personal folders survive the file entry cap" {
     provide { std.sys.Host } {
         let cases: [(str, str, str); 4] = [

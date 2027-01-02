@@ -1,0 +1,92 @@
+/// Commit failures must reach the guest before it dismisses a draft or advertises success.
+namespace plugin.host
+
+priv layer KvWriter.Reject: KvWriter {
+    fn save(path: str, previous: PluginKv, next: PluginKv) -> Result<(), plugin.Error> {
+        assert path.is_empty() || path == "fixture"
+        assert next.rev() == previous.rev() + 1
+        .Err(plugin.Error { kind: .Io, detail: "could not write file" })
+    }
+}
+
+test "KV failure returns Io and leaves the exact revision available for retry" {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
+        let .Ok(inst) = spawn_minimal(plugin.Grants { store: true }, PluginKv.new()) else { assert false; return }
+        defer { inst.close() }
+        let turn = sample_turn()
+        let outcome = TurnOutcome { dirty: false, effects: [], pending_events: [] }
+        let save = plugin.HostCall.StoreCommit {
+            ops: [plugin.StoreOp { key: "note", value: .Some(std.bytes.of_str("first draft")) }],
+            expect_rev: .Some(0),
+        }
+        provide { KvWriter.Reject } {
+            assert dispatch_host_call(mut inst, save, turn, true, mut outcome) is .Err(e) && e.kind is .Io
+        }
+        assert inst.kv_snapshot() == PluginKv.new()
+        assert outcome.effects.is_empty()
+        assert dispatch_host_call(mut inst, save, turn, true, mut outcome) == .Rev(1)
+        assert outcome.effects == [.StoreDirty]
+        outcome.effects.clear()
+        let saved = inst.kv_snapshot()
+        assert saved.get("note") == .Some(std.bytes.of_str("first draft"))
+        let edit = plugin.HostCall.StoreCommit {
+            ops: [plugin.StoreOp { key: "note", value: .Some(std.bytes.of_str("second draft")) }],
+            expect_rev: .Some(1),
+        }
+        let clear = plugin.HostCall.StoreClearPrefix { prefix: "note" }
+        provide { KvWriter.Reject } {
+            assert dispatch_host_call(mut inst, edit, turn, true, mut outcome) is .Err(e) && e.kind is .Io
+            assert dispatch_host_call(mut inst, clear, turn, true, mut outcome) is .Err(e) && e.kind is .Io
+            assert dispatch_host_call(mut inst, .StoreClearPrefix { prefix: "missing" }, turn, true, mut outcome) == .Rev(1)
+            assert dispatch_host_call(mut inst, save, turn, true, mut outcome) is .Err(e) && e.kind is .Conflict
+        }
+        assert inst.kv_snapshot() == saved
+        assert outcome.effects.is_empty()
+        assert dispatch_host_call(mut inst, edit, turn, true, mut outcome) == .Rev(2)
+        assert inst.kv_snapshot().get("note") == .Some(std.bytes.of_str("second draft"))
+        assert dispatch_host_call(mut inst, clear, turn, true, mut outcome) == .Rev(3)
+        assert inst.kv_snapshot().len() == 0
+    }
+}
+
+test "WASM guest receives the disk error and can submit the same draft again" {
+    provide { Entropy.Deterministic, KvWriter.Memory } {
+        let data = plugin.encode_host_call(.StoreCommit {
+            ops: [plugin.StoreOp { key: "draft", value: .Some(std.bytes.of_str("a note")) }],
+            expect_rev: .Some(0),
+        })
+        // plugin_update executes StoreCommit and writes the host reply into guest
+        // memory at 256, preceded by its i32 length, for the test to inspect.
+        let body: Vec<u8> = []
+        let args: Vec<i32> = [252, 256, plugin.OP_STORE_COMMIT.to_i32(), 0, data.len().to_i32()]
+        for n in args {
+            body.push(0x41)
+            push_sleb_i32(mut body, n)
+        }
+        let ops: Vec<u8> = [0x10, 2, 0x10, 3, 0x36, 0, 0, 0x41, 0]
+        for b in ops { body.push(b) }
+        let wasm = build_plugin_wasm(1, true, i32_const_body(1), i64_const_body(1), body, i32_const_body(0), 0, data)
+        let .Ok((inst, _)) = PluginInstance.spawn(
+            wasm, plugin.Grants { store: true }, Config { kv_path: "fixture" },
+            PluginKv.new(), PluginKv.new(), sample_init_context(), sample_turn(),
+        ) else { assert false; return }
+        defer { inst.close() }
+        let event = plugin.Event.Submit { fields: [] }
+        provide { KvWriter.Reject } {
+            let .Ok(failed) = inst.send_event(event, sample_turn()) else { assert false; return }
+            assert failed.effects.is_empty()
+            assert failed.kv_write_failed
+            let .Ok(n) = try inst.store.memory_read_u32(inst.inst_id, 252) else { assert false; return }
+            let .Ok(reply) = try inst.store.memory_read_bytes(inst.inst_id, 256, n.to_u64()) else { assert false; return }
+            assert plugin.decode_host_reply(reply) is .Ok(.Err(e)) && e.kind is .Io
+        }
+        assert inst.is_alive() && inst.kv_snapshot().rev() == 0
+        let .Ok(saved) = inst.send_event(event, sample_turn()) else { assert false; return }
+        assert saved.effects == [.StoreDirty]
+        assert !saved.kv_write_failed
+        let .Ok(n) = try inst.store.memory_read_u32(inst.inst_id, 252) else { assert false; return }
+        let .Ok(reply) = try inst.store.memory_read_bytes(inst.inst_id, 256, n.to_u64()) else { assert false; return }
+        assert plugin.decode_host_reply(reply) == .Ok(.Rev(1))
+        assert inst.kv_snapshot().get("draft") == .Some(std.bytes.of_str("a note"))
+    }
+}

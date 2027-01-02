@@ -1,0 +1,208 @@
+/// Complete capture, HTTP and a single host-controlled replacement.
+namespace switchblade
+
+priv fn plugin_edit_source_ok(ctx: ContextAttachment, seq: u64) -> bool {
+    if seq == 0 || ctx.capture_seq != seq || ctx.from_clipboard || !ctx.attached || !(ctx.status is .Ready) ||
+        ctx.selected_text.len() > EDIT_MAX_BYTES || std.text.trim(ctx.selected_text).is_empty() { return false }
+    let bundle = std.text.lower(ctx.bundle_id)
+    let app = std.text.lower(ctx.app_name)
+    if bundle.is_empty() && app.is_empty() { return false }
+    if bundle.starts_with("dev.warp.warp") || bundle.starts_with("com.googlecode.iterm2") ||
+        bundle.starts_with("com.mitchellh.ghostty") { return false }
+    for terminal in ["terminal", "iterm", "iterm2", "ghostty", "kitty", "alacritty", "wezterm", "warp",
+                     "hyper", "tabby", "rex", "cmux", "rio"] {
+        if app == terminal || bundle.ends_with(".$terminal") { return false }
+    }
+    let lf = std.text.replace(ctx.selected_text, "\r\n", "\n")
+    plugin.sanitize_text(lf, true) == lf
+}
+
+priv fn plugin_edit_bytes_match(approval: str, uri: str, origin: str, bytes: [u8], manifest: str) -> bool {
+    if bytes.len() == 0 || manifest.is_empty() { return false }
+    let module_hash = std.enc.hex_32(std.crypto.sha256(bytes))
+    let manifest_hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(manifest).view_of()))
+    approval == "$uri\t$origin\t$module_hash\t$manifest_hash"
+}
+
+/// A picker or reload can receive a prefill before an action is chosen. Once
+/// the owner pins an extension, enforce that pin on these launches too.
+priv fn plugin_edit_manual_current(st: LauncherState, meta: PluginLaunchMeta, bytes: [u8]) -> bool needs { Store, Extensions } {
+    if !st.is_live() || meta.edit_input is .Some || !meta.grants.selection { return true }
+    let prefix = "ext:${meta.slug}/"
+    for row in std.text.split(plugin_edit_permissions(st.home), "\n") {
+        if !row.starts_with(prefix) { continue }
+        let fields = std.text.split(row, "\t")
+        if fields.len() != 4 || !ext_edit_grants_ok(meta.grants) || fields[1] != meta.grants.http[0] { return false }
+        for pack in st.catalog.exts.packs {
+            if pack.slug == meta.slug && pack.wasm_path == meta.wasm_path && pack.source is .UserExt {
+                let manifest = Extensions.read_manifest(pack.manifest_path)
+                return plugin_edit_bytes_match(row, fields[0], fields[1], bytes, manifest)
+            }
+        }
+        return false
+    }
+    true
+}
+
+/// Read once, verify exactly those bytes and pass that same buffer to spawn.
+/// Resolve the live manifest again rather than trusting a cached registry.
+priv fn plugin_edit_current(st: LauncherState) -> Option<(PluginLaunchMeta, Vec<u8>)> needs { Store, Extensions } {
+    let edit = st.live.plugin_edit
+    let cmd = ExtRegistry.find_uri(st.catalog.exts, edit.uri) ?? return .None
+    let meta = plugin_edit_target(st, cmd) ?? return .None
+    let approval = plugin_edit_approval(st.home, edit.uri, edit.origin) ?? return .None
+    if cmd.uri_key != edit.uri || meta.grants.http[0] != edit.origin || approval != edit.approval { return .None }
+    let pack = ext_pack_at(st.catalog.exts, cmd.pack_id)
+    let manifest = Extensions.read_manifest(pack.manifest_path)
+    let bytes = Extensions.read_wasm(meta.wasm_path)
+    if !plugin_edit_bytes_match(approval, edit.uri, edit.origin, bytes.view_of(), manifest) { return .None }
+    let parsed = parse_ext_manifest(manifest, true)
+    let m = parsed.manifest
+    if !parsed.ok || m.slug != meta.slug || m.wasm_grants != meta.grants ||
+        ext_resolve_wasm_path(pack.manifest_path, m.wasm, pack.source) != meta.wasm_path { return .None }
+    .Some((move meta, move bytes))
+}
+
+priv fn app_plugin_edit_captured(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, ctx: ContextAttachment, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    let seq = st.live.plugin_edit.seq
+    if !(st.live.plugin_edit.stage is .Capturing) || st.visible { return () }
+    if seq > 0 && ctx.capture_seq > 0 && ctx.capture_seq < seq { return () }
+    if seq != ctx.capture_seq || ctx.from_clipboard || ctx.status is .Changed {
+        app_plugin_edit_stop(mut st, host, "Focus changed. Select the text again.")
+        return ()
+    }
+    if ctx.status is .Pending { return () }
+    let .Some((meta, bytes)) = plugin_edit_current(st) else {
+        app_plugin_edit_stop(mut st, host, "Tool permissions changed. Edit cancelled.")
+        return ()
+    }
+    if seq == 0 || ctx.status is .Empty || ctx.status is .Unsupported || ctx.status is .NoGrant {
+        // Manual input never receives a stale Chat, clipboard or summon selection.
+        app_plugin_cancel_edit(mut st, host)
+        meta.edit_input = .Some("")
+        app_summon(mut st, mut vs, host, now_ns)
+        app_plugin_spawn_bytes(mut st, mut vs, host, meta, bytes.view_of(), now_ns)
+        let message = if ctx.status is .NoGrant && st.platform.is_macos() {
+            "Enable Accessibility in System Settings to edit selections."
+        } else { "Can’t read this selection. Paste text here to review." }
+        app_set_toast(mut st, message, now_ns)
+        return ()
+    }
+    if now_ns >= st.live.plugin_edit.deadline_ns || !plugin_edit_source_ok(ctx, seq) {
+        app_plugin_edit_stop(mut st, host, "Could not confirm a safe selection. Nothing sent.")
+        return ()
+    }
+    st.live.plugin_edit.stage = .Generating
+    st.live.plugin_edit.deadline_ns = now_ns + EDIT_REQUEST_NS
+    st.live.plugin_edit.source = ctx.selected_text.clone()
+    meta.edit_input = .Some(ctx.selected_text.clone())
+    app_plugin_spawn_bytes(mut st, mut vs, host, meta, bytes.view_of(), now_ns)
+    app_plugin_edit_started(mut st, host, now_ns)
+}
+
+priv fn app_plugin_edit_started(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Store, Input, Notify } {
+    if !(st.live.plugin_edit.stage is .Generating) { return () }
+    if !plugin_edit_owns(st) || st.live.plugin.inst is .None || st.live.plugin.req_map.len() != 1 ||
+        app_plugin_in_flight(st) != 1 || st.live.plugin.next_timer_ms is .Some {
+        app_plugin_edit_review(mut st, host, "No edit started. Reopen Switchblade to review.", now_ns)
+        return ()
+    }
+    st.live.plugin_edit.request_id = .Some(st.live.plugin.req_map[0].1)
+    host_ai_toast(host, "${st.live.plugin.title}…", 0)
+}
+
+/// The displayed detail is the source of truth. Never replace from an error,
+/// partial output, sanitized/truncated result or mixed line-ending conversion.
+priv fn plugin_edit_result(view: plugin.View, source: str) -> Option<str> {
+    let .Detail(d) = view else { return .None }
+    if !d.selection_result || d.loading || !d.error.is_empty() || std.text.trim(d.markdown).is_empty() ||
+        d.markdown.len() > EDIT_MAX_BYTES || plugin.sanitize_text(d.markdown, true) != d.markdown { return .None }
+    if !source.contains("\r") { return .Some(d.markdown.clone()) }
+    let rest = std.text.replace(source, "\r\n", "")
+    if rest.contains("\r") || rest.contains("\n") { return .None }
+    let crlf = std.text.replace(d.markdown, "\n", "\r\n")
+    if crlf.len() > EDIT_MAX_BYTES { .None } else { .Some(move crlf) }
+}
+
+priv fn app_plugin_edit_status(mut st: LauncherState, host: HostHandle, status: u64, now_ns: u64) needs { Http, Store, Input, Notify } {
+    if !(st.live.plugin_edit.stage is .Replacing) || status == 1 { return () }
+    // Terminal results are one-shot. The native host already released the pin.
+    if status == 2 {
+        st.live.plugin_edit.seq = 0
+        app_plugin_edit_stop(mut st, host, "Selection updated")
+    } else if status == 6 && st.platform.is_linux() {
+        // GTK's whole-buffer setter is irreversible. Keep the guest's original
+        // and result available briefly, without retaining editor authority.
+        app_plugin_edit_review(mut st, host, "Selection updated. Reopen within a minute to compare with the original.", now_ns)
+    } else if status == 0 {
+        app_plugin_edit_review(mut st, host, "Couldn’t apply. Reopen Switchblade to copy.", now_ns)
+    } else if status == 5 {
+        app_plugin_edit_review(mut st, host, "Reopen Switchblade to restore your clipboard.", now_ns)
+    } else {
+        app_plugin_edit_review(mut st, host, "Check the editor. Reopen Switchblade to review.", now_ns)
+    }
+}
+
+priv fn app_plugin_edit_response(mut st: LauncherState, host: HostHandle, instance: u64, request: u64, ev: HttpEvent, now_ns: u64) needs { Http, Store, Input, Notify, Extensions } {
+    if !(st.live.plugin_edit.stage is .Generating) || instance == 0 || st.live.plugin_edit.instance_id != instance ||
+        st.live.plugin_edit.request_id != .Some(request) || ev.kind is .Headers || ev.kind is .Chunk { return () }
+    if st.visible || !plugin_edit_owns(st) || st.live.plugin.inst is .None || st.live.plugin.suspended ||
+        !st.live.plugin.req_map.is_empty() || app_plugin_in_flight(st) != 0 || st.live.plugin.next_timer_ms is .Some ||
+        now_ns >= st.live.plugin_edit.deadline_ns || plugin_edit_current(st) is .None {
+        app_plugin_edit_stop(mut st, host, "Edit expired or cancelled")
+        return ()
+    }
+    let result = plugin_edit_result(st.live.plugin.view, st.live.plugin_edit.source)
+    if !(ev.kind is .Response) || ev.status != 200 || ev.rflags != 0 || result is .None {
+        app_plugin_edit_review(mut st, host, "Review needed. Reopen Switchblade for details.", now_ns)
+        return ()
+    }
+    let answer = result ?? return ()
+    if answer == st.live.plugin_edit.source {
+        app_plugin_edit_stop(mut st, host, "No changes needed")
+        return ()
+    }
+    st.live.plugin_edit.stage = .Replacing
+    st.live.plugin_edit.deadline_ns = now_ns + EDIT_CAPTURE_NS
+    let status = Input.ai_replace_selection(host, st.live.plugin_edit.seq, st.live.plugin_edit.source, answer)
+    app_plugin_edit_status(mut st, host, status, now_ns)
+}
+
+priv fn app_plugin_edit_wake(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) -> bool needs { AppServices, std.sys.Clock } {
+    match st.live.plugin_edit.stage {
+        .Idle => return false
+        .Capturing => {
+            let ctx = ContextAttachment.parse_wire(Input.ai_edit_context(host))
+            app_plugin_edit_captured(mut st, mut vs, host, ctx, now_ns)
+        }
+        .Replacing => {
+            let status = Input.ai_replace_status(host, st.live.plugin_edit.seq)
+            app_plugin_edit_status(mut st, host, status, now_ns)
+        }
+        .Generating | .Review => ()
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn plugin_edit_due(edit: PluginEdit, now_ns: u64) -> bool {
+    edit.deadline_ns != 0 && now_ns >= edit.deadline_ns
+}
+
+priv fn app_plugin_edit_tick(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
+    if !plugin_edit_due(st.live.plugin_edit, now_ns) { return () }
+    if st.live.plugin_edit.stage is .Capturing && st.live.plugin_edit.seq == 0 && !st.visible {
+        app_plugin_edit_captured(mut st, mut vs, host, ContextAttachment.empty(), now_ns)
+    } else if st.live.plugin_edit.stage is .Review || st.visible {
+        app_plugin_cancel_edit(mut st, host)
+    } else if st.live.plugin_edit.stage is .Replacing {
+        let status = Input.ai_replace_status(host, st.live.plugin_edit.seq)
+        if status == 1 {
+            app_plugin_edit_review(mut st, host, "Check the editor. Reopen Switchblade to review.", now_ns)
+        } else {
+            app_plugin_edit_status(mut st, host, status, now_ns)
+        }
+    } else {
+        app_plugin_edit_stop(mut st, host, "Edit timed out. Nothing changed.")
+    }
+}

@@ -251,6 +251,47 @@ priv fn ars_serve_http(mut st: LauncherState, mut vs: LauncherViewState, host: H
     }
 }
 
+test "Linux OpenCode paste commands show results and wait for explicit paste (#1595)" {
+    for visible in [false, true] {
+        provide { std.sys.Host, HttpSimStore, ClipboardSimStore, AppTest } {
+            provide { Http.Sim, Clipboard.Sim, Input.Stub(InputStubConfig { capture_seq: 9 }), Windows.None, Apps.None } {
+                let host = HostHandle { raw: 1 }
+                let vs = LauncherViewState.new()
+                let st = test_launcher(ViewMode.Root, false)
+                st.platform = Platform.Linux
+                st.visible = visible
+                st.home = ""
+                st.catalog.exts = ExtRegistry.demo_for(st.platform)
+                st.live.http.oc = tr_test_oc_state("http://127.0.0.1:49999", "")
+                let cmd = ExtRegistry.find_uri(st.catalog.exts, "ext:ai/fix-spelling-grammar") ?? { assert false; return () }
+                assert cmd.mode is ScriptMode.Paste
+                st.input.context_sel = if visible { "teh" } else { "stale" }
+                app_ai_launch(mut st, mut vs, host, cmd, "", 100)
+                if !visible {
+                    assert st.live.ai.awaiting is .Some
+                    let ctx = ContextAttachment.parse_wire("2\t0\tEditor\teditor\t\t\t3\t9\nteh")
+                    app_ai_on_context(mut st, mut vs, host, ctx, 200)
+                }
+                assert st.visible && st.mode is ViewMode.Chat && app_ai_result_open(st)
+                assert !st.live.ai.paste_live && st.chat.ctx.selected_text == "teh"
+                let _ = ars_serve_http(mut st, mut vs, host, 0, 300)
+                if !visible { app_hide(mut st, host) }
+                app_apply_opencode_ready(mut st, host, [
+                    OcEvent.TextEnded { msg_id: "msg_fix", ordinal: 0, text: "the" }, OcEvent.Idle,
+                ], 400)
+                assert st.visible == visible && st.chat.phase == ChatPhase.Complete
+                assert ChatState.last_assistant_text(st.chat) == "the" && ClipboardSimControl.writes().is_empty()
+                if visible {
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 500)
+                    let writes = ClipboardSimControl.writes()
+                    assert writes.len() == 1 && writes[0].tag == "paste" && writes[0].value == "the"
+                    assert !st.visible && !app_ai_result_open(st)
+                }
+            }
+        }
+    }
+}
+
 test "model badge keeps the AI command model after Continue in Chat (#996)" {
     for (cmd_model, want_badge) in [("acme/alpha-1", "Alpha One"), ("", "Beta Two")] {
         provide { std.sys.Host, HttpSimStore, AppTest } { provide { Http.Sim, Clipboard.None, Windows.None, Apps.None } {

@@ -755,6 +755,8 @@ test "Retina backing-scale sync_next_present, same-size live_relayout_cb Paint, 
             c_src.push("    if (s.tail != 4u || s.inbox[3].a != 2 || s.inbox[2].kind != EV_RESIZE) return 4;\n")
             c_src.push("    (void)sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_MOVE, .mods = 1, .a = 3 });\n")
             c_src.push("    if (s.tail != 5u || s.inbox[3].a != 2 || s.inbox[4].a != 3) return 5;\n")
+            c_src.push("    for (uint32_t i = s.tail; i < INBOX_CAP - 1u; ++i) if (!sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_KEY })) return 6;\n")
+            c_src.push("    if (sb_sh_inbox_push_locked(&s, (HostEvent){ .kind = EV_KEY }) || s.tail != INBOX_CAP - 1u) return 7;\n")
             c_src.push("    return 0;\n}\n")
             let td = std.r#test.TempDir.with_prefix("ui_resize_coalesce")?
             defer std.r#test.TempDir.close_quiet(move td)

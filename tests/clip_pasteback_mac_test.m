@@ -137,6 +137,9 @@ static FakePasteboard *g_fake_pb = nil;
 #include "desktop_clip_mac.m"
 #include "desktop_mac.m"
 
+static bool g_edit_busy;
+bool ax_edit_paste_busy(void) { return g_edit_busy; }
+
 static FakePasteboard *fresh_board(NSString *initial_text) {
     FakePasteboard *pb = [[FakePasteboard alloc] init];
     if (initial_text) {
@@ -158,6 +161,17 @@ int main(void) {
         assert(d != NULL);
         d->host = 11u;
         atomic_store(&g_desktop, d);
+
+        // Never overwrite a pending selection edit or even snapshot its payload.
+        {
+            FakePasteboard *pb = fresh_board(@"pending");
+            g_edit_busy = true;
+            assert(!desktop_paste_tx_write(d, true, NULL, ^bool(NSPasteboard *b) {
+                (void)b; abort();
+            }));
+            assert(pb.itemsReads == 0 && pb.clearCalls == 0);
+            g_edit_busy = false;
+        }
 
         // 0. Genuinely empty pasteboard (@[]) restores back to empty.
         {

@@ -229,9 +229,12 @@ static void test_wayland_secret(const char *root) {
     CHECK(access(logp, F_OK) != 0);
 
     // wl-copy 2.3+ with --sensitive -> passes --sensitive and feeds secret on stdin.
+    // The helper runs asynchronously. Publish the log only after cat has read
+    // stdin to EOF, so wait_for_file cannot accept the header alone.
     snprintf(script, sizeof(script),
              "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo '  --sensitive  mark sensitive'; exit 0; fi\n"
-             "{ printf 'ARGS:%%s\\nDATA:' \"$*\"; /bin/cat; } > '%s'\n", logp);
+             "log='%s'\n"
+             "{ printf 'ARGS:%%s\\nDATA:' \"$*\" && /bin/cat; } > \"$log.part\" && /bin/mv \"$log.part\" \"$log\"\n", logp);
     write_script(bin, "wl-copy", script);
     CHECK(switchblade_mac_clipboard_set_secret((const uint8_t *)"top-secret!", 11) == 1u);
     CHECK(wait_for_file(logp, 1000));

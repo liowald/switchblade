@@ -1,0 +1,390 @@
+/// Compiled guest integration. Build plugins/text-tools with build-plugin.sh.
+/// In a disposable source archive copy this to src/plugins/edit_flow_tests.blood
+/// and run scripts/test.sh src/plugins/edit_flow_tests.blood. Everything except
+/// the manifest and Wasm bytes runs against synthetic, in-memory services.
+namespace switchblade
+
+priv const FLOW_FIX: str = "ext:text-tools/fix-spelling-and-grammar"
+priv const FLOW_TOOLS: str = "ext:text-tools/tools"
+priv const FLOW_OPT: str = "ext:text-tools/optimize-prompt"
+
+pub layer Input.EditFlow: Input {
+    fn register_hotkey(host: HostHandle, keycode: u64, mods: u32, hotkey_id: u64) -> bool { let _ = host; let _ = keycode; let _ = mods; let _ = hotkey_id; true }
+    fn unregister_hotkey(host: HostHandle, hotkey_id: u64) { let _ = host; let _ = hotkey_id }
+    fn register_summon_hotkey(host: HostHandle, keycode: u64, mods: u32) -> bool { let _ = host; let _ = keycode; let _ = mods; true }
+    fn unregister_summon_hotkey(host: HostHandle) { let _ = host }
+    fn read_summon_hotkey(_host: HostHandle) -> str { "" }
+    fn read_hotkey_trigger(_host: HostHandle, _hotkey_id: u64) -> str { "" }
+    fn hotkey_recorder(host: HostHandle, enabled: bool) { let _ = host; let _ = enabled }
+    fn hyperkey_read_mapping(host: HostHandle) -> str { let _ = host; "" }
+    fn hyperkey_set(host: HostHandle, c: HyperkeyConfig, remap: HyperkeyRemap, marker: str, poll: bool) -> HyperkeyStatus { let _ = host; let _ = c; let _ = remap; let _ = marker; let _ = poll; HyperkeyStatus.Off }
+    fn spotlight_cmd_space_active() -> bool { false }
+    fn set_spotlight_cmd_space(enabled: bool) -> bool { let _ = enabled; true }
+    fn open_keyboard_shortcuts() { () }
+    fn ax_is_trusted() -> bool { true }
+    fn open_accessibility_settings() { () }
+    // An unrelated selection can have the same generation as the plugin capture.
+    fn ax_read_context(_host: HostHandle) -> str { "2\t2\tOther\torg.example.other\t\t\t5\t41\nwrong" }
+    fn ai_edit_context(host: HostHandle) -> str {
+        if host.raw == 3 { return "3\t2\tEditor\torg.example.editor\t\t\t0\t41\n" }
+        "2\t2\tEditor\torg.example.editor\t\t\t8\t41\nTeh cat."
+    }
+    fn permissions_status() -> u64 { 1 }
+    fn request_permission(host: HostHandle, kind: PermissionKind) { let _ = host; let _ = kind }
+    fn snippets_sync(host: HostHandle, tsv: str) -> bool { let _ = host; let _ = tsv; true }
+    fn snippets_pending(host: HostHandle) -> bool { let _ = host; false }
+    fn snippets_take(host: HostHandle, mut buf: [u8]) -> u64 { let _ = host; let _ = buf.len(); 0 }
+    fn snippets_apply(host: HostHandle, text: str, cursor_back: u64) -> bool { let _ = host; let _ = text; let _ = cursor_back; true }
+    fn ai_capture_selection(_host: HostHandle) -> u64 { 99 }
+    fn ai_edit_capture(_host: HostHandle) -> u64 { 41 }
+    fn ai_selection_handoff(_host: HostHandle, anchor: u64) -> u64 {
+        if anchor == 0 || anchor == std.u64.MAX { 40 } else if anchor == 40 { 41 } else { 0 }
+    }
+    fn ai_replace_selection(host: HostHandle, seq: u64, source: str, text: str) -> u64 {
+        if seq != 41 || source != "Teh cat." || text != "The cat." { return 3 }
+        if host.raw == 2 { 0 } else { 1 }
+    }
+    fn ai_replace_status(host: HostHandle, seq: u64) -> u64 {
+        if host.raw == 4 { return 3 }
+        if host.raw == 6 { return 5 }
+        if host.raw == 8 && seq == 41 { return 1 }
+        if host.raw == 9 && seq == 41 { return 3 }
+        if (host.raw == 7 || host.raw == 10) && seq == 41 { return 6 }
+        if seq == 41 { 2 } else { 0 }
+    }
+    fn ai_cancel_selection(host: HostHandle, seq: u64) -> bool {
+        // The successful panel handoff consumes token 40. Closing the panel
+        // must not cancel it first.
+        assert seq != 40
+        !(seq == 41 && host.raw >= 8 && host.raw <= 10)
+    }
+    fn ai_pin_target(host: HostHandle) -> bool { let _ = host; true }
+    fn ai_paste_back(host: HostHandle, text: str) -> bool { let _ = host; let _ = text; true }
+    fn menu_items_request(host: HostHandle, reuse: u64, prefetch: bool) -> str { let _ = host; let _ = reuse; let _ = prefetch; "" }
+    fn menu_items_read(host: HostHandle) -> str { let _ = host; "" }
+    fn menu_items_press(host: HostHandle, pid: u64, spec: str) -> bool { let _ = host; let _ = pid; let _ = spec; true }
+}
+
+pub layer Extensions.EditFlow: Extensions needs { std.sys.Fs } {
+    fn read_manifest(path: str) -> str {
+        if path != "/fixture/text-tools/switchblade.toml" { return "" }
+        std.sys.Fs.read_text("plugins/text-tools/switchblade.toml") ?? ""
+    }
+    fn read_wasm(path: str) -> Vec<u8> {
+        if path != "/fixture/text-tools/plugin.wasm" { return [] }
+        std.sys.Fs.read("plugins/text-tools/plugin.wasm") ?? []
+    }
+    fn verify_app_bundle(app_path: str) -> bool { let _ = app_path; false }
+    fn resolve_exec(bin: str, app_path: str) -> str { let _ = bin; let _ = app_path; "" }
+    fn run_argv(host: HostHandle, tag: str, argv: Vec<str>, mode_code: u64, ctx: ExtRunContext) -> bool {
+        let _ = host; let _ = tag; let _ = argv; let _ = mode_code; let _ = ctx; false
+    }
+    fn open_url(url: str) -> bool { ext_url_allowed(url) }
+    fn scan_scripts_raw(dir: str, cap: u64) -> str { let _ = dir; let _ = cap; "" }
+    fn run_script(host: HostHandle, path: str, mode_code: u64, ctx: ScriptRunContext) -> bool {
+        let _ = host; let _ = path; let _ = mode_code; let _ = ctx; false
+    }
+    fn script_read(host: HostHandle) -> str { let _ = host; "" }
+}
+
+pub layer Store.EditFlow: Store needs { std.sys.Fs } {
+    fn read_private_checked(path: str) -> ConfigRead {
+        if !path.ends_with("/selection-edits.tsv") { return .Missing }
+        let wasm = std.sys.Fs.read("plugins/text-tools/plugin.wasm") ?? []
+        let manifest = std.sys.Fs.read("plugins/text-tools/switchblade.toml") ?? []
+        let w = if path.starts_with("/old-module/") { std.text.repeat("0", 64) } else { std.enc.hex_32(std.crypto.sha256(wasm.view_of())) }
+        let m = if path.starts_with("/old-manifest/") { std.text.repeat("0", 64) } else { std.enc.hex_32(std.crypto.sha256(manifest.view_of())) }
+        .Text { text: "$FLOW_FIX\t$EDIT_ORIGIN\t$w\t$m\n$FLOW_OPT\t$EDIT_ORIGIN\t$w\t$m\n" }
+    }
+    fn write_config(_home: str, _name: str, _text: str) -> bool { false }
+    fn read_private(_path: str) -> str { "" }
+    fn write_private(_path: str, _text: str) -> bool { false }
+    fn read_private_bytes(_path: str) -> BytesRead { .Missing }
+    fn write_private_bytes(_path: str, _data: [u8]) -> bool { false }
+    fn unlink(_path: str) {}
+}
+
+pub layer EditFlow = { Input.EditFlow, Extensions.EditFlow, Store.EditFlow, Http.Sim, Clipboard.None }
+
+priv fn flow_state(p: Platform) -> LauncherState needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text("plugins/text-tools/switchblade.toml") ?? ""
+    let parsed = parse_ext_manifest(txt, true)
+    let st = test_launcher(ViewMode.Root, false)
+    st.home = "/fixture"
+    st.platform = p
+    st.visible = true
+    st.input.context_sel = "stale"
+    let seen: Map<str, bool> = Map.new()
+    if parsed.ok {
+        let _ = ExtRegistry.register_manifest(mut st.catalog.exts, mut seen, parsed.manifest, .UserExt, "/fixture/text-tools/switchblade.toml", "", "")
+    }
+    st
+}
+
+priv fn flow_reply(id: u64, answer: str) -> HttpEvent {
+    let encoded = std.json.encode<str>(answer)
+    let content = std.json.encode<str>("{\"edited_text\":$encoded}")
+    let body = "{\"model\":\"qwen/qwen3.5-9b\",\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":$content}}]}"
+    sim_http_resp(id, 200, body, 0)
+}
+
+test "search ranks the named writing and note commands ahead of other apps" {
+    provide { std.sys.Host, AppTest } {
+        let reg = ExtRegistry.demo()
+        let seen: Map<str, bool> = Map.new()
+        for pack in ["notes", "text-tools"] {
+            let text = std.sys.Fs.read_text("plugins/$pack/switchblade.toml") ?? ""
+            let parsed = parse_ext_manifest(text, true)
+            assert parsed.ok
+            assert ExtRegistry.register_manifest(mut reg, mut seen, parsed.manifest, .UserExt, "/fixture/$pack/switchblade.toml", "", "")
+        }
+        for p in [Platform.MacOS, Platform.Linux] {
+            let ctx = RootQueryContext { now_s: 1764590400, platform: p, exts: reg.items.clone() }
+            for (q, key) in [
+                ("notes", "ext:notes/notes"), ("Raycast Notes", "ext:notes/notes"), ("Search Notes", "ext:notes/notes"),
+                ("New Note", "ext:notes/new-note"), ("Create Note", "ext:notes/new-note"),
+                ("Daily Note", "ext:notes/daily-note"), ("Create Daily Note", "ext:notes/daily-note"),
+                ("fix", FLOW_FIX), ("fixed spelling", FLOW_FIX), ("fix spelling", FLOW_FIX),
+                ("Fix Spelling and Grammar", FLOW_FIX), ("Optimize", FLOW_OPT), ("Optimize Prompt", FLOW_OPT),
+                ("AI Text Tools", FLOW_TOOLS),
+            ] {
+                let rows = build_root_rows(CatalogIndex.demo(), SearchIndex.from_entries([]), builtin_commands_for(p), [], demo_quicklinks(),
+                    [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+                assert !rows.is_empty()
+                if rows[0].uri_key != key { std.sys.Stdio.eprintln("$q matched ${rows[0].uri_key} instead of $key") }
+                assert rows[0].uri_key == key
+            }
+        }
+    }
+}
+
+test "a changed installation gets neither a menu prefill nor a direct request" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        for home in ["/old-module", "/old-manifest"] {
+            let host = HostHandle { raw: 1 }
+            let st = flow_state(.MacOS)
+            st.home = home.clone()
+            let vs = LauncherViewState.new()
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_TOOLS, 1)
+            assert st.live.plugin.inst is .None && !st.live.plugin.error_msg.is_empty()
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_FIX, 2)
+            assert app_plugin_edit_wake(mut st, mut vs, host, 3)
+            assert st.live.plugin.inst is .None && st.live.plugin_edit.stage is .Idle
+            assert HttpSimControl.requests().is_empty()
+        }
+    } }
+}
+
+test "control requests and review input do not submit the selection" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        let host = HostHandle { raw: 1 }
+        let st = flow_state(.MacOS)
+        let vs = LauncherViewState.new()
+        let raw = "{\"op\":\"run\",\"query\":\"$FLOW_FIX\",\"reveal\":true}"
+        let reply = ctl_dispatch_live(mut st, mut vs, host, raw, 1)
+        assert ctl_response_is_ok(reply) && !st.rt.ctl_running_row
+        assert st.visible && st.live.plugin.view is .Form && st.live.plugin_edit.stage is .Idle
+        assert HttpSimControl.requests().is_empty()
+        app_run_ext_hotkey(mut st, mut vs, host, FLOW_TOOLS, 2)
+        app_plugin_trigger_action(mut st, host, "preview", "fix-spelling-and-grammar", "", 3)
+        assert st.visible && st.live.plugin.view is .Form && st.live.plugin_edit.stage is .Idle
+        assert HttpSimControl.requests().is_empty()
+    } }
+}
+
+test "Linux panel without a valid editor token asks for input without reading another app" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        let host = HostHandle { raw: 1 }
+        for anchor in [0u64, 39] {
+            HttpSimControl.reset()
+            let st = flow_state(.Linux)
+            st.live.plugin_anchor = anchor
+            let vs = LauncherViewState.new()
+            let .Some(cmd) = ExtRegistry.find_uri(st.catalog.exts, FLOW_FIX) else { assert false; return }
+            app_run_ext_cmd(mut st, mut vs, host, cmd.id, false, 1)
+            assert !st.visible && st.live.plugin_anchor == 0 && st.live.plugin_edit.seq == 0
+            app_plugin_edit_tick(mut st, mut vs, host, 100_000_000)
+            assert st.visible && st.live.plugin.view is .Form && HttpSimControl.requests().is_empty()
+            assert plugin_form_submission(st.live.plugin)[0].value == .Text("")
+        }
+    } }
+}
+
+// Exercise the same two control requests the desktop helper sends. Neither
+// request, nor the subsequent typing, may authorize an edit without Return.
+priv fn flow_open_tools(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, route: str) needs { AppServices, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    st.visible = false
+    let picker = route.starts_with("tools-")
+    let request = if picker { "{\"op\":\"run\",\"query\":\"$FLOW_TOOLS\",\"reveal\":true}" } else { ctl_op_req_json("toggle") }
+    let reply = ctl_dispatch_live(mut st, mut vs, host, request, 1)
+    assert ctl_response_is_ok(reply) && st.visible && !st.rt.ctl_running_row
+    app_show_panel(mut st, host)
+    if st.platform.is_linux() { assert st.live.plugin_anchor == 40 }
+    if picker { assert st.mode is .Plugin && st.live.plugin.view is .List }
+    else { assert st.mode is .Root }
+    let query = if route.ends_with("-fix") { "fix spelling" } else { "optimize prompt" }
+    for i: u64 in 0..query.len() {
+        app_handle_text(mut st, mut vs, host, query.byte(i).to_i32(), i + 2)
+    }
+    assert st.visible && st.live.plugin_edit.stage is .Idle
+}
+
+test "compiled guest edits from search, AI Text Tools or direct shortcut on both desktop hosts" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        let host = HostHandle { raw: 1 }
+        for p in [Platform.MacOS, Platform.Linux] {
+            for route in ["search", "picker", "shortcut", "toggle-fix", "toggle-opt", "tools-fix", "tools-opt"] {
+                HttpSimControl.reset()
+                let st = flow_state(p)
+                let vs = LauncherViewState.new()
+                let .Some(cmd) = ExtRegistry.find_uri(st.catalog.exts, FLOW_FIX) else { assert false; return }
+                if p.is_linux() && (route == "search" || route == "picker") {
+                    st.visible = false
+                    app_summon(mut st, mut vs, host, 0)
+                    app_show_panel(mut st, host)
+                    assert st.live.plugin_anchor == 40
+                }
+                if route == "search" {
+                    app_run_ext_cmd(mut st, mut vs, host, cmd.id, false, 1)
+                } else if route == "picker" {
+                    app_run_ext_hotkey(mut st, mut vs, host, FLOW_TOOLS, 1)
+                    assert st.mode is .Plugin && st.live.plugin.view is .List
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 2)
+                    assert st.visible && st.live.plugin_edit.stage is .Idle && st.live.plugin.view is .List
+                    assert HttpSimControl.requests().is_empty()
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 3)
+                } else if route == "shortcut" {
+                    st.visible = false
+                    app_run_ext_hotkey(mut st, mut vs, host, FLOW_OPT, 1)
+                } else {
+                    flow_open_tools(mut st, mut vs, host, route)
+                    assert HttpSimControl.requests().is_empty()
+                    app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 30)
+                    assert st.live.plugin_edit.uri == (if route.ends_with("-fix") { FLOW_FIX } else { FLOW_OPT })
+                }
+                assert !st.visible && st.live.plugin_anchor == 0
+                app_plugin_edit_tick(mut st, mut vs, host, 100_000_000)
+                assert st.live.plugin_edit.stage is .Capturing && st.live.plugin_edit.seq == 41
+                assert app_plugin_edit_wake(mut st, mut vs, host, 110_000_000)
+                assert st.live.plugin_edit.stage is .Generating
+                assert st.live.plugin_edit.source == "Teh cat." && st.live.plugin.instance_id > 0
+                let sent = HttpSimControl.requests()
+                assert sent.len() == 1 && sent[0].url == "$EDIT_ORIGIN/v1/chat/completions"
+                assert sent[0].flags == HTTP_NO_REDIRECT && sent[0].body_len > 0
+                HttpSimControl.push_event(flow_reply(sent[0].req_id, "The cat."), false)
+                HttpSimControl.push_event(flow_reply(sent[0].req_id, "duplicate"), true)
+                app_http_on_ready(mut st, mut vs, host, 120_000_000)
+                assert !st.visible && st.live.plugin_edit.stage is .Replacing
+                assert app_plugin_edit_wake(mut st, mut vs, host, 130_000_000)
+                assert st.live.plugin_edit.stage is .Idle && st.live.plugin.inst is .None
+                assert st.live.plugin.view is .None && st.live.plugin_edit.source.is_empty()
+                assert !st.visible && HttpSimControl.requests().len() == 1
+            }
+        }
+    } }
+}
+
+test "a GTK edit offers the original on one explicit summon and drops it after a minute" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        for expired in [false, true] {
+            HttpSimControl.reset()
+            let st = flow_state(.Linux)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: 7 }
+            st.visible = false
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_FIX, 1)
+            assert app_plugin_edit_wake(mut st, mut vs, host, 2)
+            let sent = HttpSimControl.requests()
+            assert sent.len() == 1
+            HttpSimControl.push_event(flow_reply(sent[0].req_id, "The cat."), true)
+            app_http_on_ready(mut st, mut vs, host, 3)
+            assert st.live.plugin_edit.stage is .Replacing && app_plugin_edit_wake(mut st, mut vs, host, 4)
+            assert !st.visible && st.live.plugin_edit.stage is .Review && st.live.plugin_edit.seq == 0
+            assert st.live.plugin_edit.source.is_empty() && st.live.plugin_edit.deadline_ns == EDIT_REVIEW_NS + 4
+            if expired {
+                app_plugin_edit_tick(mut st, mut vs, host, EDIT_REVIEW_NS + 4)
+                assert st.live.plugin_edit.stage is .Idle && st.live.plugin.inst is .None
+            } else {
+                let reply = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("toggle"), 5)
+                assert ctl_response_is_ok(reply) && st.visible && st.mode is .Plugin
+                assert st.live.plugin_edit.stage is .Idle
+                app_plugin_trigger_action(mut st, host, "compare", "", "", 6)
+                assert st.live.plugin.view is .Detail(d) && d.markdown.contains("Teh cat.") && d.markdown.contains("The cat.")
+                app_plugin_trigger_action(mut st, host, "edit", "", "", 7)
+                assert st.live.plugin.view is .Form && plugin_form_submission(st.live.plugin)[0].value == .Text("Teh cat.")
+                app_handle_key(mut st, mut vs, host, KEY_RETURN, MOD_REPEAT, 8)
+                assert st.live.plugin.view is .Form
+            }
+            assert HttpSimControl.requests().len() == 1
+        }
+    } }
+}
+
+test "summoning across a GTK write keeps its original if the write can no longer be cancelled" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        // A cancellable request, a committed write, an uncertain receipt and a verified one.
+        for h: u64 in 7..11 {
+            HttpSimControl.reset()
+            let st = flow_state(.Linux)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: h }
+            st.visible = false
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_FIX, 1)
+            assert app_plugin_edit_wake(mut st, mut vs, host, 2)
+            let sent = HttpSimControl.requests()
+            assert sent.len() == 1
+            HttpSimControl.push_event(flow_reply(sent[0].req_id, "The cat."), true)
+            app_http_on_ready(mut st, mut vs, host, 3)
+            assert st.live.plugin_edit.stage is .Replacing
+            let reply = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("toggle"), 4)
+            assert ctl_response_is_ok(reply) && st.visible
+            assert st.live.plugin_edit.stage is .Idle && st.live.plugin_edit.seq == 0
+            if h == 7 {
+                assert st.live.plugin.inst is .None && st.mode is .Root
+                continue
+            }
+            assert st.mode is .Plugin && st.live.plugin.view is .Detail(d) && d.markdown == "The cat."
+            assert !app_plugin_edit_wake(mut st, mut vs, host, 5)
+            app_plugin_trigger_action(mut st, host, "compare", "", "", 6)
+            assert st.live.plugin.view is .Detail(d) && d.markdown.contains("Teh cat.") && d.markdown.contains("The cat.")
+            assert HttpSimControl.requests().len() == 1
+        }
+    } }
+}
+
+test "compiled guest never pastes a refused edit and preserves a private review only until the next summon" {
+    provide { std.sys.Host, HttpSimStore, AppTest } { provide { EditFlow } {
+        for h: u64 in 1..7 {
+            HttpSimControl.reset()
+            let st = flow_state(.MacOS)
+            let vs = LauncherViewState.new()
+            let host = HostHandle { raw: h }
+            app_run_ext_hotkey(mut st, mut vs, host, FLOW_FIX, 1)
+            assert app_plugin_edit_wake(mut st, mut vs, host, 2)
+            if h == 3 {
+                assert st.visible && st.live.plugin.view is .Form && HttpSimControl.requests().is_empty()
+                assert plugin_form_submission(st.live.plugin)[0].value == .Text("")
+                continue
+            }
+            let sent = HttpSimControl.requests()
+            assert sent.len() == 1
+            if h == 1 { app_summon(mut st, mut vs, host, 3) }
+            let answer = if h == 5 { "Teh cat." } else { "The cat." }
+            HttpSimControl.push_event(flow_reply(sent[0].req_id, answer), true)
+            app_http_on_ready(mut st, mut vs, host, 4)
+            if h == 1 {
+                assert st.visible && st.live.plugin_edit.stage is .Idle && st.live.plugin.inst is .None
+                assert HttpSimControl.cancelled_ids().len() == 1
+            } else if h == 5 {
+                assert !st.visible && st.live.plugin_edit.stage is .Idle && st.live.plugin.inst is .None
+            } else {
+                if h == 4 || h == 6 { assert app_plugin_edit_wake(mut st, mut vs, host, 5) }
+                assert !st.visible && st.live.plugin_edit.stage is .Review && st.live.plugin_edit.seq == 0
+                let reply = ctl_dispatch_live(mut st, mut vs, host, ctl_op_req_json("toggle"), 6)
+                assert ctl_response_is_ok(reply)
+                assert st.visible && st.mode is .Plugin && st.live.plugin.view is .Detail(d) && d.markdown == "The cat."
+                assert st.live.plugin_edit.stage is .Idle
+            }
+        }
+    } }
+}

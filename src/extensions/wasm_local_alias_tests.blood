@@ -64,7 +64,7 @@ priv fn wla_build_check_plugin(extra_i32_locals: u32, body: [u8], input: i32, ex
     out
 }
 
-priv fn wla_matches(extra_i32_locals: u32, body: [u8], input: i32, expected: i32) -> bool needs { plugin.host.Entropy } {
+priv fn wla_matches(extra_i32_locals: u32, body: [u8], input: i32, expected: i32) -> bool needs { plugin.host.Entropy, plugin.host.KvWriter } {
     let wasm = wla_build_check_plugin(extra_i32_locals, body, input, expected)
     let ctx = plugin.InitContext {
         trigger: .Command { name: "show", arg: "" },
@@ -94,7 +94,7 @@ priv fn wla_matches(extra_i32_locals: u32, body: [u8], input: i32, expected: i32
 }
 
 test "plugin host preserves local.get stack values across block, loop, if, and else (#795)" {
-    provide { plugin.host.Entropy.Deterministic } {
+    provide { plugin.host.Entropy.Deterministic, plugin.host.KvWriter.Memory } {
         // Loop countdown using local.tee.
         let loop_down: [u8; 17] = [
             0x20, 0x00,

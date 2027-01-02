@@ -671,7 +671,11 @@ test "explicit Cmd+V uses the paste read path while history polling and context 
 
         // Clipboard.Live routes only explicit paste reads to ReadClipboardForPaste.
         let svc = std.sys.Fs.read_text("src/host/clipboard_service.blood")?
-        assert svc.contains("clip_flatten_line(clip_live_read_paste(host))")
+        let desktop = std.sys.Fs.read_text("src/host/host_desktop.blood")?
+        assert svc.contains("fn read_paste_line(host: HostHandle) -> str {\n        clip_live_read_paste(host)")
+        assert svc.contains("fn read_paste_text(host: HostHandle) -> str {\n        clip_live_read_paste(host)")
+        assert desktop.contains("clip_flatten_line(Clipboard.read_paste_line(host))")
+        assert desktop.contains("fn host_read_paste_first_line(host: HostHandle) -> str needs { Clipboard } {\n    let raw = Clipboard.read_paste_line(host)")
         assert svc.contains("host_read_str(HostReadOp.ReadClipboardForPaste, host.raw, CLIP_CONTEXT_READ_CAP, false)")
         assert !svc.contains("ReadClipboardForPaste, host.raw, 4096, true")
         assert svc.contains("host_read_str(HostReadOp.ReadClipboard, host.raw, CLIP_CONTEXT_READ_CAP, false)")

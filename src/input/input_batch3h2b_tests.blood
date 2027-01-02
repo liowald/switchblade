@@ -291,6 +291,7 @@ test "word and line backspace work in combo, layout, model picker, Open In, and 
             title: "Notes",
             view: .Form(plugin.FormView { title: "Notes", submit_label: "Save", fields: [area] }),
         }
+        plugin_sync_form(mut st_p.live.plugin)
         b3h2b_type(mut st_p, mut vs_p, host, "first second")
         app_handle_key(mut st_p, mut vs_p, host, KEY_BACKSPACE, MOD_ALT, 220)
         let after = match plugin_form_get_value(st_p.live.plugin, "body") { .Some(.Text(s)) => s, _ => "" }

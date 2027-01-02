@@ -2,6 +2,27 @@
 // copies at or above 64 KiB are not recorded as new entries when recording resumes.
 // Included by tests/perf_audio_linux_test.c.
 
+static void test_headless_clipboard(const char *imgs, const char *png, const char *logp) {
+    uint8_t buf[256], out[512];
+    // No clipboard backend may run for an invalid or headless window, even
+    // before the watcher knows whether this compositor supports data control.
+    for (uint64_t host = 0; host <= 1; host++) {
+        g_test_headless = host != 0u;
+        CHECK(switchblade_mac_clipboard_sync(host) == 0u);
+        CHECK(switchblade_mac_read_clipboard(host, buf, sizeof(buf)) == 0u);
+        CHECK(switchblade_mac_read_clipboard_for_paste(host, buf, sizeof(buf)) == 0u);
+        CHECK(switchblade_mac_clipboard_poll(host, buf, sizeof(buf)) == 0u);
+        CHECK(switchblade_mac_clipboard_poll_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+        CHECK(switchblade_mac_read_clipboard_image(host, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+        CHECK(switchblade_mac_write_clipboard(host, (const uint8_t *)"test", 4u) == 0u);
+        CHECK(switchblade_mac_write_clipboard_image(host, (const uint8_t *)png, strlen(png)) == 0u);
+        CHECK(switchblade_mac_write_clipboard_file(host, (const uint8_t *)png, strlen(png)) == 0u);
+        CHECK(count_lines(logp) == 0);
+    }
+    printf("PASS test_headless_clipboard (no tool calls)\n");
+    g_test_headless = false;
+}
+
 static void write_clip_payload(const char *path, const uint8_t *data, size_t len) {
     FILE *fp = fopen(path, "wb");
     CHECK(fp != NULL);
@@ -63,6 +84,14 @@ static void test_clip_sync_cap(const char *root) {
         CHECK(switchblade_mac_clipboard_sync(1) == 1u);
         sleep_ms(135);
         CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+        if (len < poll_cap) {
+            // A same-length copy differing only in the last byte records exactly once.
+            payload[len - 1u] = 'b';
+            write_clip_payload(payload_path, payload, len);
+            CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == len);
+            CHECK(memcmp(after, payload, len) == 0);
+            CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+        }
     }
 
     // 2. Subsequent new copy of the same 65,536-byte length is recorded.
@@ -149,6 +178,48 @@ static void test_clip_sync_cap(const char *root) {
     sleep_ms(135);
     CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
     CHECK(switchblade_mac_clipboard_poll_image(1, (const uint8_t *)imgs, strlen(imgs), out, sizeof(out)) == 0u);
+
+    // 9. An authoritative watcher distinguishes identical copies, even after a failed sync.
+    setenv("SB_TYPES", "text/plain;charset=utf-8\\n", 1);
+    write_clip_payload(payload_path, payload, poll_cap - 1u);
+    g_test_gen = 8; g_test_exact = true;
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+    g_test_gen++;
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == poll_cap - 1u);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+    CHECK(unlink(payload_path) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    write_clip_payload(payload_path, payload, poll_cap - 1u);
+    g_test_gen++;
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == poll_cap - 1u);
+    g_test_gen = 0; g_test_exact = false;
+
+    // 10. Without a generation, recovery cannot count as a new copy.
+    CHECK(unlink(payload_path) == 0);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    write_clip_payload(payload_path, payload, poll_cap - 1u);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+    write_clip_payload(payload_path, payload, 5u);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 5u);
+    CHECK(memcmp(after, payload, 5u) == 0);
+
+    // 11. A successful empty read allows the very next copy through.
+    write_clip_payload(payload_path, payload, 0u);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    write_clip_payload(payload_path, payload, 5u);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 5u);
+
+    // 12. Resume inside the previous empty MIME snapshot's cache window.
+    setenv("SB_TYPES", "", 1);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
+    setenv("SB_TYPES", "text/plain;charset=utf-8\\n", 1);
+    CHECK(switchblade_mac_clipboard_sync(1) == 1u);
+    sleep_ms(135);
+    CHECK(switchblade_mac_clipboard_poll(1, after, poll_cap) == 0u);
 
     free(after);
     free(payload);

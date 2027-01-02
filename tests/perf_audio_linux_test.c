@@ -5,6 +5,7 @@
 //   clang -std=c11 -O2 -Wall -Wextra -Werror -DSB_CLIP_WATCH_TEST_HOOK \
 //     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
 //     tests/perf_audio_linux_test.c libs/gui2/linux/os_linux.c libs/gui2/linux/os_linux_clip.c \
+//     libs/switchblade_host/mac/clip_blob_mem.c \
 //     libs/gui2/linux/os_linux_scripts_tools.c libs/gui2/linux/text_linux.c \
 //     libs/gui2/linux/text_linux_fallback.c libs/gui2/linux/icon_linux.c \
 //     $(pkg-config --cflags --libs freetype2 harfbuzz fontconfig cairo xcb wayland-client) \
@@ -24,9 +25,9 @@
     } \
 } while (0)
 
-// Minimal stubs for shell/wm/http symbols referenced by os_linux*.c.
+// Only handle 1 can represent a live window, backed by the fake clipboard tools.
 static bool g_test_headless = true;
-bool gui2_linux_shell_is_headless(uint64_t host) { (void)host; return g_test_headless; }
+bool gui2_linux_shell_is_headless(uint64_t host) { return host != 1u || g_test_headless; }
 uint64_t gui2_linux_shell_set_panel_height(uint64_t host, uint64_t h_pt, bool sync_tx) {
     (void)host; (void)h_pt; (void)sync_tx; return 1uLL;
 }
@@ -342,6 +343,8 @@ static void test_fc_face_index(void) {
     printf("PASS test_fc_face_index\n");
 }
 
+#include "clip_sync_cap_test_cases.h"
+
 // ---- 2. Event-driven clipboard polling ----
 static void test_clip_gen_gate(const char *root) {
     char bin[256], imgs[256], png[256], logp[256], script[1024];
@@ -365,7 +368,8 @@ static void test_clip_gen_gate(const char *root) {
              "  *) printf '%%s' \"$SB_TEXT\" ;;\n"
              "esac\n", logp, png);
     write_script(bin, "wl-paste", script);
-    write_script(bin, "wl-copy", "#!/bin/sh\n/bin/cat >/dev/null\n");
+    snprintf(script, sizeof(script), "#!/bin/sh\necho copy >> '%s'\n/bin/cat >/dev/null\n", logp);
+    write_script(bin, "wl-copy", script);
 
     setenv("PATH", bin, 1);
     setenv("WAYLAND_DISPLAY", "wayland-test", 1);
@@ -375,6 +379,7 @@ static void test_clip_gen_gate(const char *root) {
     setenv("SB_TEXT", "alpha", 1);
 
     uint8_t buf[256], out[512];
+    test_headless_clipboard(imgs, png, logp);
 
     // Baseline (no watcher: gen = 0): 5 idle ticks spaced past the 120ms inspect cache TTL.
     g_test_gen = 0; g_test_exact = false;
@@ -416,6 +421,9 @@ static void test_clip_gen_gate(const char *root) {
     // Self-write suppression (gen = 3): suppressed, then 0 spawns on subsequent ticks.
     setenv("SB_TEXT", "self-val", 1);
     CHECK(switchblade_mac_write_clipboard(1, (const uint8_t *)"self-val", 8u) == 1u);
+    // The writer detaches after accepting the input pipe. Wait for its actual exec.
+    for (int i = 0; i < 100 && count_lines(logp) == 0; i++) sleep_ms(5);
+    CHECK(count_lines(logp) == 1);
     g_test_gen = 3;
     CHECK(switchblade_mac_clipboard_poll(1, buf, sizeof(buf)) == 0u);
     unlink(logp);
@@ -771,7 +779,6 @@ static void test_reduced_motion(const char *root) {
 }
 
 #include "atlas_linux_test_cases.h"
-#include "clip_sync_cap_test_cases.h"
 #include "wl_clip_offer_test_cases.h"
 
 int main(void) {

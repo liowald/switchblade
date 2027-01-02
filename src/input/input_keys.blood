@@ -57,11 +57,7 @@ priv fn app_handle_tab(mut st: LauncherState, mut vs: LauncherViewState, host: H
                 }
             }
             RootTabTarget.ExtSubmit => app_exec_root_action(mut st, mut vs, host, 0, RowActionKind.RunExtension, now_ns)
-            RootTabTarget.ExtEnterArg { id } => {
-                if id < st.catalog.exts.items.len() {
-                    app_run_ext_cmd(mut st, mut vs, host, ExtCmdId { raw: id.to_u32() }, true, now_ns)
-                }
-            }
+            RootTabTarget.ExtEnterArg { .. } => app_exec_root_action(mut st, mut vs, host, st.selected, RowActionKind.StageExtArg, now_ns)
             RootTabTarget.PluginComplete => {
                 if st.selected < st.rows.len() && st.rows[st.selected].plugin_completion.len() > 0 {
                     let comp = st.rows[st.selected].plugin_completion.clone()
@@ -378,10 +374,13 @@ priv fn app_try_cmd_chord(mut st: LauncherState, mut vs: LauncherViewState, host
         st.dirty = true
     } else if m.only_cmd() && key == 'v' && !st.demo && !(st.mode is ViewMode.AppIcon | ViewMode.SystemMonitor | ViewMode.Speedtest | ViewMode.Uninstall) {
         st.live.strip_sel = .None
-        let multiline = st.mode is ViewMode.Plugin && plugin_form_focused_is_textarea(st.live.plugin)
-        let pasted = if multiline { host_read_paste_text(host) } else { host_read_paste_line(host) }
+        if st.mode is ViewMode.Plugin && (st.live.plugin.pending_confirm is .Some || (!plugin_is_form(st.live.plugin) && !plugin_has_search(st.live.plugin))) { return true }
+        // The multiline editor handles its own paste. Never send subsequent
+        // clipboard lines to a plugin's single-line field or secret.
+        let form = st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin)
+        let pasted = if form { host_read_paste_first_line(host) } else { host_read_paste_line(host) }
         if pasted.len() > 0 {
-            if st.mode is ViewMode.Plugin && plugin_is_form(st.live.plugin) {
+            if form {
                 app_plugin_form_insert(mut st, host, pasted, now_ns)
             } else if !(st.mode is ViewMode.Plugin) || plugin_has_search(st.live.plugin) {
                 app_commit_query_edit(mut st, mut vs, host, ti_replace_sel(st.query, st.input.query_cursor, st.input.query_anchor, pasted))
@@ -585,6 +584,8 @@ priv fn app_handle_key(mut st: LauncherState, mut vs: LauncherViewState, host: H
     } else if st.input.preedit.marked.len() > 0 && !m.cmd {
         // Active IME composition owns editing, navigation, and Control keys; clear only if bare Escape fell through.
         if !m.ctrl && key == KEY_ESCAPE { app_discard_query_preedit(mut st, host) }
+    } else if st.mode is ViewMode.Plugin && app_plugin_area_key(mut st, host, key, m, now_ns) {
+        ()
     } else if st.mode is ViewMode.Storage && st.query.len() == 0 && (key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_ESCAPE) {
         if key == KEY_ESCAPE && !st.storage.cleanup.reviewing && st.storage.parents.len() == 0 {
             app_escape_to_root(mut st, mut vs, host)

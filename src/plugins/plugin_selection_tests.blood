@@ -1,0 +1,118 @@
+/// Exercise the direct shortcut race using only synthetic context messages and mock hosts.
+namespace switchblade
+
+test "plugin local dates use the launch instant including daylight saving and reject invalid timestamps" {
+    provide { DttNewYorkClock } {
+        let summer = days_from_civil(2026, 7, 1) * DT_DAY_S
+        let winter = days_from_civil(2027, 1, 1) * DT_DAY_S
+        assert plugin_local_date((summer + 4 * 3600) * 1000 - 1) == "2026-06-30"
+        assert plugin_local_date((summer + 4 * 3600) * 1000) == "2026-07-01"
+        assert plugin_local_date((winter + 4 * 3600) * 1000) == "2026-12-31"
+        assert plugin_local_date((winter + 5 * 3600) * 1000) == "2027-01-01"
+        assert plugin_local_date(std.i64.MAX) == ""
+    }
+}
+
+priv fn prefill_fixture() -> LauncherState needs { TextMeasure } {
+    let st = area_fixture("", false)
+    st.platform = Platform.MacOS
+    st.panel.pending_show = true
+    st.live.plugin.grants = plugin.Grants { selection: true, sensitive: true, selection_field: "body" }
+    st.live.plugin.prefill = plugin_launch_prefill(st, st.live.plugin.grants, false)
+    st
+}
+
+test "a late desktop selection seeds an empty focused area once, after presentation" {
+    provide { std.sys.Host, AppTest } {
+        let st = prefill_fixture()
+        let vs = LauncherViewState.new()
+        let host = HostHandle { raw: 0 }
+        assert st.live.plugin.prefill is .Waiting
+        app_apply_context_ready(mut st, mut vs, host, bk_ctx_wire("old"), 1)
+        assert st.live.plugin.prefill is .Waiting && plugin_form_submission(st.live.plugin)[0].value == .Text("")
+        st.panel.pending_show = false
+        app_apply_context_ready(mut st, mut vs, host, bk_ctx_wire("Grüße\r\nagain"), 2)
+        assert st.live.plugin.prefill is .Idle
+        app_apply_context_ready(mut st, mut vs, host, bk_ctx_wire("too late"), 3)
+        assert plugin_form_submission(st.live.plugin)[0].value == .Text("Grüße\nagain")
+        assert !plugin.event_is_user_gesture(.FieldChange { id: "body", value: .Text("test") })
+    }
+}
+
+test "a picker can present the destination form after context or lose it on suspend" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for suspend in [false, true] {
+            let st = prefill_fixture()
+            st.panel.pending_show = false
+            let form = st.live.plugin.view.clone()
+            st.live.plugin.view = .List(plugin.ListView {})
+            plugin_sync_form(mut st.live.plugin)
+            app_plugin_selection_ready(mut st, host, ContextAttachment.parse_wire(bk_ctx_wire("seed")), 1)
+            assert st.live.plugin.prefill is .Ready
+            if suspend { app_plugin_suspend(mut st, host, 2) }
+            st.live.plugin.view = form
+            plugin_sync_form(mut st.live.plugin)
+            app_plugin_try_prefill(mut st, host, 3)
+            assert st.live.plugin.prefill is .Idle
+            assert st.live.plugin.form_areas[0].pane.key_text == (if suspend { "" } else { "seed" })
+        }
+    }
+}
+
+test "delayed prefill cannot replace edits, repopulate a cleared field or leak clipboard context" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        for scenario in ["typed", "cleared", "submit", "secure", "clipboard", "denied", "wrong-id", "hidden", "oversize"] {
+            let st = prefill_fixture()
+            st.panel.pending_show = false
+            let ctx = ContextAttachment.parse_wire(bk_ctx_wire("selection"))
+            if scenario == "typed" || scenario == "cleared" { app_plugin_area_replace(mut st, host, 0, "mine", 1) }
+            if scenario == "cleared" {
+                st.live.plugin.form_areas[0].anchor = 0
+                app_plugin_area_replace(mut st, host, 0, "", 2)
+            }
+            if scenario == "submit" { app_plugin_submit_form(mut st, host, 3) }
+            if scenario == "secure" { ctx.status = .ExcludedSecure }
+            if scenario == "clipboard" { ctx.from_clipboard = true }
+            if scenario == "denied" { st.live.plugin.grants.selection = false }
+            if scenario == "wrong-id" { st.live.plugin.grants.selection_field = "key" }
+            if scenario == "hidden" { st.visible = false }
+            if scenario == "oversize" { ctx.selected_text = std.text.repeat("a", PLUGIN_AREA_MAX_BYTES + 1) }
+            app_plugin_selection_ready(mut st, host, ctx, 4)
+            assert st.live.plugin.prefill is .Idle
+            assert st.live.plugin.form_areas[0].pane.key_text == (if scenario == "typed" { "mine" } else { "" })
+        }
+    }
+}
+
+test "selection_field needs both selection and sensitive grants and never arms on a normal search" {
+    provide { std.sys.Host, AppTest } {
+        let text = """
+schema = 2
+abi = 1
+slug = "selection-test"
+title = "Selection"
+wasm = "plugin.wasm"
+[capabilities]
+selection_field = "body"
+sensitive = true
+selection = true
+[[commands]]
+name = "test"
+title = "Test"
+mode = "view"
+"""
+        let result = parse_ext_manifest(text, true)
+        assert result.ok && result.manifest.wasm_grants.selection_field == "body"
+        for key in ["selection", "sensitive"] {
+            assert !parse_ext_manifest(text.replace("$key = true", "$key = false"), true).ok
+        }
+        let st = prefill_fixture()
+        let grants = result.manifest.wasm_grants
+        assert plugin_launch_prefill(st, grants, true) is .Idle
+        assert plugin_launch_prefill(st, plugin.Grants { selection: true, sensitive: true }, false) is .Idle
+        st.panel.pending_show = false
+        assert plugin_launch_prefill(st, grants, false) is .Idle
+    }
+}

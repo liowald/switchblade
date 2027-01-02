@@ -122,7 +122,9 @@ priv fn plugin_hook_spawn(
     let bytes = Extensions.read_wasm(pack.wasm_path)
     if bytes.len() == 0 { return .None }
     let grants = plugin_hook_grants(pack.wasm_grants)
-    let kv = if grants.store { plugin_load_kv(plugin_kv_path(st.home, pack.slug)) } else { plugin.host.PluginKv.new() }
+    let cfg = plugin_hook_config()
+    if grants.store { cfg.kv_path = plugin_kv_path(st.home, pack.slug) }
+    let kv = plugin_load_kv(cfg.kv_path)
     let secrets = plugin.host.PluginKv.new()
     let turn = plugin_hook_make_turn(now_ns)
     let init_ctx = plugin.InitContext {
@@ -134,7 +136,7 @@ priv fn plugin_hook_spawn(
         mono_ms: turn.mono_ms,
         last_trap: .None,
     }
-    match plugin.host.PluginInstance.spawn(bytes.view_of(), grants, plugin_hook_config(), kv, secrets, init_ctx, turn) {
+    match plugin.host.PluginInstance.spawn(bytes.view_of(), grants, cfg, kv, secrets, init_ctx, turn) {
         .Ok(pair) => .Some(pair)
         .Err(trap) => {
             host_log(mut st.logs, "switchblade: plugin hook '${pack.slug}' init trapped: ${trap.reason}")
@@ -153,7 +155,7 @@ priv fn plugin_hook_drain_outcome(
     outcome: plugin.host.TurnOutcome,
     now_ns: u64,
     depth: u32,
-) -> (bool, bool) needs { Store, plugin.host.Entropy, std.sys.Clock } {
+) -> (bool, bool) needs { Store, plugin.host.Entropy, plugin.host.KvWriter, std.sys.Clock } {
     let follow_ups: Vec<plugin.Event> = []
     let want_yield = false
     for eff in outcome.effects {

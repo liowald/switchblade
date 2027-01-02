@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build a Switchblade WebAssembly plugin in an isolated staged workspace.
-#   scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev]
+#   scripts/build-plugin.sh <plugin-dir> [-o <output.wasm>] [--dev] [--test]
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/toolchain.sh

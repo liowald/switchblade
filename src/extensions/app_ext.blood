@@ -250,18 +250,22 @@ priv fn app_run_ext_cmd_with_query(
     learn_query: str,
     now_ns: u64,
 ) needs { AppServices, std.sys.Clock } {
-    if !force_stage_arg && st.input.active_arg is .Some(StagedRootArg.Ext { cmd: staged }) && staged.id.raw == id.raw {
-        let cmd_owned = staged.clone()
-        if !OverrideStore.ext_allows(st.overrides, cmd_owned.uri_key) { return () }
+    let i = id.raw.to_u64()
+    if i >= st.catalog.exts.items.len() { return () }
+    // The draft identifies the command. Only the current registry can supply
+    // its execution target, pack index and privacy settings after a refresh.
+    let cmd = ext_at(st.catalog.exts, id)
+    if !force_stage_arg && st.input.active_arg is .Some(StagedRootArg.Ext { cmd: staged }) && staged.id == id && staged.uri_key == cmd.uri_key {
+        if !OverrideStore.ext_allows(st.overrides, cmd.uri_key) { return () }
+        if !cmd.has_arg { return app_set_toast(mut st, "This command no longer takes an argument.", now_ns) }
         let arg = std.text.trim(st.query)
-        if arg.len() == 0 && !cmd_owned.arg_optional {
-            let ph = if cmd_owned.arg_placeholder.len() > 0 { cmd_owned.arg_placeholder.clone() } else { "an argument" }
+        if arg.len() == 0 && !cmd.arg_optional {
+            let ph = if cmd.arg_placeholder.len() > 0 { cmd.arg_placeholder.clone() } else { "an argument" }
             app_set_toast(mut st, "Enter $ph first", now_ns)
         } else {
-            app_launch_ext_cmd_sel(mut st, mut vs, host, cmd_owned, arg, .None, "", now_ns)
+            app_launch_ext_cmd_sel(mut st, mut vs, host, cmd, arg, .None, "", now_ns)
         }
-    } else if id.raw.to_u64() < st.catalog.exts.items.len() {
-        let cmd = ext_at(st.catalog.exts, id)
+    } else {
         if !OverrideStore.ext_allows(st.overrides, cmd.uri_key) { return () }
         if !st.overrides.opencode_enabled && ext_cmd_is_opencode(cmd) {
             app_ai_notify(mut st, host, OC_DISABLED_TOAST, 2500, now_ns)
@@ -269,7 +273,7 @@ priv fn app_run_ext_cmd_with_query(
         }
         if cmd.has_arg && (force_stage_arg || !cmd.arg_optional) {
             app_stage_root_arg(mut st, mut vs, host, StagedRootArg.Ext { cmd })
-        } else {
+        } else if force_stage_arg || !app_plugin_begin_edit(mut st, host, cmd, now_ns) {
             app_launch_ext_cmd_sel(mut st, mut vs, host, cmd, "", .None, learn_query, now_ns)
         }
     }
@@ -382,6 +386,7 @@ priv fn app_run_ext_hotkey(mut st: LauncherState, mut vs: LauncherViewState, hos
         let needs_arg = cmd.has_arg && !cmd.arg_optional
         if !st.visible && st.is_live() && !needs_arg && ext_wasm_wants_selection(st.catalog.exts, cmd) {
             st.input.context_sel = ""
+            if app_plugin_begin_edit(mut st, host, cmd, now_ns) { return () }
             let seq = host_ai_capture_selection(host)
             if seq > 0 {
                 st.live.ai.awaiting = .None

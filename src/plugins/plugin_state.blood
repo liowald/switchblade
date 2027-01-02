@@ -10,6 +10,19 @@ pub struct PendingPluginConfirm {
     pub prompt: str
 }
 
+/// Host-side TextArea. The measured rows and UTF-8 offsets refer to pane.key_text.
+pub struct PluginArea {
+    pub id: str
+    pub seed: str
+    pub pane: TrPane
+    pub visible_lines: u64
+    pub caret_row: u64 = 0
+    pub cursor: u64 = 0
+    pub anchor: u64 = 0
+    pub upstream: bool = false
+    pub goal_x: f32 = -1.0
+}
+
 /// Deferred WASM plugin hotkey launch awaiting a pre-show frontmost selection capture.
 @derive(Eq)
 pub struct PendingPluginLaunch {
@@ -39,7 +52,7 @@ pub struct PluginState {
     pub form_first: u64 = 0
     pub form_active: bool = false
     pub form_title: str = ""
-    /// `(id, label, seed)` last supplied by the plugin for each non-secret form field.
+    /// `(id, label, seed)` for ordinary fields. Multiline editors track their own seed.
     pub form_seeds: Vec<(str, str, plugin.FieldValue)> = []
     /// Detail pane scroll offset in points, and the list item it belongs to (`view_plugin_detail.blood`).
     pub detail_y: f32 = 0.0
@@ -49,6 +62,8 @@ pub struct PluginState {
     /// and cleared on submit, suspend, view exit, or close.
     pub form_secrets: Vec<(str, str)> = []
     pub form_values: Vec<(str, plugin.FieldValue)> = []
+    pub form_areas: Vec<PluginArea> = []
+    pub prefill: PluginPrefill = .Idle
     /// `(router_req_id, plugin_req_id)` for in-flight HTTP requests owned by this instance.
     pub req_map: Vec<(u64, u64)> = []
     pub last_trap: Option<plugin.TrapInfo> = .None
@@ -73,6 +88,8 @@ pub struct PluginState {
 pub struct PluginLaunchMeta {
     pub slug: str
     pub title: str
+    /// A fresh capture, or an explicitly empty manual form. Never reuse a stored context.
+    pub edit_input: Option<str> = .None
     pub version: str = ""
     pub command: str = ""
     pub wasm_path: str = ""
@@ -528,6 +545,7 @@ priv fn plugin_clear_form(mut ps: PluginState) {
     ps.form_title = ""
     ps.form_seeds.clear()
     ps.form_values.clear()
+    ps.form_areas.clear()
     ps.form_secrets.clear()
 }
 
@@ -546,10 +564,9 @@ priv fn plugin_dropdown_has_value(options: Vec<plugin.ChoiceOption>, val: str) -
     false
 }
 
-/// Sync host-side `form_values` with a newly rendered `FormView`. Keeps in-progress edits while the
-/// same form updates a field with the same label and plugin-supplied value, and adopts the plugin's
-/// value when the form title, field label, or supplied value changes.
-priv fn plugin_sync_form(mut ps: PluginState) {
+/// Keep ordinary edits while the form, label and supplied value match. TextArea tracks the
+/// draft by form and field ID so a relabel or echoed value can preserve the cursor.
+priv fn plugin_sync_form(mut ps: PluginState) needs { TextMeasure } {
     let .Form(fv) = ps.view else {
         plugin_clear_form(mut ps)
         return ()
@@ -566,11 +583,31 @@ priv fn plugin_sync_form(mut ps: PluginState) {
         ps.form_focus = fv_copy.fields.len() - 1
     }
     let next_values: Vec<(str, plugin.FieldValue)> = []
+    let next_areas: Vec<PluginArea> = []
     let next_seeds: Vec<(str, str, plugin.FieldValue)> = []
     let next_secrets: Vec<(str, str)> = []
-    for f in fv_copy.fields {
-        match f {
-            .Text { id, label, value, .. } | .TextArea { id, label, value, .. } => {
+    for i in 0..fv_copy.fields.len() {
+        match fv_copy.fields[i] {
+            .TextArea { id, value, .. } => {
+                if value.len() > PLUGIN_AREA_MAX_BYTES {
+                    plugin_clear_form(mut ps)
+                    ps.error_msg = "Text field exceeds the 16 KiB limit"
+                    return ()
+                }
+                let viewport = plugin_area_viewport(plugin_form_box(fv_copy, plugin_form_rect(fv_copy, i, i)))
+                let shown = (viewport.h / TR_LINE_H).to_u64()
+                if same_form && plugin_area_index(ps, id) is .Some(idx)
+                    && (try ps.form_areas.remove(idx)).ok() is .Some(area)
+                    && (area.seed == value || area.pane.key_text == value) {
+                    // A guest can echo FieldChange or resize the form. Keep the caret and draft.
+                    area.seed = value.clone()
+                    plugin_area_resize(mut area, viewport.w, shown)
+                    next_areas.push(move area)
+                } else {
+                    next_areas.push(plugin_area_new(id, value, viewport.w, shown))
+                }
+            }
+            .Text { id, label, value, .. } => {
                 let seed: plugin.FieldValue = .Text(value.clone())
                 let keep = same_form && plugin_form_seed_matches(ps, id, label, seed)
                 let chosen = if keep { plugin_form_get_value(ps, id) ?? seed.clone() } else { seed.clone() }
@@ -605,16 +642,20 @@ priv fn plugin_sync_form(mut ps: PluginState) {
         }
     }
     ps.form_values = move next_values
+    ps.form_areas = move next_areas
     ps.form_seeds = move next_seeds
     ps.form_secrets = move next_secrets
     ps.form_title = fv_copy.title.clone()
     ps.form_active = true
-    plugin_form_ensure_visible(mut ps, fv_copy)
+    plugin_form_ensure_visible(mut ps)
 }
 
 priv fn plugin_form_get_value(ps: PluginState, id: str) -> Option<plugin.FieldValue> {
     for i: u64 in 0..ps.form_values.len() {
         if ps.form_values[i].0 == id { return .Some(ps.form_values[i].1.clone()) }
+    }
+    if plugin_area_index(ps, id) is .Some(idx) {
+        return .Some(.Text(ps.form_areas[idx].pane.key_text.clone()))
     }
     .None
 }
@@ -715,6 +756,25 @@ priv fn plugin_demo_state() -> PluginState {
     ps
 }
 
+priv fn plugin_abi_platform(p: Platform) -> plugin.Platform {
+    if p.is_linux() { .Linux }
+    else if p.is_windows() { .Windows }
+    else { .MacOS }
+}
+
+priv fn plugin_abi_theme(st: LauncherState) -> plugin.Theme {
+    if st.overrides.appearance.theme(st.panel.system_dark) is Theme.Dark { .Dark } else { .Light }
+}
+
+/// Resolve the offset for the same instant as now_ms, including DST. An
+/// unknown offset must not silently choose the wrong day near midnight.
+priv fn plugin_local_date(now_ms: i64) -> str needs { std.sys.Clock } {
+    let epoch_s = dt_floor_div(now_ms, 1000)
+    let offset = dt_local_offset_at(epoch_s, DT_DAY_S)
+    if offset <= -DT_DAY_S || offset >= DT_DAY_S { return "" }
+    dt_ymd(dt_floor_div(epoch_s + offset, DT_DAY_S))
+}
+
 /// Build the `plugin.Env` snapshot shared by plugin views, inline providers, widgets, and hooks.
 priv fn plugin_abi_env(st: LauncherState) -> plugin.Env {
     let locale = if st.rt.locale_tag.len() > 0 { st.rt.locale_tag.clone() } else { "en-US" }
@@ -731,14 +791,5 @@ priv fn plugin_abi_env(st: LauncherState) -> plugin.Env {
         locale,
         tz,
         reduced_motion: st.panel.reduced_motion,
-    }
-}
-
-/// Map a host HTTP error code from `HttpEvent.meta` onto the `abi = 1` `plugin.ErrorKind`.
-priv fn plugin_http_error(code: str) -> plugin.Error {
-    match code {
-        "timeout" => plugin.Error { kind: .Timeout, detail: "HTTP request timed out" }
-        "tls_error" => plugin.Error { kind: .Tls, detail: "TLS certificate or connection error" }
-        _ => plugin.Error { kind: .Network, detail: "HTTP request failed" }
     }
 }
